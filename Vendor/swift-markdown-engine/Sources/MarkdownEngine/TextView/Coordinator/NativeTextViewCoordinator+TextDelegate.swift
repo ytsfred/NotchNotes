@@ -18,7 +18,8 @@ extension NativeTextViewCoordinator {
 
     /// Force base typingAttributes on every change so AppKit's auto-inheritance
     /// can't bleed a heading paragraphStyle into the trailing extra-line
-    /// fragment's metrics.
+    /// fragment's metrics — while preserving the active heading font when typing
+    /// inside an actual `# ` heading line (including during CJK IME composition).
     public func textView(
         _ textView: NSTextView,
         shouldChangeTypingAttributes oldTypingAttributes: [String: Any],
@@ -32,9 +33,32 @@ extension NativeTextViewCoordinator {
         )
         var result = newTypingAttributes
         result[.paragraphStyle] = baseParagraphStyle
-        result[.font] = baseFont
+        result[.font] = activeHeadingFontIfNeeded(in: textView) ?? baseFont
         result[.foregroundColor] = configuration.theme.bodyText
         return result
+    }
+
+    private func activeHeadingFontIfNeeded(in textView: NSTextView) -> NSFont? {
+        let nsText = textView.string as NSString
+        guard nsText.length > 0 else { return nil }
+        let caret = min(textView.selectedRange().location, nsText.length)
+        let lineRange = nsText.lineRange(for: NSRange(location: caret, length: 0))
+        let line = nsText.substring(with: lineRange)
+        guard let match = MarkdownLists.headingPrefixRegex.firstMatch(
+            in: line,
+            range: NSRange(location: 0, length: (line as NSString).length)
+        ) else {
+            return nil
+        }
+        let prefix = (line as NSString).substring(with: match.range(at: 2))
+        let level = prefix.prefix { $0 == "#" }.count
+        guard level >= 1 && level <= 6 else { return nil }
+        let prefixEnd = lineRange.location + NSMaxRange(match.range(at: 2))
+        guard caret >= prefixEnd else { return nil }
+        let multiplier = configuration.headings.fontMultiplier(for: level)
+        let headingSize = fontSize * multiplier
+        let headingBase = NSFont(name: fontName, size: headingSize) ?? NSFont.systemFont(ofSize: headingSize)
+        return NSFontManager.shared.convert(headingBase, toHaveTrait: .boldFontMask)
     }
 
     public func textDidChange(_ notification: Notification) {
@@ -215,9 +239,18 @@ extension NativeTextViewCoordinator {
 
         let shouldSkipSelectionRestyle = pendingEditedRange != nil
         let tokensChanged = activeTokenIndices != prevActive
+        let caretParagraphChanged: Bool = {
+            guard let prevLoc = previousCaretLocation, prevLoc != caretLoc else { return false }
+            let safePrev = min(prevLoc, nsText.length)
+            let prevPara = nsText.paragraphRange(for: NSRange(location: safePrev, length: 0))
+            guard prevPara != paragraphRange else { return false }
+            let currentText = nsText.substring(with: paragraphRange)
+            let prevText = nsText.substring(with: prevPara)
+            return Self.isCaretSensitiveBlockParagraph(currentText) || Self.isCaretSensitiveBlockParagraph(prevText)
+        }()
         if shouldSkipSelectionRestyle {
             // textDidChange performs the pending restyle for this edit cycle.
-        } else if tokensChanged {
+        } else if tokensChanged || caretParagraphChanged {
             restyleTextView(tv, paragraphCandidates: paragraphCandidates, tokens: tokens)
         }
 
@@ -460,6 +493,19 @@ extension NativeTextViewCoordinator {
             MarkdownLists.performEdit(textView, replace: NSRange(location: lineRange.location, length: 1), with: "")
             textView.setSelectedRange(NSRange(location: max(0, caretLoc - 1), length: 0))
             return true
+        }
+        return false
+    }
+
+    static func isCaretSensitiveBlockParagraph(_ paragraph: String) -> Bool {
+        let trimmed = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix(">") { return true }
+        if trimmed.count >= 3 {
+            if trimmed.allSatisfy({ $0 == "-" })
+                || trimmed.allSatisfy({ $0 == "*" })
+                || trimmed.allSatisfy({ $0 == "_" }) {
+                return true
+            }
         }
         return false
     }

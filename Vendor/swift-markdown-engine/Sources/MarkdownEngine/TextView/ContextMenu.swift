@@ -60,6 +60,7 @@ extension NativeTextViewWrapper.Coordinator {
             customMenu.insertItem(NSMenuItem.separator(), at: fontIndex + 3)
         }
 
+        customizeMenu?(customMenu, textView, charIndex)
         return customMenu
     }
 

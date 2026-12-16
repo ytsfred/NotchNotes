@@ -15,7 +15,19 @@ extension MarkdownTokenizer {
         let len = nsText.length
         guard len > 0 else { return [] }
 
-        let runs = collectAsteriskRuns(in: nsText, length: len)
+        var tokens: [MarkdownToken] = []
+        tokens.append(contentsOf: parseDelimiterRuns(in: nsText, length: len, delimiter: 0x2A, allowIntraword: true))
+        tokens.append(contentsOf: parseDelimiterRuns(in: nsText, length: len, delimiter: 0x5F, allowIntraword: false))
+        return tokens
+    }
+
+    private static func parseDelimiterRuns(
+        in nsText: NSString,
+        length len: Int,
+        delimiter: unichar,
+        allowIntraword: Bool
+    ) -> [MarkdownToken] {
+        let runs = collectDelimiterRuns(in: nsText, length: len, delimiter: delimiter, allowIntraword: allowIntraword)
         guard !runs.isEmpty else { return [] }
 
         var workingRuns = runs
@@ -36,7 +48,7 @@ extension MarkdownTokenizer {
         return tokens
     }
 
-    private struct AsteriskRun {
+    private struct DelimiterRun {
         let originalStart: Int
         let originalLength: Int
         var leftEdge: Int
@@ -48,8 +60,13 @@ extension MarkdownTokenizer {
         var remaining: Int { rightEdge - leftEdge }
     }
 
-    private static func collectAsteriskRuns(in nsText: NSString, length len: Int) -> [AsteriskRun] {
-        var result: [AsteriskRun] = []
+    private static func collectDelimiterRuns(
+        in nsText: NSString,
+        length len: Int,
+        delimiter: unichar,
+        allowIntraword: Bool
+    ) -> [DelimiterRun] {
+        var result: [DelimiterRun] = []
         var lineIdx = 0
         var i = 0
         while i < len {
@@ -59,29 +76,37 @@ extension MarkdownTokenizer {
                 i += 1
                 continue
             }
-            if c != 0x2A {
+            if c != delimiter {
                 i += 1
                 continue
             }
             var j = i
-            while j < len, nsText.character(at: j) == 0x2A {
+            while j < len, nsText.character(at: j) == delimiter {
                 j += 1
             }
             let beforeCharIdx = i - 1
             let afterCharIdx = j
             let beforeWs = isWhitespaceOrBoundary(at: beforeCharIdx, in: nsText, length: len)
-            let beforePunct = isAsciiPunctuation(at: beforeCharIdx, in: nsText, length: len)
+            let beforePunct = isUnicodePunctuation(at: beforeCharIdx, in: nsText, length: len)
+            let beforeCJK = isCJKCharacter(at: beforeCharIdx, in: nsText, length: len)
             let afterWs = isWhitespaceOrBoundary(at: afterCharIdx, in: nsText, length: len)
-            let afterPunct = isAsciiPunctuation(at: afterCharIdx, in: nsText, length: len)
-            let leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct)
-            let rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct)
-            result.append(AsteriskRun(
+            let afterPunct = isUnicodePunctuation(at: afterCharIdx, in: nsText, length: len)
+            let afterCJK = isCJKCharacter(at: afterCharIdx, in: nsText, length: len)
+            let leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct || (allowIntraword && beforeCJK))
+            let rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct || (allowIntraword && afterCJK))
+            let openable = allowIntraword
+                ? leftFlanking
+                : (leftFlanking && (!rightFlanking || beforePunct))
+            let closeable = allowIntraword
+                ? rightFlanking
+                : (rightFlanking && (!leftFlanking || afterPunct))
+            result.append(DelimiterRun(
                 originalStart: i,
                 originalLength: j - i,
                 leftEdge: i,
                 rightEdge: j,
-                openable: leftFlanking,
-                closeable: rightFlanking,
+                openable: openable,
+                closeable: closeable,
                 lineIdx: lineIdx
             ))
             i = j
@@ -91,7 +116,7 @@ extension MarkdownTokenizer {
 
     private static func tryClose(
         closerIdx: Int,
-        runs: inout [AsteriskRun],
+        runs: inout [DelimiterRun],
         stack: inout [Int],
         tokens: inout [MarkdownToken]
     ) {
@@ -161,13 +186,26 @@ extension MarkdownTokenizer {
         return c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D
     }
 
-    private static func isAsciiPunctuation(at idx: Int, in nsText: NSString, length len: Int) -> Bool {
+    private static func isUnicodePunctuation(at idx: Int, in nsText: NSString, length len: Int) -> Bool {
         guard idx >= 0 && idx < len else { return false }
         let c = nsText.character(at: idx)
-        // CommonMark ASCII punctuation set.
-        return (c >= 0x21 && c <= 0x2F)
+        if (c >= 0x21 && c <= 0x2F)
             || (c >= 0x3A && c <= 0x40)
             || (c >= 0x5B && c <= 0x60)
-            || (c >= 0x7B && c <= 0x7E)
+            || (c >= 0x7B && c <= 0x7E) {
+            return true
+        }
+        guard let scalar = UnicodeScalar(c) else { return false }
+        return CharacterSet.punctuationCharacters.contains(scalar)
+            || CharacterSet.symbols.contains(scalar)
+    }
+
+    private static func isCJKCharacter(at idx: Int, in nsText: NSString, length len: Int) -> Bool {
+        guard idx >= 0 && idx < len else { return false }
+        let c = nsText.character(at: idx)
+        return (c >= 0x4E00 && c <= 0x9FFF)
+            || (c >= 0x3400 && c <= 0x4DBF)
+            || (c >= 0x3040 && c <= 0x30FF)
+            || (c >= 0xAC00 && c <= 0xD7AF)
     }
 }

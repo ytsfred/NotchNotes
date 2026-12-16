@@ -33,7 +33,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     /// and block images drawn below text via paragraphSpacing.
     override var renderingSurfaceBounds: CGRect {
         var bounds = super.renderingSurfaceBounds
-        if hasCodeBlockBackground {
+        if hasCodeBlockBackground || hasBlockquoteBar || hasHorizontalRuleLine {
             let containerWidth = textLayoutManager?.textContainer?.size.width ?? bounds.width
             // Extend left to container edge
             bounds.origin.x = -layoutFragmentFrame.origin.x
@@ -53,13 +53,25 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         // 1. Code-block backgrounds (behind text)
         drawCodeBlockBackground(at: point, in: context)
 
-        // 2. LaTeX images (behind text — hidden markers are invisible anyway)
+        // 2. Blockquote tinted card + left accent bar (behind text)
+        drawBlockquoteBackgroundAndBar(at: point, in: context)
+
+        // 3. Inline code rounded pill backgrounds (behind text)
+        drawInlineCodePills(at: point, in: context)
+
+        // 4. Full-width horizontal rule divider line
+        drawHorizontalRule(at: point, in: context)
+
+        // 5. LaTeX images (behind text — hidden markers are invisible anyway)
         drawLatexImages(at: point, in: context)
 
-        // 3. Normal text
+        // 6. Normal text
         super.draw(at: point, in: context)
 
-        // 4. Task checkboxes (on top of hidden [ ]/[x] markers)
+        // 7. Unordered list bullet dots (on top of hidden - / * markers)
+        drawBulletDots(at: point, in: context)
+
+        // 8. Task checkboxes (on top of hidden [ ]/[x] markers)
         drawTaskCheckboxes(at: point, in: context)
     }
 
@@ -166,17 +178,138 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         )
 
         let selectionRects = selectionRectsInDrawCoordinates(drawPoint: point, snappedY: snappedY, snappedMaxY: snappedMaxY)
+        let roundedBg = NSBezierPath(roundedRect: bgRect, xRadius: 6, yRadius: 6)
         color.setFill()
         if selectionRects.isEmpty {
-            NSBezierPath(rect: bgRect).fill()
+            roundedBg.fill()
         } else {
             let path = NSBezierPath()
             path.windingRule = .evenOdd
-            path.appendRect(bgRect)
+            path.append(roundedBg)
             for r in selectionRects {
                 path.appendRect(r.intersection(bgRect))
             }
             path.fill()
+        }
+
+        let theme = currentTheme
+        theme.codeBlockBorder.setStroke()
+        let borderRect = bgRect.insetBy(dx: 0.5, dy: 0.5)
+        let borderPath = NSBezierPath(roundedRect: borderRect, xRadius: 6, yRadius: 6)
+        borderPath.lineWidth = 1
+        borderPath.stroke()
+    }
+
+    private var currentTheme: MarkdownEditorTheme {
+        (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration.theme ?? .default
+    }
+
+    private var hasBlockquoteBar: Bool {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
+        return (ts.attribute(.blockquoteBar, at: range.location, effectiveRange: nil) as? Bool) == true
+    }
+
+    private var hasHorizontalRuleLine: Bool {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return false }
+        return (ts.attribute(.horizontalRuleLine, at: range.location, effectiveRange: nil) as? Bool) == true
+    }
+
+    private func drawBlockquoteBackgroundAndBar(at point: CGPoint, in context: CGContext) {
+        guard hasBlockquoteBar else { return }
+        let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        var effectiveHeight = layoutFragmentFrame.height
+        if textLineFragments.count > 1,
+           let lastLF = textLineFragments.last,
+           lastLF.characterRange.length == 0 {
+            effectiveHeight -= lastLF.typographicBounds.height
+        }
+        guard effectiveHeight > 2 else { return }
+
+        let theme = currentTheme
+        let originX = point.x - layoutFragmentFrame.origin.x
+        let cardRect = CGRect(x: originX, y: point.y + 1, width: containerWidth, height: max(4, effectiveHeight - 4))
+        let barRect = CGRect(x: originX, y: cardRect.minY, width: 2.5, height: cardRect.height)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+
+        theme.blockquoteBackground.setFill()
+        NSBezierPath(roundedRect: cardRect, xRadius: 5, yRadius: 5).fill()
+
+        theme.blockquoteAccent.setFill()
+        NSBezierPath(roundedRect: barRect, xRadius: 1.25, yRadius: 1.25).fill()
+    }
+
+    private func drawInlineCodePills(at point: CGPoint, in context: CGContext) {
+        guard let ts = textStorage, let fragRange = fragmentNSRange, fragRange.length > 0 else { return }
+        let theme = currentTheme
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+
+        ts.enumerateAttribute(.inlineCodePill, in: fragRange, options: []) { value, attrRange, _ in
+            guard (value as? Bool) == true, attrRange.length > 0 else { return }
+            let localStart = attrRange.location - fragRange.location
+            let localEnd = localStart + attrRange.length
+            for lf in textLineFragments {
+                let lr = lf.characterRange
+                let segStart = max(localStart, lr.location)
+                let segEnd = min(localEnd, lr.location + lr.length)
+                guard segEnd > segStart else { continue }
+                let x0 = lf.locationForCharacter(at: segStart).x
+                let x1: CGFloat = segEnd < lr.location + lr.length
+                    ? lf.locationForCharacter(at: segEnd).x
+                    : lf.typographicBounds.maxX
+                let tb = lf.typographicBounds
+                let pillRect = CGRect(
+                    x: point.x + tb.origin.x + x0 - 3,
+                    y: point.y + tb.origin.y + 1,
+                    width: max(4, (x1 - x0) + 6),
+                    height: max(4, tb.height - 2)
+                )
+                theme.inlineCodeBackground.setFill()
+                NSBezierPath(roundedRect: pillRect, xRadius: 4, yRadius: 4).fill()
+            }
+        }
+    }
+
+    private func drawHorizontalRule(at point: CGPoint, in context: CGContext) {
+        guard hasHorizontalRuleLine else { return }
+        let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        let originX = point.x - layoutFragmentFrame.origin.x
+        let midY = point.y + layoutFragmentFrame.height * 0.45
+        let lineRect = CGRect(x: originX, y: floor(midY), width: containerWidth, height: 1)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+
+        currentTheme.horizontalRuleColor.setFill()
+        NSBezierPath(rect: lineRect).fill()
+    }
+
+    private func drawBulletDots(at point: CGPoint, in context: CGContext) {
+        guard let ts = textStorage, let fragRange = fragmentNSRange, fragRange.length > 0 else { return }
+        let theme = currentTheme
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+
+        ts.enumerateAttribute(.bulletDot, in: fragRange, options: []) { [weak self] value, attrRange, _ in
+            guard let self, (value as? Bool) == true else { return }
+            guard let pos = drawPosition(forDocumentCharAt: attrRange.location, point: point) else { return }
+            let font = (ts.attribute(.font, at: attrRange.location, effectiveRange: nil) as? NSFont)
+                ?? (textLayoutManager?.textContainer?.textView?.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize))
+            let ascent = max(0, font.ascender)
+            let descent = max(0, -font.descender)
+            let markerWidth = ("-" as NSString).size(withAttributes: [.font: font]).width
+            let dotSize: CGFloat = 4.6
+            let dotX = pos.x + max(0, (markerWidth - dotSize) / 2)
+            let centerY = pos.baselineY + (descent - ascent) / 2
+            let dotRect = CGRect(x: dotX, y: centerY - dotSize / 2, width: dotSize, height: dotSize)
+            theme.bulletColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
         }
     }
 
@@ -315,8 +448,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
         let selectionRanges: [NSRange] = {
             guard let tv = textLayoutManager?.textContainer?.textView else { return [] }
-            let values = tv.selectedRanges as? [NSValue] ?? []
-            return values.map { $0.rangeValue }.filter { $0.length > 0 }
+            return tv.selectedRanges.map { $0.rangeValue }.filter { $0.length > 0 }
         }()
 
         NSGraphicsContext.saveGraphicsState()
@@ -357,14 +489,16 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             let boxRect = CGRect(x: alignToPixel(boxX), y: alignToPixel(boxY), width: size, height: size)
             guard !boxRect.isEmpty, !boxRect.isNull else { return }
 
+            let theme = currentTheme
+            let checkboxRadius = theme.isCircularCheckbox ? (size / 2) : max(3, size * 0.28)
             let checkboxPath = NSBezierPath(
                 roundedRect: boxRect,
-                xRadius: max(3, size * 0.28),
-                yRadius: max(3, size * 0.28)
+                xRadius: checkboxRadius,
+                yRadius: checkboxRadius
             )
 
             if isChecked {
-                NSColor(calibratedRed: 0.69, green: 0.93, blue: 0.81, alpha: 1.0).setFill()
+                theme.checkboxFill.setFill()
                 checkboxPath.fill()
 
                 let checkPath = NSBezierPath()
@@ -374,13 +508,13 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 checkPath.move(to: CGPoint(x: boxRect.minX + size * 0.26, y: boxRect.midY + size * 0.02))
                 checkPath.line(to: CGPoint(x: boxRect.minX + size * 0.43, y: boxRect.maxY - size * 0.27))
                 checkPath.line(to: CGPoint(x: boxRect.maxX - size * 0.22, y: boxRect.minY + size * 0.30))
-                NSColor(calibratedRed: 0.06, green: 0.07, blue: 0.08, alpha: 1.0).setStroke()
+                theme.checkboxCheckmark.setStroke()
                 checkPath.stroke()
             } else {
                 NSColor(white: 1.0, alpha: 0.035).setFill()
                 checkboxPath.fill()
-                NSColor(white: 1.0, alpha: 0.30).setStroke()
-                checkboxPath.lineWidth = 1
+                theme.checkboxBorder.setStroke()
+                checkboxPath.lineWidth = 1.25
                 checkboxPath.stroke()
             }
         }

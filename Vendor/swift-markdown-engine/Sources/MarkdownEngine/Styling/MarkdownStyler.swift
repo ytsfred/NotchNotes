@@ -40,6 +40,10 @@ extension MarkdownStyler {
         pattern: #"^([ \t]*)(>)([ \t]?)(.*)$"#,
         options: [.anchorsMatchLines]
     )
+    static let horizontalRuleStyleRegex: NSRegularExpression = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$"#,
+        options: [.anchorsMatchLines]
+    )
 }
 
 // MARK: - Styling Context
@@ -156,6 +160,7 @@ enum MarkdownStyler {
             baseFont: baseFont,
             nsText: nsText,
             fullRange: fullRange,
+            scopedRanges: scopedRanges,
             listsEnabled: listsEnabled,
             defaultLineHeight: baseDefaultLineHeight,
             defaultParagraphSpacing: baseParagraphSpacing,
@@ -165,6 +170,7 @@ enum MarkdownStyler {
         result += styleHeadings(ctx)
         result += styleEmphasis(ctx)
         result += styleStrikethrough(ctx)
+        result += styleHighlights(ctx)
         result += styleAutoLinks(ctx)
         result += styleWikiLinks(ctx, wikiLinkIDProvider: wikiLinkIDProvider)
         result += styleImageEmbeds(ctx)
@@ -176,6 +182,7 @@ enum MarkdownStyler {
         result += styleHorizontalRules(ctx)
         result += styleIncompleteLinkBrackets(ctx)
         result += styleTaskCheckboxes(ctx)
+        result += styleBulletMarkers(ctx)
         result += shrinkInactiveMarkers(ctx)
         return result
     }
@@ -333,10 +340,10 @@ extension MarkdownStyler {
     static func styleBlockquotes(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         let fencedCodeTokens = ctx.codeTokens.filter { $0.kind == .codeBlock }
-        let baseQuoteIndent: CGFloat = 12
+        let baseQuoteIndent: CGFloat = 14
         let spaceWidth = (" " as NSString).size(withAttributes: [.font: ctx.baseFont]).width
         let indentPerLevel = ctx.configuration.lists.indentPerLevel
-        let softQuoteColor = ctx.configuration.theme.bodyText.withAlphaComponent(0.78)
+        let softQuoteColor = ctx.configuration.theme.bodyText.withAlphaComponent(0.84)
 
         let scanRanges = ctx.scopedRanges ?? [ctx.fullRange]
         for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
@@ -358,63 +365,140 @@ extension MarkdownStyler {
 
                 let markerEnd = spacerRange.location != NSNotFound ? NSMaxRange(spacerRange) : NSMaxRange(markerRange)
                 let markerAndSpaceRange = NSRange(location: markerRange.location, length: markerEnd - markerRange.location)
-                let markerAndSpaceWidth = (ctx.nsText.substring(with: markerAndSpaceRange) as NSString)
-                    .size(withAttributes: [.font: ctx.baseFont]).width
+                let paraRange = ctx.nsText.paragraphRange(for: match.range)
+                let isActiveLine = isCaretInParagraph(ctx.caretLocation, paragraphRange: paraRange, text: ctx.nsText)
+
+                let markerAndSpaceWidth: CGFloat = isActiveLine
+                    ? (ctx.nsText.substring(with: markerAndSpaceRange) as NSString)
+                        .size(withAttributes: [.font: ctx.baseFont]).width
+                    : 0
 
                 let quotePara = NSMutableParagraphStyle()
                 quotePara.minimumLineHeight = ctx.baseDefaultLineHeight + ctx.configuration.paragraph.lineHeightExtraSpacing
                 quotePara.lineSpacing = 0
                 quotePara.paragraphSpacing = ctx.baseParagraphSpacing
-                quotePara.paragraphSpacingBefore = 0
+                quotePara.paragraphSpacingBefore = 2
                 quotePara.lineBreakMode = .byWordWrapping
                 quotePara.firstLineHeadIndent = firstLineIndent
                 quotePara.headIndent = firstLineIndent + markerAndSpaceWidth
 
-                let paraRange = ctx.nsText.paragraphRange(for: match.range)
-                attrs.append((paraRange, [.paragraphStyle: quotePara]))
+                attrs.append((paraRange, [
+                    .paragraphStyle: quotePara,
+                    .blockquoteBar: true
+                ]))
                 attrs.append((match.range, [.foregroundColor: softQuoteColor]))
-                attrs.append((markerRange, [.foregroundColor: ctx.configuration.theme.mutedText]))
+                if isActiveLine {
+                    attrs.append((markerRange, [.foregroundColor: ctx.configuration.theme.blockquoteAccent.withAlphaComponent(0.75)]))
+                } else {
+                    let smallSize = ctx.configuration.markers.hiddenMarkerFontSize
+                    let smallFont = NSFont(name: ctx.fontName, size: smallSize) ?? NSFont.systemFont(ofSize: smallSize)
+                    attrs.append((markerAndSpaceRange, [
+                        .font: smallFont,
+                        .foregroundColor: NSColor.clear,
+                        .kern: -smallFont.pointSize
+                    ]))
+                }
             }
         }
         return attrs
     }
 
-    // MARK: Horizontal Rules ---
+    // MARK: Horizontal Rules --- / *** / ___
 
     static func styleHorizontalRules(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
-        let hrPattern = "^[ \\t]*-{3,}[ \\t]*$"
-        if let hrRegex = try? NSRegularExpression(pattern: hrPattern, options: [.anchorsMatchLines]) {
-            for hrMatch in hrRegex.matches(in: ctx.text, range: ctx.fullRange) {
-                attrs.append((hrMatch.range, [.foregroundColor: NSColor.clear]))
-                attrs.append((hrMatch.range, [
-                    .strikethroughStyle: NSUnderlineStyle.thick.rawValue,
-                    .strikethroughColor: ctx.configuration.theme.strikethroughColor
-                ]))
+        let scanRanges = ctx.scopedRanges ?? [ctx.fullRange]
+        for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
+            let safeRange = NSIntersectionRange(scanRange, ctx.fullRange)
+            guard safeRange.length > 0 else { continue }
+            for hrMatch in MarkdownStyler.horizontalRuleStyleRegex.matches(in: ctx.text, range: safeRange) {
+                if MarkdownDetection.isInsideCodeBlock(range: hrMatch.range, codeTokens: ctx.codeTokens) {
+                    continue
+                }
+                let paraRange = ctx.nsText.paragraphRange(for: hrMatch.range)
+                let isActiveLine = isCaretInParagraph(ctx.caretLocation, paragraphRange: paraRange, text: ctx.nsText)
                 let rulePara = NSMutableParagraphStyle()
+                rulePara.minimumLineHeight = ctx.baseDefaultLineHeight
+                rulePara.paragraphSpacing = ctx.baseParagraphSpacing
                 attrs.append((hrMatch.range, [.paragraphStyle: rulePara]))
+                if isActiveLine {
+                    attrs.append((hrMatch.range, [
+                        .foregroundColor: ctx.configuration.theme.mutedText,
+                        .strikethroughStyle: NSUnderlineStyle.thick.rawValue,
+                        .strikethroughColor: NSColor.clear
+                    ]))
+                } else {
+                    attrs.append((hrMatch.range, [
+                        .foregroundColor: NSColor.clear,
+                        .strikethroughStyle: NSUnderlineStyle.thick.rawValue,
+                        .strikethroughColor: NSColor.clear,
+                        .horizontalRuleLine: true
+                    ]))
+                }
             }
         }
         return attrs
+    }
+
+    // MARK: Bullet Dots for Unordered Lists
+
+    private static let unorderedBulletRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]*)([-*])([ \t]+)(?!\[[ xX]\](?:[ \t]|$))"#,
+        options: [.anchorsMatchLines]
+    )
+
+    static func styleBulletMarkers(_ ctx: StylingContext) -> [StyledRange] {
+        var attrs: [StyledRange] = []
+        let scanRanges = ctx.scopedRanges ?? [ctx.fullRange]
+        for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
+            let safeScanRange = NSIntersectionRange(scanRange, ctx.fullRange)
+            guard safeScanRange.length > 0 else { continue }
+            for match in unorderedBulletRegex.matches(in: ctx.text, options: [], range: safeScanRange) {
+                let markerRange = match.range(at: 2)
+                guard markerRange.location != NSNotFound else { continue }
+                if MarkdownDetection.isInsideCodeBlock(range: markerRange, codeTokens: ctx.codeTokens) {
+                    continue
+                }
+                attrs.append((markerRange, [
+                    .foregroundColor: NSColor.clear,
+                    .bulletDot: true
+                ]))
+            }
+        }
+        return attrs
+    }
+
+    private static func isCaretInParagraph(_ caretLocation: Int, paragraphRange: NSRange, text: NSString) -> Bool {
+        let start = paragraphRange.location
+        var end = NSMaxRange(paragraphRange)
+        if end > start && end <= text.length && text.character(at: end - 1) == 0x0A {
+            end -= 1
+        }
+        return caretLocation >= start && caretLocation <= end
     }
 
     // MARK: Incomplete Link Brackets
 
     static func styleIncompleteLinkBrackets(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
-        for regex in MarkdownStyler.incompleteLinkRegexes {
-            for match in regex.matches(in: ctx.text, options: [], range: ctx.fullRange) {
-                let matchRange = match.range
-                if MarkdownDetection.isInsideCodeBlock(range: matchRange, codeTokens: ctx.codeTokens) { continue }
-                let substring = ctx.nsText.substring(with: matchRange)
-                for (i, char) in substring.enumerated() {
-                    let location = matchRange.location + i
-                    if char == "[" || char == "]" || char == "(" || char == ")" {
-                        let markerRange = NSRange(location: location, length: 1)
-                        attrs.append((markerRange, [.foregroundColor: ctx.configuration.theme.mutedText]))
-                    } else {
-                        let contentRange = NSRange(location: location, length: 1)
-                        attrs.append((contentRange, [.foregroundColor: ctx.configuration.theme.incompleteLink.withAlphaComponent(ctx.configuration.link.incompleteLinkAlpha)]))
+        let scanRanges = ctx.scopedRanges ?? [ctx.fullRange]
+        for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
+            let safeRange = NSIntersectionRange(scanRange, ctx.fullRange)
+            guard safeRange.length > 0 else { continue }
+            for regex in MarkdownStyler.incompleteLinkRegexes {
+                for match in regex.matches(in: ctx.text, options: [], range: safeRange) {
+                    let matchRange = match.range
+                    if MarkdownDetection.isInsideCodeBlock(range: matchRange, codeTokens: ctx.codeTokens) { continue }
+                    let substring = ctx.nsText.substring(with: matchRange)
+                    for (i, char) in substring.enumerated() {
+                        let location = matchRange.location + i
+                        if char == "[" || char == "]" || char == "(" || char == ")" {
+                            let markerRange = NSRange(location: location, length: 1)
+                            attrs.append((markerRange, [.foregroundColor: ctx.configuration.theme.mutedText]))
+                        } else {
+                            let contentRange = NSRange(location: location, length: 1)
+                            attrs.append((contentRange, [.foregroundColor: ctx.configuration.theme.incompleteLink.withAlphaComponent(ctx.configuration.link.incompleteLinkAlpha)]))
+                        }
                     }
                 }
             }

@@ -47,6 +47,14 @@ struct MarkdownLists {
     static let quotePrefixRegex = try! NSRegularExpression(pattern: #"^([ \t]*)(>[ \t]+)"#)
     static let headingPrefixRegex = try! NSRegularExpression(pattern: #"^([ \t]*)(#{1,6}[ \t]+)"#)
     static let horizontalRuleRegex = try! NSRegularExpression(pattern: #"^([ \t]*)(-{3,}[ \t]*)$"#)
+    static let orderedListParagraphRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]*)((?:\d+|a)\.(?:[ \t]+\[[ xX]\])?[ \t]+)(.*)$"#,
+        options: [.anchorsMatchLines]
+    )
+    static let bulletListParagraphRegex = try! NSRegularExpression(
+        pattern: #"^([ \t]*)([-*•](?:[ \t]+\[[ xX]\])?[ \t]+)(.*)$"#,
+        options: [.anchorsMatchLines]
+    )
 
     static func indentLevel(from leadingWhitespace: String) -> Int {
         let tabCount = leadingWhitespace.filter { $0 == "\t" }.count
@@ -61,6 +69,7 @@ struct MarkdownLists {
         baseFont: NSFont,
         nsText: NSString,
         fullRange: NSRange,
+        scopedRanges: [NSRange]? = nil,
         listsEnabled: Bool,
         defaultLineHeight: CGFloat,
         defaultParagraphSpacing: CGFloat,
@@ -105,16 +114,12 @@ struct MarkdownLists {
             }
         }
 
-        // Ordered lists
-        let orderedListPattern = #"^([ \t]*)((?:\d+|a)\.(?:[ \t]+\[[ xX]\])?[ \t]+)(.*)$"#
-        if let orderedListRegex = try? NSRegularExpression(pattern: orderedListPattern, options: [.anchorsMatchLines]) {
-            applyListMatches(orderedListRegex.matches(in: text, options: [], range: fullRange))
-        }
-
-        // Bullet lists
-        let bulletListPattern = #"^([ \t]*)([-*•](?:[ \t]+\[[ xX]\])?[ \t]+)(.*)$"#
-        if let bulletListRegex = try? NSRegularExpression(pattern: bulletListPattern, options: [.anchorsMatchLines]) {
-            applyListMatches(bulletListRegex.matches(in: text, options: [], range: fullRange))
+        let scanRanges = scopedRanges ?? [fullRange]
+        for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
+            let safeRange = NSIntersectionRange(scanRange, fullRange)
+            guard safeRange.length > 0 else { continue }
+            applyListMatches(orderedListParagraphRegex.matches(in: text, options: [], range: safeRange))
+            applyListMatches(bulletListParagraphRegex.matches(in: text, options: [], range: safeRange))
         }
         return attributesList
     }
@@ -123,6 +128,27 @@ struct MarkdownLists {
 
     static func handleInsertion(textView: NSTextView, affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard let replacementString = replacementString else { return true }
+
+        // Wrap non-empty selection when typing Markdown inline delimiter characters.
+        if affectedCharRange.length > 0,
+           replacementString.count == 1,
+           let ch = replacementString.first,
+           ch == "*" || ch == "_" || ch == "`" || ch == "~" || ch == "=" {
+            let nsText = textView.string as NSString
+            if affectedCharRange.location + affectedCharRange.length <= nsText.length {
+                let selected = nsText.substring(with: affectedCharRange)
+                if !selected.contains("\n") {
+                    let marker = String(ch)
+                    let wrapped = "\(marker)\(selected)\(marker)"
+                    MarkdownLists.performEdit(textView, replace: affectedCharRange, with: wrapped)
+                    textView.setSelectedRange(NSRange(
+                        location: affectedCharRange.location + marker.utf16.count,
+                        length: (selected as NSString).length
+                    ))
+                    return false
+                }
+            }
+        }
 
         // Fast path: skip the expensive isInsideCodeBlock scan for ordinary typing.
         if replacementString.count == 1,

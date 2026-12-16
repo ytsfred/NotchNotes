@@ -34,11 +34,16 @@ extension MarkdownStyler {
             headingPara.paragraphSpacing = ctx.baseParagraphSpacing
             attrs.append((paraRange, [.paragraphStyle: headingPara]))
 
-            for markerRange in token.markerRanges {
-                attrs.append((markerRange, [
-                    .font: headingFont,
-                    .foregroundColor: ctx.configuration.theme.headingMarker
-                ]))
+            if ctx.caretLocation == NSNotFound, token.contentRange.location > token.range.location {
+                let prefix = NSRange(location: token.range.location, length: token.contentRange.location - token.range.location)
+                attrs.append((prefix, [.font: ctx.inlineMarkerFont, .foregroundColor: NSColor.clear]))
+            } else {
+                for markerRange in token.markerRanges {
+                    attrs.append((markerRange, [
+                        .font: headingFont,
+                        .foregroundColor: ctx.configuration.theme.headingMarker
+                    ]))
+                }
             }
             attrs.append((token.contentRange, [.font: headingFont]))
         }
@@ -108,6 +113,20 @@ extension MarkdownStyler {
                 .foregroundColor: mutedText,
                 .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                 .strikethroughColor: mutedText
+            ]))
+            appendSecondaryMarkers(for: token, to: &attrs, theme: ctx.configuration.theme)
+        }
+        return attrs
+    }
+
+    // MARK: Highlight ==text==
+
+    static func styleHighlights(_ ctx: StylingContext) -> [StyledRange] {
+        var attrs: [StyledRange] = []
+        for token in ctx.tokens where token.kind == .highlight {
+            attrs.append((token.contentRange, [
+                .foregroundColor: ctx.configuration.theme.highlightText,
+                .backgroundColor: ctx.configuration.theme.highlightBackground
             ]))
             appendSecondaryMarkers(for: token, to: &attrs, theme: ctx.configuration.theme)
         }

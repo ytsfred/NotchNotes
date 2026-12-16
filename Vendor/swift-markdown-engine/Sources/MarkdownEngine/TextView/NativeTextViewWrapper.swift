@@ -49,6 +49,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     /// replacements and undo stay scoped to each editor.
     public var documentId: String
     /// When `false` the editor renders read-only with no caret.
+    public var customizeMenu: ((NSMenu, NSTextView, Int) -> Void)?
     public var isEditable: Bool
     /// Optional paste hook. Return a Markdown image-embed string (e.g.
     /// `"![[my-image]]"`) to insert at the caret, or `nil` to fall through
@@ -83,6 +84,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         fontSize: CGFloat = 16,
         documentId: String = "default",
         isEditable: Bool = true,
+        customizeMenu: ((NSMenu, NSTextView, Int) -> Void)? = nil,
         onPasteImage: ((NSPasteboard) -> String?)? = nil,
         onLinkClick: ((String) -> Void)? = nil,
         onCaretRectChange: ((CGRect) -> Void)? = nil,
@@ -99,6 +101,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         self.fontSize = fontSize
         self.documentId = documentId
         self.isEditable = isEditable
+        self.customizeMenu = customizeMenu
         self.onPasteImage = onPasteImage
         self.onLinkClick = onLinkClick
         self.onCaretRectChange = onCaretRectChange
@@ -167,8 +170,15 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDataDetectionEnabled = true
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticTextCompletionEnabled = false
+        textView.inlinePredictionType = .no
+        if #available(macOS 15.0, *) {
+            textView.mathExpressionCompletionType = .no
+        }
         textView.onPasteImage = onPasteImage
         if #available(macOS 15.1, *) {
             textView.writingToolsBehavior = .complete
@@ -192,6 +202,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
         context.coordinator.onCodeBlockSelectionChange = onCodeBlockSelectionChange
+        context.coordinator.customizeMenu = customizeMenu
         context.coordinator.onCommandSelector = onCommandSelector
         context.coordinator.onResignFirstResponder = onResignFirstResponder
         textView.onResignFirstResponder = { [weak coordinator = context.coordinator] in
@@ -246,6 +257,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSScrollView, context: Context) {
         guard let textView = nsView.documentView as? NSTextView else { return }
+        context.coordinator.customizeMenu = customizeMenu
         context.coordinator.onCommandSelector = onCommandSelector
         context.coordinator.onResignFirstResponder = onResignFirstResponder
 
@@ -307,6 +319,16 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             context.coordinator.configuration.locale = configuration.locale
             (nsView.documentView as? NativeTextView)?.configuration.locale = configuration.locale
         }
+        let editingChanged = textView.isEditable != isEditable
+        let currentTheme = context.coordinator.configuration.theme
+        let nextTheme = configuration.theme
+        let themeChanged = currentTheme.bodyText != nextTheme.bodyText
+            || currentTheme.blockquoteAccent != nextTheme.blockquoteAccent
+            || currentTheme.isCircularCheckbox != nextTheme.isCircularCheckbox
+        if themeChanged {
+            context.coordinator.configuration = configuration
+            (nsView.documentView as? NativeTextView)?.configuration = configuration
+        }
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
         textView.insertionPointColor = isEditable ? context.coordinator.configuration.theme.bodyText : .clear
@@ -326,6 +348,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         if context.coordinator.didInitialFormatting
             && context.coordinator.lastSyncedText == text
             && !fontChanged
+            && !editingChanged
+            && !themeChanged
             && !isNodeSwitch {
             return
         }

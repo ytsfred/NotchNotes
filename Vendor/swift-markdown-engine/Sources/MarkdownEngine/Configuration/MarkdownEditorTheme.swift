@@ -74,6 +74,35 @@ public struct MarkdownEditorTheme: Sendable {
     /// (e.g. completed task list items, horizontal rules).
     public var strikethroughColor: NSColor
 
+    // MARK: Live Preview rich accents
+
+    /// Left vertical accent bar color for blockquotes (`> ...`).
+    public var blockquoteAccent: NSColor
+    /// Subtle background tint for blockquote paragraphs.
+    public var blockquoteBackground: NSColor
+    /// Stroke color for rendered horizontal rules (`---`).
+    public var horizontalRuleColor: NSColor
+    /// Fill color for rendered bullet list dots (`- ` / `* `).
+    public var bulletColor: NSColor
+    /// Foreground color for inline code spans (`` `code` ``).
+    public var inlineCodeText: NSColor
+    /// Pill background fill color for inline code spans.
+    public var inlineCodeBackground: NSColor
+    /// Background fill color for highlighted spans (`==text==`).
+    public var highlightBackground: NSColor
+    /// Foreground color for highlighted spans (`==text==`).
+    public var highlightText: NSColor
+    /// Checked checkbox fill color.
+    public var checkboxFill: NSColor
+    /// Checked checkbox checkmark stroke color.
+    public var checkboxCheckmark: NSColor
+    /// Unchecked checkbox border stroke color.
+    public var checkboxBorder: NSColor
+    /// Subtle hairline border color around fenced code blocks.
+    public var codeBlockBorder: NSColor
+    /// When true, task checkboxes render as circles instead of rounded squares.
+    public var isCircularCheckbox: Bool
+
     // MARK: Init
 
     public init(
@@ -87,7 +116,20 @@ public struct MarkdownEditorTheme: Sendable {
         findCurrentMatchHighlight: NSColor = .systemYellow,
         latexLightModeText: NSColor = .black,
         latexDarkModeText: NSColor = .white,
-        strikethroughColor: NSColor = .labelColor
+        strikethroughColor: NSColor = .labelColor,
+        blockquoteAccent: NSColor = NSColor(calibratedRed: 0.376, green: 0.647, blue: 0.980, alpha: 1.0),
+        blockquoteBackground: NSColor = NSColor(calibratedRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.08),
+        horizontalRuleColor: NSColor = NSColor(white: 1.0, alpha: 0.14),
+        bulletColor: NSColor = NSColor(calibratedRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.90),
+        inlineCodeText: NSColor = NSColor(calibratedRed: 0.576, green: 0.773, blue: 0.992, alpha: 1.0),
+        inlineCodeBackground: NSColor = NSColor(white: 1.0, alpha: 0.08),
+        highlightBackground: NSColor = NSColor(calibratedRed: 0.376, green: 0.647, blue: 0.980, alpha: 0.24),
+        highlightText: NSColor = NSColor(calibratedRed: 0.859, green: 0.918, blue: 0.996, alpha: 1.0),
+        checkboxFill: NSColor = NSColor(calibratedRed: 0.231, green: 0.510, blue: 0.965, alpha: 1.0),
+        checkboxCheckmark: NSColor = .white,
+        checkboxBorder: NSColor = NSColor(white: 1.0, alpha: 0.28),
+        codeBlockBorder: NSColor = NSColor(white: 1.0, alpha: 0.07),
+        isCircularCheckbox: Bool = false
     ) {
         self.bodyText = bodyText
         self.mutedText = mutedText
@@ -100,6 +142,19 @@ public struct MarkdownEditorTheme: Sendable {
         self.latexLightModeText = latexLightModeText
         self.latexDarkModeText = latexDarkModeText
         self.strikethroughColor = strikethroughColor
+        self.blockquoteAccent = blockquoteAccent
+        self.blockquoteBackground = blockquoteBackground
+        self.horizontalRuleColor = horizontalRuleColor
+        self.bulletColor = bulletColor
+        self.inlineCodeText = inlineCodeText
+        self.inlineCodeBackground = inlineCodeBackground
+        self.highlightBackground = highlightBackground
+        self.highlightText = highlightText
+        self.checkboxFill = checkboxFill
+        self.checkboxCheckmark = checkboxCheckmark
+        self.checkboxBorder = checkboxBorder
+        self.codeBlockBorder = codeBlockBorder
+        self.isCircularCheckbox = isCircularCheckbox
     }
 
     /// System-native palette built from `NSColor` dynamic system colors.

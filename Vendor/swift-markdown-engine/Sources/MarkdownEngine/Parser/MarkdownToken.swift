@@ -13,6 +13,10 @@ import Foundation
 extension NSAttributedString.Key {
     public static let wikiLinkID = NSAttributedString.Key("NodeLinkID")
     public static let taskCheckbox = NSAttributedString.Key("TaskCheckbox")
+    static let blockquoteBar = NSAttributedString.Key("MarkdownBlockquoteBar")
+    static let horizontalRuleLine = NSAttributedString.Key("MarkdownHorizontalRuleLine")
+    static let bulletDot = NSAttributedString.Key("MarkdownBulletDot")
+    static let inlineCodePill = NSAttributedString.Key("MarkdownInlineCodePill")
 }
 
 enum MarkdownTokenKind {
@@ -20,6 +24,7 @@ enum MarkdownTokenKind {
     case boldItalic
     case bold
     case strikethrough
+    case highlight
     case link
     case wikiLink
     case heading

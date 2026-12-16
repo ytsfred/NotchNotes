@@ -36,6 +36,10 @@ private extension MarkdownTokenizer {
         pattern: #"(?<!~)~~(?!~)|\R"#,
         options: []
     )
+    static let highlightMarkerRegex = try! NSRegularExpression(
+        pattern: #"(?<!=)==(?!=)|\R"#,
+        options: []
+    )
     static let inlineCodeRegex = try! NSRegularExpression(
         pattern: "`([^`\\n]+)`",
         options: []
@@ -54,145 +58,225 @@ private extension MarkdownTokenizer {
 enum MarkdownTokenizer {
 
     static func parseTokens(in text: String) -> [MarkdownToken] {
+        guard !text.isEmpty else { return [] }
         var tokens: [MarkdownToken] = []
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
 
+        let hasAsteriskOrUnderscore = text.contains("*") || text.contains("_")
+        let hasBracket = text.contains("[")
+        let hasHash = text.contains("#")
+        let hasBacktick = text.contains("`")
+        let hasDollar = text.contains("$")
+        let hasTilde = text.contains("~~")
+        let hasEquals = text.contains("==")
+
         // Emphasis via stack parser.
-        tokens.append(contentsOf: parseEmphasisTokens(in: text))
+        if hasAsteriskOrUnderscore {
+            tokens.append(contentsOf: parseEmphasisTokens(in: text))
+        }
 
         // Image embeds ![[Name]] (must be parsed before wikiLinks)
         var imageEmbedRanges: [NSRange] = []
-        for match in imageEmbedRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            let content = match.range(at: 1)
-            let openMarker = NSRange(location: full.location, length: 3) // ![[
-            let closeMarker = NSRange(location: full.location + full.length - 2, length: 2) // ]]
-            tokens.append(MarkdownToken(kind: .imageEmbed,
-                                        range: full,
-                                        contentRange: content,
-                                        markerRanges: [openMarker, closeMarker]))
-            imageEmbedRanges.append(full)
+        if hasBracket && text.contains("![[") {
+            for match in imageEmbedRegex.matches(in: text, options: [], range: fullRange) {
+                let full = match.range(at: 0)
+                let content = match.range(at: 1)
+                let openMarker = NSRange(location: full.location, length: 3) // ![[
+                let closeMarker = NSRange(location: full.location + full.length - 2, length: 2) // ]]
+                tokens.append(MarkdownToken(kind: .imageEmbed,
+                                            range: full,
+                                            contentRange: content,
+                                            markerRanges: [openMarker, closeMarker]))
+                imageEmbedRanges.append(full)
+            }
         }
 
         // Node links [[Name]]
-        for match in wikiLinkRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            // Skip ranges already claimed by imageEmbed tokens
-            let overlapsImage = imageEmbedRanges.contains { NSIntersectionRange($0, full).length > 0 }
-            if overlapsImage { continue }
-            let content = match.range(at: 1)
-            let open = NSRange(location: full.location, length: 2)
-            let close = NSRange(location: full.location + full.length - 2, length: 2)
-            tokens.append(MarkdownToken(kind: .wikiLink,
-                                        range: full,
-                                        contentRange: content,
-                                        markerRanges: [open, close]))
+        if hasBracket && text.contains("[[") {
+            for match in wikiLinkRegex.matches(in: text, options: [], range: fullRange) {
+                let full = match.range(at: 0)
+                // Skip ranges already claimed by imageEmbed tokens
+                let overlapsImage = imageEmbedRanges.contains { NSIntersectionRange($0, full).length > 0 }
+                if overlapsImage { continue }
+                let content = match.range(at: 1)
+                let open = NSRange(location: full.location, length: 2)
+                let close = NSRange(location: full.location + full.length - 2, length: 2)
+                tokens.append(MarkdownToken(kind: .wikiLink,
+                                            range: full,
+                                            contentRange: content,
+                                            markerRanges: [open, close]))
+            }
         }
 
         // Markdown links [Text](URL)
-        for match in markdownLinkRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range
-            let textRange = match.range(at: 1)
-            let urlRange = match.range(at: 2)
-            let openBracket = NSRange(location: full.location, length: 1)
-            let closeBracket = NSRange(location: textRange.location + textRange.length, length: 1)
-            let openParen = NSRange(location: urlRange.location - 1, length: 1)
-            let closeParen = NSRange(location: urlRange.location + urlRange.length, length: 1)
-            tokens.append(MarkdownToken(kind: .link,
-                                        range: full,
-                                        contentRange: textRange,
-                                        markerRanges: [openBracket, closeBracket, openParen, closeParen]))
+        if hasBracket && text.contains("](") {
+            for match in markdownLinkRegex.matches(in: text, options: [], range: fullRange) {
+                let full = match.range
+                let textRange = match.range(at: 1)
+                let urlRange = match.range(at: 2)
+                let openBracket = NSRange(location: full.location, length: 1)
+                let closeBracket = NSRange(location: textRange.location + textRange.length, length: 1)
+                let openParen = NSRange(location: urlRange.location - 1, length: 1)
+                let closeParen = NSRange(location: urlRange.location + urlRange.length, length: 1)
+                tokens.append(MarkdownToken(kind: .link,
+                                            range: full,
+                                            contentRange: textRange,
+                                            markerRanges: [openBracket, closeBracket, openParen, closeParen]))
+            }
         }
 
         // Headings #... up to ######
-        for match in headingRegex.matches(in: text, options: [], range: fullRange) {
-            let fullMatchRange = match.range(at: 0)
-            let hashes = match.range(at: 1)
-            let content = match.range(at: 2)
-            let leadingWsLength = hashes.location - fullMatchRange.location
-            let tokenRange = NSRange(location: hashes.location, length: fullMatchRange.length - leadingWsLength)
-            var markerRanges = [hashes]
-            let hashEnd = hashes.location + hashes.length
-            if hashEnd < nsText.length {
-                let spaceRange = NSRange(location: hashEnd, length: 1)
-                if nsText.substring(with: spaceRange) == " " {
-                    markerRanges.append(spaceRange)
+        if hasHash {
+            for match in headingRegex.matches(in: text, options: [], range: fullRange) {
+                let fullMatchRange = match.range(at: 0)
+                let hashes = match.range(at: 1)
+                let content = match.range(at: 2)
+                let leadingWsLength = hashes.location - fullMatchRange.location
+                let tokenRange = NSRange(location: hashes.location, length: fullMatchRange.length - leadingWsLength)
+                var markerRanges = [hashes]
+                let hashEnd = hashes.location + hashes.length
+                if hashEnd < nsText.length {
+                    let spaceRange = NSRange(location: hashEnd, length: 1)
+                    if nsText.substring(with: spaceRange) == " " {
+                        markerRanges.append(spaceRange)
+                    }
                 }
+                tokens.append(MarkdownToken(kind: .heading,
+                                            range: tokenRange,
+                                            contentRange: content,
+                                            markerRanges: markerRanges))
             }
-            tokens.append(MarkdownToken(kind: .heading,
-                                        range: tokenRange,
-                                        contentRange: content,
-                                        markerRanges: markerRanges))
         }
 
         // Fenced code blocks ```lang\n...\n```
-        for match in codeBlockRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            let contentRange = match.range(at: 2)
-            let closingFence = match.range(at: 3)
-            let tokenEnd = closingFence.location + closingFence.length
-            let tokenRange = NSRange(location: full.location, length: tokenEnd - full.location)
-            let openingLength = max(3, min(contentRange.location - tokenRange.location, tokenRange.length))
-            let openingMarker = NSRange(location: tokenRange.location, length: openingLength)
-            _ = contentRange.location + contentRange.length
-            let closingMarker = closingFence
-            
-            tokens.append(MarkdownToken(kind: .codeBlock,
-                                        range: tokenRange,
-                                        contentRange: contentRange,
-                                        markerRanges: [openingMarker, closingMarker]))
+        if hasBacktick && text.contains("```") {
+            for match in codeBlockRegex.matches(in: text, options: [], range: fullRange) {
+                let full = match.range(at: 0)
+                let contentRange = match.range(at: 2)
+                let closingFence = match.range(at: 3)
+                let tokenEnd = closingFence.location + closingFence.length
+                let tokenRange = NSRange(location: full.location, length: tokenEnd - full.location)
+                let openingLength = max(3, min(contentRange.location - tokenRange.location, tokenRange.length))
+                let openingMarker = NSRange(location: tokenRange.location, length: openingLength)
+                _ = contentRange.location + contentRange.length
+                let closingMarker = closingFence
+
+                tokens.append(MarkdownToken(kind: .codeBlock,
+                                            range: tokenRange,
+                                            contentRange: contentRange,
+                                            markerRanges: [openingMarker, closingMarker]))
+            }
         }
-        
+
         // Block LaTeX $$...$$ (multiline)
-        for match in blockLatexRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            let inCode = tokens.contains { $0.kind == .codeBlock && NSIntersectionRange($0.range, full).length > 0 }
-            if inCode { continue }
-            
-            let content = match.range(at: 1)
-            let openMarker = NSRange(location: full.location, length: 2)
-            let closeMarker = NSRange(location: full.location + full.length - 2, length: 2)
-            tokens.append(MarkdownToken(kind: .blockLatex,
-                                        range: full,
-                                        contentRange: content,
-                                        markerRanges: [openMarker, closeMarker]))
+        if hasDollar && text.contains("$$") {
+            for match in blockLatexRegex.matches(in: text, options: [], range: fullRange) {
+                let full = match.range(at: 0)
+                let inCode = tokens.contains { $0.kind == .codeBlock && NSIntersectionRange($0.range, full).length > 0 }
+                if inCode { continue }
+
+                let content = match.range(at: 1)
+                let openMarker = NSRange(location: full.location, length: 2)
+                let closeMarker = NSRange(location: full.location + full.length - 2, length: 2)
+                tokens.append(MarkdownToken(kind: .blockLatex,
+                                            range: full,
+                                            contentRange: content,
+                                            markerRanges: [openMarker, closeMarker]))
+            }
         }
 
         // Inline code `code`
-        for match in inlineCodeRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            let content = match.range(at: 1)
-            let openBacktick = NSRange(location: full.location, length: 1)
-            let closeBacktick = NSRange(location: full.location + full.length - 1, length: 1)
-            tokens.append(MarkdownToken(kind: .inlineCode,
-                                        range: full,
-                                        contentRange: content,
-                                        markerRanges: [openBacktick, closeBacktick]))
+        if hasBacktick {
+            for match in inlineCodeRegex.matches(in: text, options: [], range: fullRange) {
+                let full = match.range(at: 0)
+                let content = match.range(at: 1)
+                let openBacktick = NSRange(location: full.location, length: 1)
+                let closeBacktick = NSRange(location: full.location + full.length - 1, length: 1)
+                tokens.append(MarkdownToken(kind: .inlineCode,
+                                            range: full,
+                                            contentRange: content,
+                                            markerRanges: [openBacktick, closeBacktick]))
+            }
         }
 
         // Inline LaTeX $formula$
-        for match in inlineLatexRegex.matches(in: text, options: [], range: fullRange) {
-            let full = match.range(at: 0)
-            let content = match.range(at: 1)
-            let isInsideBlock = tokens.contains {
-                ($0.kind == .codeBlock || $0.kind == .blockLatex) &&
-                NSIntersectionRange($0.range, full).length > 0
+        if hasDollar {
+            for match in inlineLatexRegex.matches(in: text, options: [], range: fullRange) {
+                let full = match.range(at: 0)
+                let content = match.range(at: 1)
+                let isInsideBlock = tokens.contains {
+                    ($0.kind == .codeBlock || $0.kind == .blockLatex) &&
+                    NSIntersectionRange($0.range, full).length > 0
+                }
+                if isInsideBlock { continue }
+                let contentString = nsText.substring(with: content)
+                if !isInlineMathContent(contentString) { continue }
+                let openDollar = NSRange(location: full.location, length: 1)
+                let closeDollar = NSRange(location: full.location + full.length - 1, length: 1)
+                tokens.append(MarkdownToken(kind: .inlineLatex,
+                                            range: full,
+                                            contentRange: content,
+                                            markerRanges: [openDollar, closeDollar]))
             }
-            if isInsideBlock { continue }
-            let contentString = nsText.substring(with: content)
-            if !isInlineMathContent(contentString) { continue }
-            let openDollar = NSRange(location: full.location, length: 1)
-            let closeDollar = NSRange(location: full.location + full.length - 1, length: 1)
-            tokens.append(MarkdownToken(kind: .inlineLatex,
-                                        range: full,
-                                        contentRange: content,
-                                        markerRanges: [openDollar, closeDollar]))
         }
 
-        let codeRanges = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
-            .map(\.range).sorted { $0.location < $1.location }
-        tokens.append(contentsOf: parseStrikethrough(in: text, excluding: codeRanges))
+        if hasTilde || hasEquals {
+            let codeRanges = tokens.filter { $0.kind == .codeBlock || $0.kind == .inlineCode }
+                .map(\.range).sorted { $0.location < $1.location }
+            if hasTilde {
+                tokens.append(contentsOf: parseStrikethrough(in: text, excluding: codeRanges))
+            }
+            if hasEquals {
+                tokens.append(contentsOf: parseHighlight(in: text, excluding: codeRanges))
+            }
+        }
+        return tokens
+    }
+
+    private static func parseHighlight(in text: String, excluding codeRanges: [NSRange]) -> [MarkdownToken] {
+        let source = text as NSString
+        let fullRange = NSRange(location: 0, length: source.length)
+        var tokens: [MarkdownToken] = []
+        var opener: NSRange?
+        var codeIndex = 0
+
+        for match in highlightMarkerRegex.matches(in: text, range: fullRange) {
+            let marker = match.range
+            guard source.character(at: marker.location) == 0x3D else {
+                opener = nil
+                continue
+            }
+
+            while codeIndex < codeRanges.count, NSMaxRange(codeRanges[codeIndex]) <= marker.location {
+                codeIndex += 1
+            }
+            if codeIndex < codeRanges.count, NSIntersectionRange(codeRanges[codeIndex], marker).length > 0 {
+                continue
+            }
+
+            var start = marker.location
+            while start > 0, source.character(at: start - 1) == 0x5C { start -= 1 }
+            guard (marker.location - start).isMultiple(of: 2) else { continue }
+
+            let canClose = marker.location > 0 && !isWhitespace(source.character(at: marker.location - 1))
+            if let open = opener, canClose {
+                let content = NSRange(location: NSMaxRange(open), length: marker.location - NSMaxRange(open))
+                if content.length > 0 {
+                    tokens.append(MarkdownToken(kind: .highlight,
+                                                range: NSUnionRange(open, marker),
+                                                contentRange: content,
+                                                markerRanges: [open, marker]))
+                }
+                opener = nil
+                continue
+            }
+
+            let end = NSMaxRange(marker)
+            if end < source.length, !isWhitespace(source.character(at: end)) {
+                opener = marker
+            }
+        }
         return tokens
     }
 
@@ -262,6 +346,8 @@ enum MarkdownTokenizer {
 
     // MARK: - Inline LaTeX Heuristics
 
+    private static let inlineMathyRegex = try! NSRegularExpression(pattern: #"[\\\^\_\{\}=+\-*/<>]"#, options: [])
+
     private static func isInlineMathContent(_ content: String) -> Bool {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -271,9 +357,7 @@ enum MarkdownTokenizer {
             return false
         }
         
-        let mathyPattern = #"[\\\^\_\{\}=+\-*/<>]"#
-        let mathyRegex = try? NSRegularExpression(pattern: mathyPattern, options: [])
-        let mathyMatches = mathyRegex?.numberOfMatches(in: trimmed, options: [], range: NSRange(location: 0, length: trimmed.utf16.count)) ?? 0
+        let mathyMatches = inlineMathyRegex.numberOfMatches(in: trimmed, options: [], range: NSRange(location: 0, length: trimmed.utf16.count))
         if mathyMatches == 0 {
             if trimmed.count <= 3 {
                 let isSimpleSingleLetter = trimmed.range(of: #"^[A-Za-z]{1,3}$"#, options: .regularExpression) != nil

@@ -40,6 +40,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var onCaretRectChange: ((CGRect) -> Void)?
     var onInlineSelectionChange: ((InlineSelectionState?) -> Void)?
     var onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)?
+    var customizeMenu: ((NSMenu, NSTextView, Int) -> Void)?
     public var onCommandSelector: ((Selector) -> Bool)? = nil
     public var onResignFirstResponder: (() -> Void)? = nil
     var didInitialFormatting: Bool = false

@@ -46,7 +46,7 @@ extension NativeTextViewCoordinator {
         textView.textStorage?.setAttributes(baseAttrs, range: fullRange)
 
         let tokens = parsedDocument(for: displayText).tokens
-        let caretLocation = textView.selectedRange().location
+        let caretLocation = textView.isEditable ? textView.selectedRange().location : NSNotFound
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: textView.selectedRange(),
             tokens: tokens,
@@ -59,7 +59,7 @@ extension NativeTextViewCoordinator {
             fontSize: fontSize,
             layoutBridge: layoutBridge,
             caretLocation: caretLocation,
-            activeTokenIndices: activeTokenIndices,
+            activeTokenIndices: textView.isEditable ? activeTokenIndices : [],
             precomputedTokens: tokens,
             configuration: configuration
         )
@@ -102,8 +102,8 @@ extension NativeTextViewCoordinator {
             paragraphCandidates: paragraphCandidates,
             baseFont: baseFont,
             paragraphStyle: paragraphStyle,
-            caretLocation: textView.selectedRange().location,
-            activeTokenIndices: activeTokenIndices,
+            caretLocation: textView.isEditable ? textView.selectedRange().location : NSNotFound,
+            activeTokenIndices: textView.isEditable ? activeTokenIndices : [],
             wikiLinkIDProvider: { [weak self] range in
                 self?.wikiLinkID(for: range)
             },

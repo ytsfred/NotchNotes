@@ -137,22 +137,55 @@ final class MarkdownEditingUXTests: XCTestCase {
         )
         let config = MarkdownEditorConfiguration(theme: theme)
         let doc = "> quoted wisdom\n```\n> literal in code\n```"
-        let (_, textView, _) = makeWrappedEditor(doc, configuration: config)
+        let (_, textView, coordinator) = makeWrappedEditor(doc, configuration: config)
 
-        let markerColor = textView.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        // When caret is outside the blockquote, live preview hides `>` and marks the paragraph for accent bar drawing.
+        let hiddenMarkerColor = textView.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         let bodyColor = textView.textStorage?.attribute(.foregroundColor, at: 3, effectiveRange: nil) as? NSColor
         let quotePara = textView.textStorage?.attribute(.paragraphStyle, at: 3, effectiveRange: nil) as? NSParagraphStyle
 
-        XCTAssertEqual(markerColor, theme.mutedText)
+        XCTAssertEqual(hiddenMarkerColor, .clear)
         XCTAssertNotEqual(bodyColor, theme.bodyText)
-        XCTAssertEqual(bodyColor?.alphaComponent ?? 1, 0.78, accuracy: 0.01)
+        XCTAssertEqual(bodyColor?.alphaComponent ?? 1, 0.84, accuracy: 0.01)
         XCTAssertGreaterThan(quotePara?.firstLineHeadIndent ?? 0, 0)
-        XCTAssertGreaterThan(quotePara?.headIndent ?? 0, quotePara?.firstLineHeadIndent ?? 0)
+
+        // Moving caret onto the blockquote reveals the `>` marker for direct editing.
+        textView.setSelectedRange(NSRange(location: 4, length: 0))
+        coordinator.textViewDidChangeSelection(Notification(name: NSTextView.didChangeSelectionNotification, object: textView))
+        let revealedMarkerColor = textView.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let activePara = textView.textStorage?.attribute(.paragraphStyle, at: 3, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertNotEqual(revealedMarkerColor, .clear)
+        XCTAssertGreaterThan(activePara?.headIndent ?? 0, activePara?.firstLineHeadIndent ?? 0)
 
         let codeQuoteLoc = (doc as NSString).range(of: "> literal").location
         let codePara = textView.textStorage?.attribute(.paragraphStyle, at: codeQuoteLoc, effectiveRange: nil) as? NSParagraphStyle
         XCTAssertEqual(codePara?.firstLineHeadIndent, config.codeBlock.horizontalIndent)
         XCTAssertEqual(codePara?.headIndent, config.codeBlock.horizontalIndent)
+    }
+
+    func testLivePreviewSupportsCJKEmphasisUnderscoresHighlightsAndSelectionWrap() {
+        let doc = "这是**「重点」**，还有 __加粗__ 和 _斜体_ 以及 ==高亮词== 和 foo_bar_baz"
+        let tokens = MarkdownTokenizer.parseTokens(in: doc)
+        let nsDoc = doc as NSString
+
+        XCTAssertTrue(tokens.contains { $0.kind == .bold && nsDoc.substring(with: $0.contentRange) == "「重点」" })
+        XCTAssertTrue(tokens.contains { $0.kind == .bold && nsDoc.substring(with: $0.contentRange) == "加粗" })
+        XCTAssertTrue(tokens.contains { $0.kind == .italic && nsDoc.substring(with: $0.contentRange) == "斜体" })
+        XCTAssertTrue(tokens.contains { $0.kind == .highlight && nsDoc.substring(with: $0.contentRange) == "高亮词" })
+        XCTAssertFalse(tokens.contains { $0.kind == .italic && nsDoc.substring(with: $0.contentRange) == "bar" })
+
+        let (tv, coord) = makeCoordinatorEditor("hello world")
+        tv.setSelectedRange(NSRange(location: 0, length: 5))
+        XCTAssertFalse(coord.textView(tv, shouldChangeTextIn: tv.selectedRange(), replacementString: "`"))
+        XCTAssertEqual(tv.string, "`hello` world")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 1, length: 5))
+
+        // Typing inside a heading keeps heading font in typingAttributes instead of snapping back to body size.
+        let (_, headingTV, headingCoord) = makeWrappedEditor("# 标题")
+        headingTV.setSelectedRange(NSRange(location: (headingTV.string as NSString).length, length: 0))
+        let typingAttrs = headingCoord.textView(headingTV, shouldChangeTypingAttributes: [:], toAttributes: [:])
+        let typingFont = typingAttrs[.font] as? NSFont
+        XCTAssertGreaterThan(typingFont?.pointSize ?? 0, 15)
     }
 
     func testBlockquoteEnterContinuesAndEmptyQuoteLineExits() {

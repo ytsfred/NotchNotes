@@ -142,3 +142,10 @@ extension NativeTextView {
         }
     }
 }
+
+public extension NSTextView {
+    /// Returns the laid-out TextKit 2 content height when this text view is backed by MarkdownEngine.
+    func markdownMeasuredContentHeight(minimumHeight: CGFloat = 22) -> CGFloat? {
+        (self as? NativeTextView)?.measuredBaseContentHeight(minimumHeight: minimumHeight)
+    }
+}
