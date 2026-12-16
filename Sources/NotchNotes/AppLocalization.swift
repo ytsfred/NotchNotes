@@ -60,6 +60,53 @@ struct AppStrings: Sendable {
         localized(zh: "设置", en: "Settings", ko: "설정")
     }
 
+    var switchNote: String { localized(zh: "切换笔记", en: "Switch Note", ko: "메모 전환") }
+    var focus: String { localized(zh: "番茄钟", en: "Focus Timer", ko: "집중 타이머") }
+    var startFocus: String { localized(zh: "开始专注", en: "Start Focus", ko: "집중 시작") }
+    var focusBreak: String { localized(zh: "休息", en: "Break", ko: "휴식") }
+    var focusDone: String { localized(zh: "时间到", en: "Time’s up", ko: "시간 종료") }
+    var focusPause: String { localized(zh: "暂停", en: "Pause", ko: "일시 정지") }
+    var focusResume: String { localized(zh: "继续", en: "Resume", ko: "계속") }
+    var focusStop: String { localized(zh: "结束计时", en: "End Timer", ko: "타이머 종료") }
+    var focusCompleteTask: String { localized(zh: "完成这条待办", en: "Complete Task", ko: "할 일 완료") }
+    var focusAgain: String { localized(zh: "再来一轮", en: "Repeat Focus", ko: "다시 집중") }
+    var focusCustom: String { localized(zh: "自定义时长…", en: "Custom Duration…", ko: "시간 설정…") }
+    var focusInput: String { localized(zh: "输入 1–180 分钟的整数", en: "Enter 1–180 whole minutes", ko: "1–180분 사이 정수를 입력하세요") }
+    var stopwatch: String { localized(zh: "正计时", en: "Stopwatch", ko: "스톱워치") }
+    func minutes(_ n: Int) -> String { localized(zh: "\(n) 分钟", en: "\(n) min", ko: "\(n)분") }
+
+    var pinNote: String {
+        localized(zh: "钉住笔记", en: "Pin Note", ko: "메모 고정")
+    }
+
+    var unpinNote: String {
+        localized(zh: "取消钉住笔记", en: "Unpin Note", ko: "메모 고정 해제")
+    }
+
+    var pinWindow: String {
+        localized(zh: "钉住窗口（悬浮可拖动）", en: "Pin Window (Float & Drag)", ko: "창 고정 (플로팅 이동)")
+    }
+
+    var unpinWindow: String {
+        localized(zh: "取消钉住（回到刘海）", en: "Unpin Window (Dock to Notch)", ko: "창 고정 해제 (노치로 복귀)")
+    }
+
+    var pinWindowMenu: String {
+        localized(zh: "钉住 / 取消钉住窗口", en: "Toggle Pin Window", ko: "창 고정 전환")
+    }
+
+    var pinnedBadge: String {
+        localized(zh: "已钉住", en: "Pinned", ko: "고정됨")
+    }
+
+    var dragToMoveWindow: String {
+        localized(zh: "按住拖动窗口位置", en: "Drag to move window", ko: "드래그하여 창 이동")
+    }
+
+    var fitHeightToContent: String {
+        localized(zh: "自适应内容高度", en: "Fit Height to Content", ko: "내용 높이에 맞추기")
+    }
+
     func openTriggerHeader(_ modeTitle: String) -> String {
         localized(
             zh: "打开方式 · \(modeTitle)",

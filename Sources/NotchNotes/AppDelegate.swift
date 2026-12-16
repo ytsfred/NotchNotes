@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var displaySubmenu: NSMenu?
     private var storagePathMenuItem: NSMenuItem?
     private var resetStorageMenuItem: NSMenuItem?
+    private var focusCancellable: AnyCancellable?
     private var languageCancellable: AnyCancellable?
     var settingsStoreOverrideForTesting: AppSettingsStore? {
         didSet {
@@ -167,6 +168,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         statusContextMenu = makeStatusContextMenu()
         statusItem = item
+        if let controller = panelController {
+            let timer = controller.focusTimer
+            focusCancellable = Publishers.CombineLatest3(timer.$seconds, timer.$active, controller.appSettingsStore.$triggerMode)
+                .sink { [weak button] seconds, active, mode in
+                    let visible = active && mode == .menuBar
+                    button?.imagePosition = visible ? .imageLeading : .imageOnly
+                    button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                    button?.title = visible ? String(format: " %02d:%02d", seconds / 60, seconds % 60) : ""
+                }
+        }
         panelController?.statusItemFrameProvider = { [weak button] in
             guard let button, let window = button.window else { return nil }
             return window.convertToScreen(button.convert(button.bounds, to: nil))
@@ -197,6 +208,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let showItem = NSMenuItem(title: strings.showNotes, action: #selector(showNotes), keyEquivalent: "")
         showItem.target = self
         appMenu.addItem(showItem)
+
+        let pinItem = NSMenuItem(title: strings.pinWindowMenu, action: #selector(togglePinWindow), keyEquivalent: "p")
+        pinItem.keyEquivalentModifierMask = [.command, .shift]
+        pinItem.target = self
+        appMenu.addItem(pinItem)
 
         let hideItem = NSMenuItem(title: strings.hideNotes, action: #selector(hideNotes), keyEquivalent: "w")
         hideItem.target = self
@@ -656,6 +672,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func showNotes() {
         panelController?.expand(animated: true)
+    }
+
+    @objc private func togglePinWindow() {
+        panelController?.togglePinned(animated: true)
     }
 
     @objc private func hideNotes() {

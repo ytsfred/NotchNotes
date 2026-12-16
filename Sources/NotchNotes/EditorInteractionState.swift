@@ -112,6 +112,13 @@ final class EditorInteractionState: ObservableObject {
         focusAttemptsRemaining = 0
     }
 
+    func measuredContentHeight(searchingIn rootView: NSView? = nil) -> CGFloat? {
+        if let rootView {
+            refreshTextView(searchingIn: rootView)
+        }
+        return textView?.markdownMeasuredContentHeight(minimumHeight: 22)
+    }
+
     func requestFocus(searchingIn rootView: NSView?) {
         refreshTextView(searchingIn: rootView)
         pendingFocus = true
@@ -1071,6 +1078,20 @@ final class EditorInteractionState: ObservableObject {
     private func resetDragState() {
         didStartInEditor = false
         isDraggingSelection = false
+    }
+
+    func hoveredTask(at point: CGPoint) -> (title: String, y: CGFloat)? {
+        guard let textView, let clip = textView.enclosingScrollView?.contentView,
+              !textView.hasMarkedText(), !isDraggingSelection else { return nil }
+        let local = CGPoint(x: point.x + clip.bounds.minX, y: point.y + clip.bounds.minY)
+        let index = textView.characterIndexForInsertion(at: local)
+        let text = textView.string
+        guard let title = FocusTimer.task(in: text, at: index) else { return nil }
+        let line = (text as NSString).lineRange(for: NSRange(location: index, length: 0))
+        let glyph = min(index, NSMaxRange(line) - 1)
+        guard let rect = viewportRect(forCharacterRange: NSRange(location: glyph, length: 1)),
+              abs(rect.midY - point.y) <= max(12, rect.height / 2) else { return nil }
+        return (title, rect.midY)
     }
 
     private func contains(_ event: NSEvent) -> Bool {

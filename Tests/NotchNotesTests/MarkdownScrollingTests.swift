@@ -9,8 +9,14 @@ final class MarkdownScrollingTests: XCTestCase {
     func testDrawerRoutesWheelToEditor() throws {
         let suite = "ScrollRegression.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = NoteStore(defaults: defaults, archiveURL: nil)
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MarkdownScrollingTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let store = NoteStore(defaults: defaults, archiveURL: tempDir.appendingPathComponent("notes.json"))
         // Mixed-width text and inline code finish wrapping after the initial
         // height calculation; a uniform long list does not reproduce this.
         store.updateText("""

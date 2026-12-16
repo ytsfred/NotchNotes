@@ -3,27 +3,194 @@ import MarkdownEngine
 import NotchNotesCore
 import SwiftUI
 
+private struct NotchVisualPalette {
+    static let accent = Color(red: 0.898, green: 0.643, blue: 0.302)            // #E5A44D
+    static let accentSoft = Color(red: 0.953, green: 0.769, blue: 0.490)        // #F3C47D
+    static let notchBlack = Color(red: 0.024, green: 0.024, blue: 0.024)        // #060606
+    static let surfaceTop = Color(red: 0.106, green: 0.098, blue: 0.086)        // #1B1916
+    static let surfaceBottom = Color(red: 0.125, green: 0.114, blue: 0.102)     // #201D1A
+    static let floatingTop = Color(red: 0.133, green: 0.122, blue: 0.110).opacity(0.97)
+    static let floatingBottom = Color(red: 0.114, green: 0.102, blue: 0.094).opacity(0.97)
+    static let footerSurface = Color(red: 0.102, green: 0.094, blue: 0.086)     // #1A1816
+    static let rimTint = Color(red: 1.0, green: 0.94, blue: 0.86)
+    static let dividerColor = rimTint.opacity(0.075)
+}
+
+@MainActor
+private enum WarmInkEditorConfigCache {
+    private struct Key: Hashable {
+        let language: AppLanguage
+        let maxImageWidth: Int
+        let imageStoreID: ObjectIdentifier
+    }
+
+    private static var cache: [Key: MarkdownEditorConfiguration] = [:]
+
+    private static let editorTheme: MarkdownEditorTheme = {
+        let amber = NSColor(calibratedRed: 0.898, green: 0.643, blue: 0.302, alpha: 1.0)     // #E5A44D
+        let warmCoral = NSColor(calibratedRed: 0.941, green: 0.702, blue: 0.494, alpha: 1.0) // #F0B37E
+        let ivory = NSColor(calibratedRed: 0.914, green: 0.890, blue: 0.847, alpha: 1.0)     // #E9E3D8
+        let warmRim = NSColor(calibratedRed: 1.0, green: 0.94, blue: 0.86, alpha: 1.0)
+        return MarkdownEditorTheme(
+            bodyText: ivory,
+            mutedText: ivory.withAlphaComponent(0.52),
+            disabledText: ivory.withAlphaComponent(0.34),
+            headingMarker: amber.withAlphaComponent(0.48),
+            link: amber,
+            incompleteLink: amber.withAlphaComponent(0.72),
+            findMatchHighlight: amber.withAlphaComponent(0.35),
+            findCurrentMatchHighlight: amber,
+            latexLightModeText: ivory,
+            latexDarkModeText: ivory,
+            strikethroughColor: ivory.withAlphaComponent(0.42),
+            blockquoteAccent: amber,
+            blockquoteBackground: amber.withAlphaComponent(0.08),
+            horizontalRuleColor: amber.withAlphaComponent(0.22),
+            bulletColor: amber.withAlphaComponent(0.92),
+            inlineCodeText: warmCoral,
+            inlineCodeBackground: warmRim.withAlphaComponent(0.075),
+            highlightBackground: amber.withAlphaComponent(0.24),
+            highlightText: NSColor(calibratedRed: 0.992, green: 0.902, blue: 0.722, alpha: 1.0),
+            checkboxFill: NSColor(calibratedRed: 0.851, green: 0.584, blue: 0.231, alpha: 1.0),
+            checkboxCheckmark: NSColor(calibratedRed: 0.102, green: 0.086, blue: 0.071, alpha: 1.0),
+            checkboxBorder: ivory.withAlphaComponent(0.30),
+            codeBlockBorder: warmRim.withAlphaComponent(0.075),
+            isCircularCheckbox: true
+        )
+    }()
+
+    static func configuration(
+        language: AppLanguage,
+        editorWidth: CGFloat,
+        imageStore: LocalImageStore
+    ) -> MarkdownEditorConfiguration {
+        let clampedWidth = max(240, Int((editorWidth - 36).rounded()))
+        let key = Key(
+            language: language,
+            maxImageWidth: clampedWidth,
+            imageStoreID: ObjectIdentifier(imageStore)
+        )
+        if let existing = cache[key] {
+            return existing
+        }
+
+        let services = MarkdownEditorServices(
+            images: imageStore,
+            syntaxHighlighter: ObsidianSyntaxHighlighter.warmInk
+        )
+        let config = MarkdownEditorConfiguration(
+            theme: editorTheme,
+            services: services,
+            locale: language == .chinese ? .chinese : .english,
+            lists: ListStyle(indentPerLevel: 18, extraLineHeight: 3),
+            headings: HeadingStyle(
+                fontMultipliers: [1.38, 1.22, 1.10, 1.0, 0.95, 0.90],
+                topSpacingEm: [0.32, 0.26, 0.20, 0.16, 0.12, 0.10]
+            ),
+            imageEmbed: ImageEmbedStyle(
+                fallbackMaxWidth: CGFloat(clampedWidth),
+                paragraphSpacing: 6,
+                imageGap: 6
+            ),
+            paragraph: ParagraphStyle(
+                spacingFactor: 0.44,
+                lineHeightExtraSpacing: 4.5
+            ),
+            overscroll: OverscrollPolicy(percent: 0, maxPoints: 0, minPoints: 0),
+            dragSelection: DragSelectionPolicy(movementThreshold: 8, edgeTriggerDistance: 8, scrollStepPerTick: 4, ticksPerSecond: 30),
+            scrollers: .vertical,
+            textInsets: TextInsets(horizontal: 20, vertical: 14)
+        )
+        if cache.count > 24 {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[key] = config
+        return config
+    }
+}
+
+private struct FloatingResizeCornerGrip: View {
+    var body: some View {
+        Path { path in
+            path.move(to: CGPoint(x: 9, y: 2))
+            path.addLine(to: CGPoint(x: 2, y: 9))
+            path.move(to: CGPoint(x: 9, y: 6))
+            path.addLine(to: CGPoint(x: 6, y: 9))
+        }
+        .stroke(.white.opacity(0.24), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+        .frame(width: 10, height: 10)
+    }
+}
+
+private struct WindowDragHandleView: NSViewRepresentable {
+    var onDoubleClick: (() -> Void)? = nil
+
+    func makeNSView(context: Context) -> DraggableBarNSView {
+        let view = DraggableBarNSView()
+        view.onDoubleClick = onDoubleClick
+        return view
+    }
+
+    func updateNSView(_ nsView: DraggableBarNSView, context: Context) {
+        nsView.onDoubleClick = onDoubleClick
+    }
+
+    final class DraggableBarNSView: NSView {
+        var onDoubleClick: (() -> Void)?
+
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+            true
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                onDoubleClick?()
+                return
+            }
+            window?.performDrag(with: event)
+        }
+    }
+}
+
 struct NotebookContentLayoutMetrics: Equatable {
-    static let contentHorizontalPadding: CGFloat = 18
-    static let contentBottomPadding: CGFloat = 12
-    static let toolbarHeight: CGFloat = 30
-    static let editorSpacing: CGFloat = 8
+    static let contentHorizontalPadding: CGFloat = 0
+    static let contentBottomPadding: CGFloat = 0
+    static let toolbarHeight: CGFloat = 36
+    static let editorSpacing: CGFloat = 1
     static let fileShelfHeight: CGFloat = 72
-    static let shelfSpacing: CGFloat = 8
-    static let markdownToolbarHeight: CGFloat = 38
+    static let shelfSpacing: CGFloat = 6
+    static let markdownToolbarHeight: CGFloat = 33
     static let markdownSeparatorHeight: CGFloat = 1
-    static let minimumEditorPanelHeight: CGFloat = 96
-    static let minimumTextEditorHeight: CGFloat = 57
+    static let minimumEditorPanelHeight: CGFloat = 76
+    static let minimumTextEditorHeight: CGFloat = 42
+
+    static func noteListLayout(space: CGFloat, count: Int, grouped: Bool) -> (row: CGFloat, height: CGFloat) {
+        let available = space - (space >= 242 ? 41 : 8)
+        let inset: CGFloat = grouped ? 21 : 12
+        // Fit the first seven at compact sizes, then keep a comfortable scrolling target.
+        let capacity = max(6, Int((available - inset) / 28))
+        let rows = CGFloat(min(capacity, max(count, 1)))
+        let row = min(40, max(24, floor((available - inset) / rows)))
+        return (row, min(available, CGFloat(count) * row + inset))
+    }
 
     let toolbarTopPadding: CGFloat
     let noteEditorPanelSize: CGSize
     let textEditorHeight: CGFloat
     let totalRequiredHeight: CGFloat
 
-    init(layout: NotchLayout, isFileShelfVisible: Bool) {
-        let topPadding = layout.compactSize.height + 2
-        let shelfContribution = isFileShelfVisible ? (Self.fileShelfHeight + Self.shelfSpacing) : 0
-        let availablePanelHeight = layout.expandedSize.height
+    init(
+        layout: NotchLayout,
+        isFileShelfVisible: Bool,
+        isPinned: Bool = false,
+        containerSize: CGSize? = nil
+    ) {
+        let effectiveSize = containerSize ?? layout.expandedSize
+        let topPadding = isPinned ? 18 : (layout.compactSize.height + 2)
+        let shelfContribution = isFileShelfVisible ? (Self.fileShelfHeight + Self.shelfSpacing + 8) : 0
+        let availablePanelHeight = effectiveSize.height
             - topPadding
             - Self.contentBottomPadding
             - Self.toolbarHeight
@@ -34,7 +201,7 @@ struct NotebookContentLayoutMetrics: Equatable {
             panelHeight - Self.markdownToolbarHeight - Self.markdownSeparatorHeight,
             Self.minimumTextEditorHeight
         )
-        let panelWidth = layout.expandedSize.width - Self.contentHorizontalPadding * 2
+        let panelWidth = effectiveSize.width
 
         self.toolbarTopPadding = topPadding
         self.noteEditorPanelSize = CGSize(width: panelWidth, height: panelHeight)
@@ -50,8 +217,27 @@ struct NotebookContentLayoutMetrics: Equatable {
 
 @MainActor
 final class DrawerState: ObservableObject {
+    @Published var highlightedNoteID: UUID?
+
+    func showNotes(_ store: NoteStore) {
+        highlightedNoteID = store.activeTabID
+    }
+
+    func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
+        highlightedNoteID = nil
+        guard store.activeTabID != id, !editor.hasMarkedText() else { return }
+        if let range = editor.currentSelectionRange() {
+            store.updateSelection(for: store.activeTabID, range: range)
+        }
+        store.selectTab(id)
+    }
+
+    let focusTimer = FocusTimer()
     @Published var isExpanded = false
     @Published var revealProgress: CGFloat = 0
+    @Published var isPinned = false
+    @Published var floatingSize: CGSize? = nil
+    @Published var hasManualFloatingHeight = false
 }
 
 struct NotebookView: View {
@@ -64,12 +250,24 @@ struct NotebookView: View {
     @ObservedObject var editorInteractionState: EditorInteractionState
     @ObservedObject var slashSession: SlashCommandSession
     let layout: NotchLayout
+    var onTogglePin: (() -> Void)? = nil
+    var onResetFloatingHeight: (() -> Void)? = nil
+
+    private var activeSize: CGSize {
+        drawerState.floatingSize ?? layout.expandedSize
+    }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            drawer
+        // Preserve the editor and its scroll position across pin changes.
+        // Capture the target with this state update. A cached GeometryReader
+        // closure can otherwise retain the previous docked layout.
+        let targetSize = activeSize
+        let tracksResize = drawerState.isPinned
+        GeometryReader { proxy in
+            let live = tracksResize && proxy.size.width > 1 && proxy.size.height > 1
+            drawerView(size: live ? proxy.size : targetSize)
         }
-        .frame(width: layout.expandedSize.width, height: layout.expandedSize.height, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .dropDestination(for: URL.self) { urls, _ in
             guard !workspaceState.isDraggingShelfItem else {
                 workspaceState.isShelfDropTargeted = false
@@ -86,69 +284,150 @@ struct NotebookView: View {
         .environment(\.locale, settingsStore.language.locale)
     }
 
-    private var drawer: some View {
-        ZStack(alignment: .top) {
-            expandedContent
-                .frame(width: layout.expandedSize.width, height: layout.expandedSize.height)
+    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+
+    private func drawerView(size: CGSize) -> some View {
+        return ZStack(alignment: .top) {
+            if drawerState.isPinned {
+                pinnedDragHeader(width: size.width)
+                    .zIndex(2)
+            }
+
+            expandedContent(size: size)
+                .frame(width: size.width, height: size.height)
                 .opacity(expandedContentOpacity)
+
+            if drawerState.highlightedNoteID != nil {
+                noteList(size: size)
+                    .zIndex(1)
+            }
         }
-        .frame(width: layout.expandedSize.width, height: layout.expandedSize.height, alignment: .top)
-        .background(Color(red: 0.02, green: 0.02, blue: 0.025).opacity(0.98))
-        .mask(revealShape)
-        .overlay { revealShape.stroke(.white.opacity(0.09), lineWidth: 1) }
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .background {
+            if drawerState.isPinned {
+                LinearGradient(
+                    colors: [palette.floatingTop, palette.floatingBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            } else {
+                LinearGradient(
+                    stops: [
+                        .init(color: palette.notchBlack, location: 0.0),
+                        .init(color: palette.surfaceTop, location: 0.11),
+                        .init(color: palette.surfaceBottom, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+        }
+        .mask {
+            if drawerState.isPinned {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+            } else {
+                revealShape
+            }
+        }
+        .overlay {
+            let rimGradient = LinearGradient(
+                colors: [
+                    palette.rimTint.opacity(drawerState.isPinned ? 0.18 : 0.11),
+                    palette.rimTint.opacity(drawerState.isPinned ? 0.09 : 0.06),
+                    palette.rimTint.opacity(0.05)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            if drawerState.isPinned {
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(rimGradient, lineWidth: 1)
+
+                    FloatingResizeCornerGrip()
+                        .padding(.trailing, 5)
+                        .padding(.bottom, 5)
+                        .allowsHitTesting(false)
+                }
+            } else {
+                revealShape.stroke(rimGradient, lineWidth: 1)
+            }
+        }
         .contentShape(Rectangle())
         .allowsHitTesting(drawerState.isExpanded)
     }
 
-    private var expandedContent: some View {
-        ZStack(alignment: .topTrailing) {
-            VStack(spacing: editorSpacing) {
-                TabPagerControl(
-                    store: store,
-                    editorInteractionState: editorInteractionState,
-                    availableWidth: tabControlWidth,
-                    language: settingsStore.language
-                )
-                .frame(
-                    width: tabControlWidth,
-                    height: toolbarHeight,
-                    alignment: .center
-                )
+    private func pinnedDragHeader(width: CGFloat) -> some View {
+        ZStack {
+            WindowDragHandleView(onDoubleClick: onResetFloatingHeight)
+            Capsule(style: .continuous)
+                .fill(.white.opacity(0.24))
+                .frame(width: 34, height: 3)
+                .allowsHitTesting(false)
+        }
+        .frame(width: width, height: 18)
+        .help(settingsStore.strings.dragToMoveWindow)
+    }
 
+    private func expandedContent(size: CGSize) -> some View {
+        let metrics = NotebookContentLayoutMetrics(
+            layout: layout,
+            isFileShelfVisible: isFileShelfVisible,
+            isPinned: drawerState.isPinned,
+            containerSize: size
+        )
+        let currentShelfSize = CGSize(width: max(size.width - 24, 220), height: fileShelfHeight)
+
+        return ZStack(alignment: .topTrailing) {
+            VStack(spacing: 0) {
+                noteHeader
+                    .padding(.horizontal, 12)
+                    .frame(
+                        width: size.width,
+                        height: toolbarHeight,
+                        alignment: .center
+                    )
+
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(width: size.width, height: 0.5)
                 VStack(spacing: shelfSpacing) {
                     MarkdownEditorPanel(
                         store: store,
                         settingsStore: settingsStore,
                         imageStore: imageStore,
                         workspaceState: workspaceState,
+                        drawerState: drawerState,
                         editorInteractionState: editorInteractionState,
                         slashSession: slashSession,
-                        size: noteEditorSize,
-                        drawerSize: layout.expandedSize
+                        size: metrics.noteEditorPanelSize,
+                        drawerSize: size,
+                        onTogglePin: onTogglePin,
+                        onResetFloatingHeight: onResetFloatingHeight
                     )
-                    .frame(width: noteEditorSize.width, height: noteEditorSize.height)
-                    .background(Color(red: 0.06, green: 0.06, blue: 0.07))
+                    .frame(width: size.width, height: metrics.noteEditorPanelSize.height)
 
                     if isFileShelfVisible {
                         FileShelfView(
                             store: fileShelfStore,
                             workspaceState: workspaceState,
-                            size: fileShelfSize,
+                            size: currentShelfSize,
                             language: settingsStore.language
                         )
-                        .frame(width: fileShelfSize.width, height: fileShelfSize.height)
+                        .frame(width: currentShelfSize.width, height: currentShelfSize.height)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
                         .transition(
                             .move(edge: .bottom)
                                 .combined(with: .opacity)
-                                .combined(with: .scale(scale: 0.97, anchor: .bottom))
+                                .combined(with: .scale(scale: 0.98, anchor: .bottom))
                         )
                     }
                 }
                 .animation(shelfAnimation, value: isFileShelfVisible)
             }
         }
-        .padding(.top, toolbarTopPadding)
-        .padding(.horizontal, contentHorizontalPadding)
+        .padding(.top, metrics.toolbarTopPadding)
         .padding(.bottom, contentBottomPadding)
         .onAppear {
             editorInteractionState.onSelectionChange = { [weak store] range in
@@ -165,7 +444,13 @@ struct NotebookView: View {
             }
             editorInteractionState.restoreSelection(store.selectionRange(for: store.activeTabID))
         }
+        .onChange(of: store.tabs.count) { _, _ in
+            if let id = drawerState.highlightedNoteID, !store.tabs.contains(where: { $0.id == id }) {
+                drawerState.highlightedNoteID = store.activeTabID
+            }
+        }
         .onChange(of: store.activeTabID) { _, newTabID in
+            drawerState.highlightedNoteID = nil
             slashSession.reset()
             editorInteractionState.onSlashSessionDidUpdate?()
             editorInteractionState.restoreSelection(
@@ -196,7 +481,12 @@ struct NotebookView: View {
     }
 
     private var contentMetrics: NotebookContentLayoutMetrics {
-        NotebookContentLayoutMetrics(layout: layout, isFileShelfVisible: isFileShelfVisible)
+        NotebookContentLayoutMetrics(
+            layout: layout,
+            isFileShelfVisible: isFileShelfVisible,
+            isPinned: drawerState.isPinned,
+            containerSize: activeSize
+        )
     }
 
     private var noteEditorSize: CGSize {
@@ -205,7 +495,7 @@ struct NotebookView: View {
 
     private var fileShelfSize: CGSize {
         CGSize(
-            width: layout.expandedSize.width - contentHorizontalPadding * 2,
+            width: max(activeSize.width - 24, 220),
             height: fileShelfHeight
         )
     }
@@ -220,10 +510,6 @@ struct NotebookView: View {
 
     private var contentBottomPadding: CGFloat {
         NotebookContentLayoutMetrics.contentBottomPadding
-    }
-
-    private var tabControlWidth: CGFloat {
-        max(layout.expandedSize.width - contentHorizontalPadding * 2, 220)
     }
 
     private var toolbarHeight: CGFloat {
@@ -247,7 +533,7 @@ struct NotebookView: View {
     }
 
     private var shelfAnimation: Animation {
-        .spring(response: 0.30, dampingFraction: 0.84)
+        .spring(response: 0.22, dampingFraction: 0.88)
     }
 
     private func receiveDroppedFiles(_ urls: [URL]) -> Bool {
@@ -720,13 +1006,18 @@ struct MarkdownEditorPanel: View {
     @ObservedObject var settingsStore: AppSettingsStore
     let imageStore: LocalImageStore
     @ObservedObject var workspaceState: NotebookWorkspaceState
+    @ObservedObject var drawerState: DrawerState
     let editorInteractionState: EditorInteractionState
     @ObservedObject var slashSession: SlashCommandSession
     let size: CGSize
     let drawerSize: NSSize
+    var onTogglePin: (() -> Void)? = nil
+    var onResetFloatingHeight: (() -> Void)? = nil
 
     private let toolbarHeight: CGFloat = NotebookContentLayoutMetrics.markdownToolbarHeight
     private let separatorHeight: CGFloat = NotebookContentLayoutMetrics.markdownSeparatorHeight
+
+    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -736,28 +1027,32 @@ struct MarkdownEditorPanel: View {
                 editorInteractionState: editorInteractionState,
                 slashSession: slashSession,
                 language: settingsStore.language,
+                focusTimer: drawerState.focusTimer,
                 editorSize: CGSize(width: size.width, height: editorHeight)
             )
             .frame(width: size.width, height: editorHeight)
 
             Rectangle()
-                .fill(.white.opacity(0.045))
+                .fill(palette.dividerColor)
                 .frame(width: size.width, height: separatorHeight)
 
             MarkdownShortcutToolbar(
                 store: store,
                 settingsStore: settingsStore,
                 workspaceState: workspaceState,
+                drawerState: drawerState,
                 editorInteractionState: editorInteractionState,
-                drawerSize: drawerSize
+                drawerSize: drawerSize,
+                onTogglePin: onTogglePin,
+                onResetFloatingHeight: onResetFloatingHeight
             )
                 .frame(width: size.width, height: toolbarHeight)
-                .background(Color(red: 0.055, green: 0.055, blue: 0.065))
+                .background(palette.footerSurface)
         }
     }
 
     private var editorHeight: CGFloat {
-        max(
+        return max(
             size.height - toolbarHeight - separatorHeight,
             NotebookContentLayoutMetrics.minimumTextEditorHeight
         )
@@ -768,24 +1063,112 @@ struct MarkdownShortcutToolbar: View {
     @ObservedObject var store: NoteStore
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var workspaceState: NotebookWorkspaceState
+    @ObservedObject var drawerState: DrawerState
     let editorInteractionState: EditorInteractionState
     let drawerSize: NSSize
+    var onTogglePin: (() -> Void)? = nil
+    var onResetFloatingHeight: (() -> Void)? = nil
+
+    private var characterCountLabel: String? {
+        let count = store.text.count
+        guard count > 0 else { return nil }
+        return settingsStore.language == .chinese ? "\(count) 字" : "\(count)"
+    }
+
+    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+
+    private var showsFormattingButtons: Bool {
+        drawerSize.width >= (drawerState.isPinned ? 520 : 420)
+    }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 4) {
-            ForEach(MarkdownCommand.allCases) { command in
-                Button {
-                    editorInteractionState.applyMarkdownCommand(command)
-                } label: {
-                    MarkdownCommandLabel(command: command)
-                        .frame(width: 26, height: 24)
-                        .contentShape(Rectangle())
+        HStack(alignment: .center, spacing: 2) {
+            if showsFormattingButtons {
+                ForEach(MarkdownCommand.allCases) { command in
+                    Button {
+                        editorInteractionState.applyMarkdownCommand(command)
+                    } label: {
+                        MarkdownCommandLabel(command: command)
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(MarkdownToolbarButtonStyle())
+                    .help(command.help(for: settingsStore.language))
                 }
-                .buttonStyle(MarkdownToolbarButtonStyle())
-                .help(command.help(for: settingsStore.language))
+            } else if let characterCountLabel {
+                Text(characterCountLabel)
+                    .font(.system(size: 11, weight: .regular).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.32))
+                    .padding(.leading, 4)
             }
 
             Spacer(minLength: 0)
+
+            if showsFormattingButtons, drawerSize.width >= (drawerState.isPinned ? 575 : 465), let characterCountLabel {
+                Text(characterCountLabel)
+                    .font(.system(size: 10.5, weight: .regular).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.28))
+                    .padding(.trailing, 6)
+            }
+
+            if drawerState.isPinned {
+                Button {
+                    onResetFloatingHeight?()
+                } label: {
+                    Image(systemName: "arrow.up.and.down.text.horizontal")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(
+                            drawerState.hasManualFloatingHeight
+                                ? palette.accentSoft
+                                : .white.opacity(0.46)
+                        )
+                        .frame(width: 24, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(
+                                    drawerState.hasManualFloatingHeight
+                                        ? palette.accent.opacity(0.14)
+                                        : .clear
+                                )
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help(settingsStore.strings.fitHeightToContent)
+                .accessibilityLabel(settingsStore.strings.fitHeightToContent)
+                .padding(.trailing, 2)
+
+                Button {
+                    onTogglePin?()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8, weight: .semibold))
+                        Text(settingsStore.strings.pinnedBadge)
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(palette.accentSoft)
+                    .padding(.horizontal, 7)
+                    .frame(height: 20)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(palette.accent.opacity(0.13))
+                    )
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(palette.accent.opacity(0.26), lineWidth: 0.75)
+                    }
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help(settingsStore.strings.unpinWindow)
+                .padding(.trailing, 4)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+
+            FocusMenu(timer: drawerState.focusTimer, settings: settingsStore,
+                      workspace: workspaceState, store: store, editor: editorInteractionState)
 
             KeepAwakeButton(settingsStore: settingsStore)
                 .fixedSize()
@@ -799,7 +1182,8 @@ struct MarkdownShortcutToolbar: View {
                 .fixedSize()
         }
         .frame(maxHeight: .infinity, alignment: .center)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
+        .animation(.easeOut(duration: 0.14), value: drawerState.isPinned)
     }
 }
 
@@ -831,229 +1215,195 @@ struct MarkdownCommandLabel: View {
     }
 }
 
-struct TabPagerControl: View {
-    @ObservedObject var store: NoteStore
-    let editorInteractionState: EditorInteractionState
-    let availableWidth: CGFloat
-    var language: AppLanguage = .english
-
-    private var strings: AppStrings {
-        AppStrings(language: language)
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 6) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(store.tabs) { tab in
-                            let isSelected = tab.id == store.activeTabID
-                            let title = store.title(for: tab.id, language: language)
-                            NoteTabCapsuleView(
-                                title: title,
-                                language: language,
-                                isSelected: isSelected,
-                                canClose: store.tabs.count > 1,
-                                canRestoreDeletedNote: store.canRestoreDeletedNote,
-                                onSelect: {
-                                    rememberCurrentSelection()
-                                    withAnimation(tabSwitchAnimation) {
-                                        store.selectTab(tab.id)
-                                    }
-                                },
-                                onClose: {
-                                    rememberCurrentSelection()
-                                    withAnimation(tabSwitchAnimation) {
-                                        store.removeTab(tab.id)
-                                    }
-                                },
-                                onRestoreDeleted: {
-                                    rememberCurrentSelection()
-                                    withAnimation(tabSwitchAnimation) {
-                                        store.restoreLastDeletedTab()
-                                    }
-                                }
-                            )
-                            .id(tab.id)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onAppear {
-                    proxy.scrollTo(store.activeTabID)
-                }
-                .onChange(of: store.activeTabID) { _, newTabID in
-                    scrollToTab(newTabID, using: proxy)
-                }
-                .onChange(of: store.tabs.map(\.id)) { _, _ in
-                    scrollToTab(store.activeTabID, using: proxy)
-                }
-            }
-
+private extension NotebookView {
+    var noteHeader: some View {
+        let id = store.activeTabID
+        let title = store.title(for: id, language: settingsStore.language)
+        let index = store.tabs.firstIndex { $0.id == id } ?? 0
+        let strings = settingsStore.strings
+        return HStack(spacing: 6) {
             Button {
-                rememberCurrentSelection()
-                withAnimation(tabSwitchAnimation) {
-                    store.addTab()
+                if drawerState.highlightedNoteID == nil {
+                    guard !editorInteractionState.hasMarkedText() else { return }
+                    slashSession.dismiss()
+                    editorInteractionState.onSlashSessionDidUpdate?()
+                    drawerState.showNotes(store)
+                } else {
+                    drawerState.highlightedNoteID = nil
                 }
             } label: {
-                Image(systemName: "plus")
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
+                HStack(spacing: 8) {
+                    Image(systemName: store.isPinned(id) ? "pin.fill" : "list.bullet")
+                        .foregroundStyle(palette.accentSoft)
+                    Text(title)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(palette.rimTint.opacity(0.94))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.accentSoft)
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(palette.rimTint.opacity(drawerState.highlightedNoteID == nil ? 0.035 : 0.085),
+                            in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help(strings.switchNote)
+            .accessibilityLabel(strings.switchNote + " · " + title)
+            .contextMenu { noteActions(id) }
+
+            Spacer(minLength: 0)
+            Text("\(index + 1) / \(store.tabs.count)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(palette.rimTint.opacity(0.58))
+                .fixedSize()
+
+            Button {
+                rememberSelection()
+                drawerState.highlightedNoteID = nil
+                store.addTab()
+            } label: {
+                Image(systemName: "plus").frame(width: 27, height: 27).contentShape(Rectangle())
             }
             .buttonStyle(TabIconButtonStyle())
             .fixedSize()
             .help(strings.newNote)
             .accessibilityLabel(strings.newNote)
-        }
-        .frame(width: availableWidth, height: 30)
-        .contentShape(Rectangle())
-    }
 
-    private var tabSwitchAnimation: Animation {
-        .spring(response: 0.26, dampingFraction: 0.82)
-    }
-
-    private func scrollToTab(_ id: UUID, using proxy: ScrollViewProxy) {
-        withAnimation(tabSwitchAnimation) {
-            proxy.scrollTo(id)
-        }
-        DispatchQueue.main.async {
-            withAnimation(tabSwitchAnimation) {
-                proxy.scrollTo(id)
-            }
-        }
-    }
-
-    private func rememberCurrentSelection() {
-        guard let range = editorInteractionState.currentSelectionRange() else { return }
-        store.updateSelection(for: store.activeTabID, range: range)
-    }
-}
-
-private struct NoteTabCapsuleView: View {
-    let title: String
-    let language: AppLanguage
-    let isSelected: Bool
-    let canClose: Bool
-    let canRestoreDeletedNote: Bool
-    let onSelect: () -> Void
-    let onClose: () -> Void
-    let onRestoreDeleted: () -> Void
-
-    @State private var isHovering = false
-    @State private var isHoveringClose = false
-
-    private var strings: AppStrings {
-        AppStrings(language: language)
-    }
-
-    private var showsCloseButton: Bool {
-        canClose && (isHovering || isSelected)
-    }
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Button(action: onSelect) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(.white.opacity(titleOpacity))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.leading, 10)
-                    .padding(.trailing, showsCloseButton ? 2 : 10)
-                    .frame(height: 26)
+            Button { onTogglePin?() } label: {
+                Image(systemName: drawerState.isPinned ? "pin.fill" : "pin")
+                    .rotationEffect(.degrees(drawerState.isPinned ? 0 : 35))
+                    .frame(width: 27, height: 27)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                isSelected
-                    ? strings.currentNoteAccessibility(title)
-                    : strings.openNoteAccessibility(title)
-            )
+            .buttonStyle(PinWindowButtonStyle(isActive: drawerState.isPinned))
+            .fixedSize()
+            .help(drawerState.isPinned ? strings.unpinWindow : strings.pinWindow)
+            .accessibilityLabel(drawerState.isPinned ? strings.unpinWindow : strings.pinWindow)
+        }
+        .frame(height: 30)
+    }
 
-            if showsCloseButton {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(isHoveringClose ? 0.92 : (isSelected ? 0.66 : 0.54)))
-                        .frame(width: 15, height: 15)
-                        .background(
-                            Circle()
-                                .fill(.white.opacity(isHoveringClose ? 0.14 : 0))
-                        )
-                        .frame(width: 18, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.trailing, 4)
-                .onHover { isHoveringClose = $0 }
-                .help(strings.deleteNote)
-                .accessibilityLabel(strings.deleteNoteAccessibility(title))
-            }
+    func rememberSelection() {
+        if let range = editorInteractionState.currentSelectionRange() {
+            store.updateSelection(for: store.activeTabID, range: range)
         }
-        .frame(maxWidth: 132)
-        .frame(height: 26)
-        .background(
-            Capsule(style: .continuous)
-                .fill(.white.opacity(backgroundOpacity))
-        )
-        .overlay {
-            Capsule(style: .continuous)
-                .stroke(.white.opacity(borderOpacity), lineWidth: 1)
+    }
+
+    @ViewBuilder func noteActions(_ id: UUID) -> some View {
+        let strings = settingsStore.strings
+        let pinned = store.isPinned(id)
+        Button { store.togglePinned(id) } label: {
+            Label(pinned ? strings.unpinNote : strings.pinNote, systemImage: pinned ? "pin.slash" : "pin")
         }
-        .animation(.easeOut(duration: 0.12), value: isHovering)
-        .animation(.easeOut(duration: 0.14), value: isSelected)
-        .onHover { hovering in
-            isHovering = hovering
-            if !hovering {
-                isHoveringClose = false
-            }
+        Divider()
+        Button(role: .destructive) {
+            rememberSelection()
+            store.removeTab(id)
+        } label: {
+            Label(strings.deleteThisNote, systemImage: "trash")
         }
-        .pointingHandCursor()
-        .help(title)
-        .contextMenu {
-            Button(role: .destructive) {
-                onClose()
+        .disabled(store.tabs.count <= 1 || pinned)
+        if store.canRestoreDeletedNote {
+            Button {
+                rememberSelection()
+                store.restoreLastDeletedTab()
+                drawerState.highlightedNoteID = nil
             } label: {
-                Label(strings.deleteThisNote, systemImage: "trash")
+                Label(strings.restoreDeletedNote, systemImage: "arrow.uturn.backward")
             }
-            .disabled(!canClose)
+        }
+    }
 
-            if canRestoreDeletedNote {
-                Button {
-                    onRestoreDeleted()
-                } label: {
-                    Label(strings.restoreDeletedNote, systemImage: "arrow.uturn.backward")
+    func noteList(size: CGSize) -> some View {
+        let top = (drawerState.isPinned ? 18 : layout.compactSize.height + 2) + toolbarHeight
+        let tabs = store.tabs
+        let grouped = tabs.contains(where: \.isPinned) && tabs.contains { !$0.isPinned }
+        let (rowHeight, height) = NotebookContentLayoutMetrics.noteListLayout(
+            space: size.height - top, count: tabs.count, grouped: grouped
+        )
+        return ZStack(alignment: .top) {
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture { drawerState.highlightedNoteID = nil }
+
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                            if index > 0 && tabs[index - 1].isPinned && !tab.isPinned {
+                                Rectangle().fill(palette.dividerColor).frame(height: 1)
+                                    .padding(.vertical, 4).padding(.horizontal, 8)
+                            }
+                            noteRow(index: index, id: tab.id, pinned: tab.isPinned, height: rowHeight)
+                                .id(tab.id)
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onAppear { proxy.scrollTo(store.activeTabID) }
+                .onChange(of: drawerState.highlightedNoteID) { _, id in
+                    if let id { proxy.scrollTo(id) }
                 }
             }
+            .padding(6)
+            .frame(height: height)
+            .background(Color(red: 0.19, green: 0.18, blue: 0.17))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.rimTint.opacity(0.12)))
+            .shadow(color: .black.opacity(0.40), radius: 14, y: 6)
+            .padding(.horizontal, 12)
         }
+        .frame(width: size.width, height: size.height - top)
+        .padding(.top, top)
     }
 
-    private var titleOpacity: CGFloat {
-        if isSelected {
-            return 0.95
+    func noteRow(index: Int, id: UUID, pinned: Bool, height: CGFloat) -> some View {
+        let selected = store.activeTabID == id
+        let title = store.title(for: id, language: settingsStore.language)
+        let highlighted = drawerState.highlightedNoteID == id
+        return Button {
+            drawerState.selectNote(id, store: store, editor: editorInteractionState)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: pinned ? "pin.fill" : "doc.text")
+                    .frame(width: 16)
+                    .foregroundStyle(pinned || selected ? palette.accentSoft : palette.rimTint.opacity(0.56))
+                Text(title).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
+                }
+                if index < 9 {
+                    Text("⌘\(index + 1)").font(.system(size: 12).monospacedDigit())
+                        .opacity(selected ? 1 : 0.58)
+                }
+            }
+            .font(.system(size: 13, weight: selected ? .medium : .regular))
+            .padding(.horizontal, 10)
+            .frame(height: height)
+            .foregroundStyle(selected ? palette.accentSoft : palette.rimTint.opacity(0.90))
+            .background(selected ? palette.accent.opacity(0.15) : palette.rimTint.opacity(highlighted ? 0.09 : 0),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
-        return isHovering ? 0.80 : 0.56
-    }
-
-    private var backgroundOpacity: CGFloat {
-        if isSelected {
-            return isHovering ? 0.155 : 0.135
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(selected ? settingsStore.strings.currentNoteAccessibility(title)
+                                    : settingsStore.strings.openNoteAccessibility(title))
+        .onHover { inside in
+            if inside && drawerState.highlightedNoteID != nil { drawerState.highlightedNoteID = id }
         }
-        return isHovering ? 0.068 : 0.028
-    }
-
-    private var borderOpacity: CGFloat {
-        if isSelected {
-            return 0.18
-        }
-        return isHovering ? 0.08 : 0.035
+        .contextMenu { noteActions(id) }
     }
 }
 
 struct CompactNotchView: View {
+    let focusTimer: FocusTimer
     let layout: NotchLayout
     @ObservedObject var settingsStore: AppSettingsStore
     @State private var isHoveringActivationArea = false
@@ -1063,6 +1413,8 @@ struct CompactNotchView: View {
             VStack(spacing: 0) {
                 ZStack(alignment: .bottom) {
                     Color.clear
+
+                    FocusNotch(timer: focusTimer, settings: settingsStore, notch: layout.notchSize)
 
                     if settingsStore.triggerMode == .click,
                        isHoveringActivationArea {
@@ -1074,7 +1426,7 @@ struct CompactNotchView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.82)))
                     }
                 }
-                .frame(width: activationSize.width, height: activationSize.height)
+                .frame(width: proxy.size.width, height: activationSize.height)
                 .contentShape(Rectangle())
                 .onHover { isHoveringActivationArea = $0 }
                 .pointingHandCursor()
@@ -1097,6 +1449,8 @@ struct MarkdownNoteEditor: View {
     let editorInteractionState: EditorInteractionState
     @ObservedObject var slashSession: SlashCommandSession
     var language: AppLanguage = .english
+    @State private var hoveredTask: (title: String, y: CGFloat)?
+    let focusTimer: FocusTimer
     let editorSize: CGSize
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
@@ -1112,9 +1466,13 @@ struct MarkdownNoteEditor: View {
                 pendingInlineReplacement: $pendingInlineReplacement,
                 configuration: configuration,
                 fontName: "SF Pro",
-                fontSize: 15,
+                fontSize: 14.5,
                 documentId: store.activeTabID.uuidString,
                 isEditable: true,
+                customizeMenu: { [focusTimer, language, store] menu, editor, index in
+                    focusTimer.addMenuItem(to: menu, editor: editor, index: index, noteID: store.activeTabID,
+                                           strings: AppStrings(language: language))
+                },
                 onPasteImage: savePastedImage,
                 onCommandSelector: handleCommandSelector,
                 onResignFirstResponder: {
@@ -1127,13 +1485,43 @@ struct MarkdownNoteEditor: View {
 
             if store.text.isEmpty {
                 Text(AppStrings(language: language).startTypingPlaceholder)
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white.opacity(0.24))
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 12)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(.white.opacity(0.22))
+                    .padding(.horizontal, 19)
+                    .padding(.vertical, 14)
                     .allowsHitTesting(false)
             }
+
+            if let task = hoveredTask {
+                Button {
+                    guard !focusTimer.active else { return }
+                    focusTimer.start(title: task.title, minutes: 25, noteID: store.activeTabID)
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(NotchVisualPalette.accentSoft)
+                        .frame(width: 21, height: 21)
+                        .background(.black.opacity(0.82), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help(AppStrings(language: language).startFocus + " · " + AppStrings(language: language).minutes(25))
+                .position(x: editorSize.width - 16, y: task.y)
+            }
         }
+        .onContinuousHover { phase in
+            guard case .active(let point) = phase, !focusTimer.active, !slashSession.isPresented else {
+                if hoveredTask != nil { hoveredTask = nil }
+                return
+            }
+            if let task = hoveredTask, abs(point.y - task.y) <= 10 { return }
+            let next = editorInteractionState.hoveredTask(at: point)
+            if next != nil || hoveredTask != nil { hoveredTask = next }
+        }
+        .onReceive(focusTimer.$active) { if $0 { hoveredTask = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in
+            if hoveredTask != nil { hoveredTask = nil }
+        }
+        .onChange(of: store.text) { _, _ in hoveredTask = nil }
     }
 
     private func handleCommandSelector(_ selector: Selector) -> Bool {
@@ -1162,40 +1550,10 @@ struct MarkdownNoteEditor: View {
     }
 
     private var configuration: MarkdownEditorConfiguration {
-        let theme = MarkdownEditorTheme(
-            bodyText: NSColor(white: 0.92, alpha: 1),
-            mutedText: NSColor(white: 0.58, alpha: 1),
-            disabledText: NSColor(white: 0.38, alpha: 1),
-            headingMarker: NSColor(white: 0.44, alpha: 1),
-            link: NSColor.systemBlue,
-            incompleteLink: NSColor.systemBlue.withAlphaComponent(0.75),
-            findMatchHighlight: NSColor.systemYellow.withAlphaComponent(0.55),
-            findCurrentMatchHighlight: NSColor.systemYellow,
-            latexLightModeText: .white,
-            latexDarkModeText: .white,
-            strikethroughColor: NSColor(white: 0.62, alpha: 1)
-        )
-
-        let services = MarkdownEditorServices(images: imageStore)
-
-        return MarkdownEditorConfiguration(
-            theme: theme,
-            services: services,
-            locale: language == .chinese ? .chinese : .english,
-            lists: ListStyle(indentPerLevel: 18, extraLineHeight: 1),
-            headings: HeadingStyle(
-                fontMultipliers: [1.45, 1.26, 1.12, 1.0, 0.94, 0.88],
-                topSpacingEm: [0.28, 0.24, 0.20, 0.16, 0.12, 0.10]
-            ),
-            imageEmbed: ImageEmbedStyle(
-                fallbackMaxWidth: max(240, editorSize.width - 24),
-                paragraphSpacing: 6,
-                imageGap: 6
-            ),
-            overscroll: OverscrollPolicy(percent: 0, maxPoints: 0, minPoints: 0),
-            dragSelection: DragSelectionPolicy(movementThreshold: 8, edgeTriggerDistance: 8, scrollStepPerTick: 4, ticksPerSecond: 30),
-            scrollers: .vertical,
-            textInsets: TextInsets(horizontal: 12, vertical: 12)
+        WarmInkEditorConfigCache.configuration(
+            language: language,
+            editorWidth: editorSize.width,
+            imageStore: imageStore
         )
     }
 }
@@ -1265,14 +1623,69 @@ struct TabIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         RoundedHoverButtonBody(
             configuration: configuration,
-            font: .system(size: 11, weight: .bold),
-            normalOpacity: 0,
-            hoverOpacity: 0.065,
-            pressedOpacity: 0.10,
-            strokeOpacity: 0,
-            foregroundOpacity: 0.72,
+            font: .system(size: 11.5, weight: .medium),
+            normalOpacity: 0.0,
+            hoverOpacity: 0.08,
+            pressedOpacity: 0.13,
+            strokeOpacity: 0.0,
+            foregroundOpacity: 0.56,
+            hoverForegroundOpacity: 0.92,
             pressedForegroundOpacity: 0.48
         )
+    }
+}
+
+private struct PinWindowButtonStyle: ButtonStyle {
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        PinWindowButtonBody(configuration: configuration, isActive: isActive)
+    }
+
+    private struct PinWindowButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        let isActive: Bool
+        private let palette = NotchVisualPalette.self
+        @State private var isHovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(foregroundColor)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(backgroundColor)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 1)
+                }
+                .animation(.easeOut(duration: 0.12), value: isActive)
+                .animation(.easeOut(duration: 0.10), value: isHovering)
+                .onHover { isHovering = $0 }
+                .pointingHandCursor()
+        }
+
+        private var foregroundColor: Color {
+            if isActive {
+                return palette.accentSoft
+            }
+            return palette.rimTint.opacity(isHovering ? 0.92 : 0.52)
+        }
+
+        private var backgroundColor: Color {
+            if isActive {
+                return palette.accent.opacity(configuration.isPressed ? 0.24 : (isHovering ? 0.20 : 0.15))
+            }
+            return palette.rimTint.opacity(configuration.isPressed ? 0.12 : (isHovering ? 0.08 : 0.0))
+        }
+
+        private var borderColor: Color {
+            if isActive {
+                return palette.accent.opacity(0.36)
+            }
+            return .clear
+        }
     }
 }
 
@@ -1298,14 +1711,14 @@ struct MarkdownToolbarButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         RoundedHoverButtonBody(
             configuration: configuration,
-            font: .system(size: 11, weight: .semibold),
+            font: .system(size: 10.5, weight: .medium),
             normalOpacity: 0,
-            hoverOpacity: 0.065,
-            pressedOpacity: 0.10,
+            hoverOpacity: 0.075,
+            pressedOpacity: 0.12,
             strokeOpacity: 0,
-            foregroundOpacity: 0.66,
-            hoverForegroundOpacity: 0.84,
-            pressedForegroundOpacity: 0.54
+            foregroundOpacity: 0.40,
+            hoverForegroundOpacity: 0.90,
+            pressedForegroundOpacity: 0.56
         )
     }
 }

@@ -3,6 +3,7 @@ import Foundation
 import SleepGuardCore
 import Testing
 @testable import NotchNotes
+@testable import MarkdownEngine
 
 private final class StubPanelLaunchAtLoginController: LaunchAtLoginControlling {
     var canConfigure = true
@@ -705,6 +706,254 @@ struct NotchPanelActivationTests {
         // A fresh placeAtNotch(_:) resets the retry budget.
         panel.placeAtNotch(target)
         #expect(panel.frame == target)
+    }
+
+    @Test func pinnedDrawerDetachesAsDraggableFloatingWindowAndResistsAutoCollapse() async throws {
+        let env = try makeIsolatedController(triggerMode: .hover)
+        defer { env.cleanup() }
+        let controller = env.controller
+
+        controller.noteStore.updateText("Short note")
+        controller.expand(animated: false, activate: true)
+        let dockedFrame = controller.currentDrawerFrame
+
+        controller.setPinned(true, animated: false)
+        #expect(controller.isPinned)
+        #expect(controller.isExpanded)
+        #expect(controller.drawerPanel.isPinnedFloating)
+        #expect(controller.drawerPanel.styleMask.contains(.resizable))
+        #expect(controller.drawerPanel.minSize.width == NotchPanelController.floatingMinWidth)
+        #expect(controller.drawerPanel.isMovable)
+        #expect(controller.drawerPanel.isMovableByWindowBackground)
+        #expect(controller.drawerPanel.level == .floating)
+        #expect(abs(controller.currentDrawerFrame.width - NotchPanelController.floatingDefaultWidth) <= 1)
+        let shortFloatingHeight = controller.currentDrawerFrame.height
+        #expect(shortFloatingHeight < dockedFrame.height)
+
+        // Adding lines to the note grows the floating panel height automatically to fit content.
+        let longText = (1...12).map { "Line \($0) 内容自适应高度测试" }.joined(separator: "\n")
+        controller.noteStore.updateText(longText)
+        try await Task.sleep(for: .milliseconds(80))
+        let grownFloatingHeight = controller.currentDrawerFrame.height
+        #expect(grownFloatingHeight > shortFloatingHeight + 60)
+
+        // Manual user resize updates size and locks manual height until reset.
+        let manualFrame = NSRect(x: 180, y: 240, width: 480, height: 290)
+        controller.drawerPanel.layoutIfNeeded()
+        controller.drawerPanel.setFrame(manualFrame, display: true)
+        controller.drawerPanel.layoutIfNeeded()
+        controller.drawerPanel.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: controller.drawerPanel))
+        controller.drawerPanel.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: controller.drawerPanel))
+        try await Task.sleep(for: .milliseconds(80))
+        controller.drawerPanel.layoutIfNeeded()
+        #expect(abs(controller.currentDrawerFrame.origin.x - 180) <= 1)
+        #expect(abs(controller.currentDrawerFrame.width - 480) <= 1)
+        #expect(abs(controller.currentDrawerFrame.height - 290) <= 1)
+
+        // Typing after manual height resize must not override the user's manual height.
+        controller.noteStore.updateText("Tiny")
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(abs(controller.currentDrawerFrame.height - 290) <= 1)
+
+        // Resetting back to auto-fit shrinks to the comfortable minimum height for the tiny note.
+        controller.resetFloatingHeightToAutoFit(animated: false)
+        #expect(abs(controller.currentDrawerFrame.height - NotchPanelController.floatingMinHeight) <= 1)
+
+        // Pointer leaving, Space change, and Escape must keep the pinned floating window open.
+        controller.handleMouseLocation(NSPoint(x: -500, y: -500))
+        controller.activeSpaceChanged()
+        #expect(controller.handleDrawerEscape())
+        try await Task.sleep(for: .milliseconds(260))
+        #expect(controller.isExpanded)
+        #expect(controller.isPinned)
+
+        // Unpinning restores notch-docked attributes and returns to the notch.
+        controller.setPinned(false, animated: false)
+        #expect(!controller.isPinned)
+        #expect(!controller.drawerPanel.isPinnedFloating)
+        #expect(!controller.drawerPanel.styleMask.contains(.resizable))
+        #expect(!controller.drawerPanel.isMovable)
+        #expect(controller.drawerPanel.level == .statusBar)
+        #expect(abs(controller.currentDrawerFrame.midX - dockedFrame.midX) <= 1)
+    }
+
+    @Test func borderlessFloatingPanelEnforcesMinimumWidthOnlyGrowAndMaxBounds() {
+        let minSize = NSSize(width: NotchPanelController.floatingMinWidth, height: NotchPanelController.floatingMinHeight)
+        let maxSize = NSSize(width: NotchPanelController.floatingMaxWidth, height: NotchPanelController.floatingMaxManualHeight)
+
+        #expect(NotchPanelController.floatingMinWidth == NotchPanelController.floatingDefaultWidth)
+        #expect(NotchPanelController.floatingMinWidth == 360)
+
+        // Attempting to shrink narrower than 360pt or shorter than 228pt clamps strictly at 360x228.
+        let narrowed = NotchPanel.clampedFloatingSize(
+            NSSize(width: 210, height: 90),
+            minSize: minSize,
+            maxSize: maxSize
+        )
+        #expect(narrowed == NSSize(width: 360, height: 228))
+
+        // Growing wider & taller within bounds passes through smoothly.
+        let widened = NotchPanel.clampedFloatingSize(
+            NSSize(width: 520, height: 400),
+            minSize: minSize,
+            maxSize: maxSize
+        )
+        #expect(widened == NSSize(width: 520, height: 400))
+    }
+
+    @Test func pinnedFloatingPanelHardClampsSetFrameAndProtectsMinSizeAgainstResets() throws {
+        let env = try makeIsolatedController(triggerMode: .hover)
+        defer { env.cleanup() }
+        let controller = env.controller
+
+        controller.expand(animated: false, activate: true)
+        controller.setPinned(true, animated: false)
+
+        // Even if AppKit/NSHostingView attempts to reset minSize/contentMinSize to .zero,
+        // NotchPanel must preserve the 360pt minimum width while pinned.
+        controller.drawerPanel.minSize = .zero
+        controller.drawerPanel.contentMinSize = .zero
+        #expect(controller.drawerPanel.minSize.width == NotchPanelController.floatingMinWidth)
+        #expect(controller.drawerPanel.contentMinSize.width == NotchPanelController.floatingMinWidth)
+
+        // Direct setFrame / setContentSize / windowWillResize attempts below minWidth must clamp strictly to 360x132.
+        controller.drawerPanel.setFrame(NSRect(x: 200, y: 200, width: 80, height: 60), display: true)
+        #expect(controller.drawerPanel.frame.width == NotchPanelController.floatingMinWidth)
+        #expect(controller.drawerPanel.frame.height == NotchPanelController.floatingMinHeight)
+
+        controller.drawerPanel.setContentSize(NSSize(width: 120, height: 70))
+        #expect(controller.drawerPanel.frame.width == NotchPanelController.floatingMinWidth)
+        #expect(controller.drawerPanel.frame.height == NotchPanelController.floatingMinHeight)
+
+        let proposed = controller.drawerPanel.windowWillResize(
+            controller.drawerPanel,
+            to: NSSize(width: 64, height: 50)
+        )
+        #expect(proposed.width == NotchPanelController.floatingMinWidth)
+        #expect(proposed.height == NotchPanelController.floatingMinHeight)
+    }
+
+    @Test func timerExpandsOnlyTheCompactNotchAndKeepsTheNoteUnchanged() throws {
+        let env = try makeIsolatedController()
+        defer { env.cleanup() }
+        let c = env.controller
+        c.showDocked()
+        let original = c.currentHotFrame
+        let text = c.noteStore.text
+        c.focusTimer.start(title: "写作", minutes: 25)
+        #expect(c.currentHotFrame.width > original.width)
+        #expect(c.currentHotFrame.midX == original.midX)
+        c.focusTimer.stop()
+        #expect(c.currentHotFrame == original)
+        #expect(c.noteStore.text == text)
+    }
+
+    @Test func sevenNotesFitBothCompactLayoutsWithoutScrolling() {
+        for space in [CGFloat(263), CGFloat(270)] {
+            let height = NotebookContentLayoutMetrics.noteListLayout(space: space, count: 7, grouped: true).row
+            #expect(height >= 28)
+            #expect(height * 7 + 21 <= space - 41)
+        }
+        #expect(NotebookContentLayoutMetrics.noteListLayout(space: 270, count: 6, grouped: true).row == 34)
+        #expect(NotebookContentLayoutMetrics.noteListLayout(space: 270, count: 100, grouped: true).row >= 28)
+    }
+
+    @Test func switcherHandlesPinnedOrderKeyboardAndDismissal() throws {
+        let env = try makeIsolatedController()
+        defer { env.cleanup() }
+        let c = env.controller
+        let store = c.noteStore
+        let original = store.activeTabID
+        for i in 1...5 { _ = store.addTab(text: "笔记 \(i)", select: false) }
+        let pinned = try #require(store.tabs.last?.id)
+        store.togglePinned(pinned)
+        c.expand(animated: false)
+        c.drawerState.showNotes(store)
+        #expect(c.drawerState.highlightedNoteID == original)
+        #expect(c.handleNoteKey(code: 126, characters: "", modifiers: []))
+        #expect(c.drawerState.highlightedNoteID == pinned && store.activeTabID == original)
+        #expect(c.handleDrawerEscape())
+        #expect(c.drawerState.highlightedNoteID == nil && c.isExpanded)
+        c.drawerState.showNotes(store)
+        #expect(c.handleNoteKey(code: 125, characters: "", modifiers: []))
+        #expect(c.handleNoteKey(code: 36, characters: "", modifiers: []))
+        #expect(store.activeTabID == store.tabs[2].id && c.drawerState.highlightedNoteID == nil)
+        #expect(c.handleNoteKey(code: 18, characters: "1", modifiers: .command))
+        #expect(store.activeTabID == pinned)
+        #expect(!c.handleNoteKey(code: 18, characters: "1", modifiers: [.command, .option]))
+        #expect(!c.handleNoteKey(code: 25, characters: "9", modifiers: .command))
+        #expect(store.activeTabID == pinned && store.tabs.count == 6)
+        c.drawerState.showNotes(store)
+        c.collapse(animated: false)
+        #expect(c.drawerState.highlightedNoteID == nil)
+    }
+
+    @Test func floatingEditorOffersFocusActionOnTask() async throws {
+        let env = try makeIsolatedController()
+        defer { env.cleanup() }
+        let c = env.controller
+        c.noteStore.updateText("- [ ] 写文章")
+        c.expand(animated: false)
+        c.setPinned(true, animated: false)
+        c.handleMouseLocation(NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY), pressedMouseButtons: 0)
+        c.drawerPanel.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(90))
+        let root = try #require(c.drawerPanel.contentView)
+        let editor = try #require(findEditor(root))
+        #expect(editor.isEditable)
+        let glyph = try #require(env.editorInteractionState.viewportRect(forCharacterRange: NSRange(location: 6, length: 1)))
+        let task = env.editorInteractionState.hoveredTask(at: NSPoint(x: glyph.midX, y: glyph.midY))
+        #expect(task?.title == "写文章")
+        #expect(env.editorInteractionState.hoveredTask(at: NSPoint(x: glyph.midX, y: glyph.maxY + 60)) == nil)
+        editor.setSelectedRange(NSRange(location: 6, length: 3))
+        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: c.drawerPanel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let menu = try #require(editor.delegate?.textView?(editor, menu: NSMenu(), for: event, at: 6))
+        let action = try #require(menu.items.first)
+        #expect(action.title.contains(c.appSettingsStore.strings.startFocus))
+        menu.performActionForItem(at: 0)
+        #expect(c.focusTimer.title == "写文章" && c.focusTimer.active)
+        #expect(c.focusTimer.noteID == c.noteStore.activeTabID)
+        c.focusTimer.stop()
+        #expect(editor.string == "- [ ] 写文章")
+    }
+
+    @Test func sixNoteSwitcherPreservesFloatingEditorPosition() async throws {
+        let env = try makeIsolatedController()
+        defer { env.cleanup() }
+        let c = env.controller
+        let store = c.noteStore
+        store.updateText("# 写作提纲")
+        for i in 1...5 { _ = store.addTab(text: "笔记 \(i)", select: false) }
+        store.togglePinned(try #require(store.tabs.last?.id))
+        c.expand(animated: false)
+        c.setPinned(true, animated: false)
+        try await Task.sleep(for: .milliseconds(120))
+        let view = try #require(c.drawerPanel.contentView)
+        func position() throws -> NSPoint {
+            view.layoutSubtreeIfNeeded()
+            let editor = try #require(findEditor(view))
+            let glyph = try #require(editor.viewportRect(forCharacterRange: NSRange(location: 2, length: 1)))
+            return c.drawerPanel.convertPoint(toScreen: editor.convert(glyph.origin, to: nil))
+        }
+        let start = try position()
+        c.handleMouseLocation(NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY), pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(280))
+        let hover = try position()
+        #expect(start == hover)
+        c.drawerState.showNotes(store)
+        c.handleMouseLocation(.zero, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(300))
+        let listed = try position()
+        #expect(listed == start)
+    }
+
+    private func findEditor(_ view: NSView) -> NativeTextView? {
+        if let editor = view as? NativeTextView { return editor }
+        for child in view.subviews {
+            if let editor = findEditor(child) { return editor }
+        }
+        return nil
     }
 
     private func makePanel() -> NotchPanel {
