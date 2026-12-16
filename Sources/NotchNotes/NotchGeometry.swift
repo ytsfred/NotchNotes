@@ -139,6 +139,26 @@ enum NotchGeometry {
         pointerLocation: NSPoint? = nil
     ) -> NSScreen? {
         let screens = NSScreen.screens
+        guard !screens.isEmpty else { return NSScreen.main }
+        if screens.count == 1 {
+            return screens[0]
+        }
+
+        switch selection {
+        case .followPointer:
+            let point = pointerLocation ?? NSEvent.mouseLocation
+            if let direct = screens.first(where: { $0.frame.contains(point) }) {
+                return direct
+            }
+            if let edge = screens.first(where: { containsPoint(point, in: $0.frame, inclusiveMaxEdge: true) }) {
+                return edge
+            }
+        case let .fixed(displayID):
+            if let matched = screens.first(where: { $0.displayID == displayID }) {
+                return matched
+            }
+        }
+
         let metrics = screens.compactMap(\.displayMetrics)
         if let resolved = resolveDisplay(
             in: metrics,
