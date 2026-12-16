@@ -7,19 +7,36 @@ public struct NoteTab: Identifiable, Codable, Equatable, Sendable {
     public var createdAt: Date
     public var selectionLocation: Int?
     public var selectionLength: Int?
+    public var isPinned: Bool
 
     public init(
         id: UUID = UUID(),
         text: String = "",
         createdAt: Date = Date(),
         selectionLocation: Int? = 0,
-        selectionLength: Int? = 0
+        selectionLength: Int? = 0,
+        isPinned: Bool = false
     ) {
         self.id = id
         self.text = text
         self.createdAt = createdAt
         self.selectionLocation = selectionLocation
         self.selectionLength = selectionLength
+        self.isPinned = isPinned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, createdAt, selectionLocation, selectionLength, isPinned
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        text = try container.decode(String.self, forKey: .text)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        selectionLocation = try container.decodeIfPresent(Int.self, forKey: .selectionLocation)
+        selectionLength = try container.decodeIfPresent(Int.self, forKey: .selectionLength)
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 }
 

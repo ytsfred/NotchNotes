@@ -136,6 +136,16 @@ final class CLIIPCTests: XCTestCase {
         XCTAssertEqual(store.tabs.count, 3)
         XCTAssertEqual(store.title(for: store.activeTabID), "Focused Tab")
 
+        // A pinned note is still deletable from the CLI, and the reply must match the store.
+        let pinnedAdd = await env.runCLI(["add", "--text", "# Pinned Tab", "--json"])
+        let pinnedDetail = try JSONDecoder().decode(NoteDetailPayload.self, from: Data(pinnedAdd.stdout.utf8))
+        let pinnedID = try XCTUnwrap(UUID(uuidString: pinnedDetail.id))
+        store.setPinned(true, for: pinnedID)
+        let pinnedDelete = await env.runCLI(["delete", pinnedDetail.id, "--json"])
+        XCTAssertEqual(pinnedDelete.exitCode, 0, pinnedDelete.stderr)
+        XCTAssertFalse(store.tabs.contains(where: { $0.id == pinnedID }))
+        XCTAssertEqual(store.tabs.count, 3)
+
         // Flushing store afterward must preserve all IPC writes rather than overwriting with stale state
         store.flush()
         let reloaded = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)

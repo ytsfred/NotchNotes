@@ -435,6 +435,49 @@ final class NoteStoreTests: XCTestCase {
         )
     }
 
+    func testPinningReordersTabProtectsAgainstDeletionAndPersistsAcrossReload() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.updateText("# First")
+        let second = store.addTab(text: "# Second", select: false)
+        let third = store.addTab(text: "# Third", select: false)
+
+        store.togglePinned(third.id)
+        XCTAssertTrue(store.isPinned(third.id))
+        XCTAssertEqual(store.tabs.first?.id, third.id)
+
+        store.togglePinned(second.id)
+        XCTAssertEqual(store.tabs.prefix(2).map(\.id), [third.id, second.id])
+
+        // Pinned notes cannot be deleted accidentally via default removeTab.
+        store.removeTab(third.id)
+        XCTAssertEqual(store.tabs.count, 3)
+
+        store.flush(waitForDisk: true)
+        let reloaded = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        XCTAssertEqual(reloaded.tabs.prefix(2).map(\.id), [third.id, second.id])
+        XCTAssertTrue(reloaded.isPinned(third.id))
+        XCTAssertTrue(reloaded.isPinned(second.id))
+
+        reloaded.setPinned(false, for: third.id)
+        XCTAssertFalse(reloaded.isPinned(third.id))
+        XCTAssertEqual(reloaded.tabs.first?.id, second.id)
+
+        reloaded.removeTab(third.id)
+        XCTAssertEqual(reloaded.tabs.count, 2)
+    }
+
+    func testLegacyNoteTabWithoutIsPinnedDecodesAsUnpinned() throws {
+        let legacyJSON = """
+        {"id":"11111111-1111-1111-1111-111111111111","text":"# Legacy","createdAt":0}
+        """
+        let decoded = try JSONDecoder().decode(NoteTab.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.text, "# Legacy")
+        XCTAssertFalse(decoded.isPinned)
+    }
+
     private func makeEnvironment() throws -> TestEnvironment {
         let suiteName = "NoteStoreTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

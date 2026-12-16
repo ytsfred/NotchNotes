@@ -11,7 +11,16 @@ final class NoteStore: ObservableObject {
 
     var onStorageDirectoryChanged: ((URL) -> Void)?
 
-    private static let saveDelay: TimeInterval = 0.18
+    private static let saveDelay: TimeInterval = 0.35
+
+    private struct TitleCacheEntry {
+        let text: String
+        let index: Int
+        let language: AppLanguage
+        let title: String
+    }
+
+    private var titleCache: [UUID: TitleCacheEntry] = [:]
 
     private struct DeletedNote {
         let tab: NoteTab
@@ -106,9 +115,12 @@ final class NoteStore: ObservableObject {
         removeTab(activeTabID)
     }
 
-    func removeTab(_ id: UUID) {
+    func removeTab(_ id: UUID, allowPinned: Bool = false) {
         guard tabs.count > 1,
               let removedIndex = tabs.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        if tabs[removedIndex].isPinned && !allowPinned {
             return
         }
 
@@ -121,9 +133,36 @@ final class NoteStore: ObservableObject {
         scheduleSave()
     }
 
+    func isPinned(_ id: UUID) -> Bool {
+        tabs.first(where: { $0.id == id })?.isPinned == true
+    }
+
+    func togglePinned(_ id: UUID) {
+        guard let current = tabs.first(where: { $0.id == id }) else { return }
+        setPinned(!current.isPinned, for: id)
+    }
+
+    func setPinned(_ pinned: Bool, for id: UUID) {
+        guard let currentIndex = tabs.firstIndex(where: { $0.id == id }) else { return }
+        guard tabs[currentIndex].isPinned != pinned else { return }
+
+        var tab = tabs.remove(at: currentIndex)
+        tab.isPinned = pinned
+
+        let pinnedCount = tabs.prefix(while: { $0.isPinned }).count
+        tabs.insert(tab, at: pinnedCount)
+        scheduleSave()
+    }
+
     func restoreLastDeletedTab() {
         guard let recentlyDeletedNote else { return }
-        let insertionIndex = min(max(recentlyDeletedNote.index, 0), tabs.count)
+        let pinnedCount = tabs.prefix(while: { $0.isPinned }).count
+        let insertionIndex: Int
+        if recentlyDeletedNote.tab.isPinned {
+            insertionIndex = min(max(recentlyDeletedNote.index, 0), pinnedCount)
+        } else {
+            insertionIndex = min(max(recentlyDeletedNote.index, pinnedCount), tabs.count)
+        }
         tabs.insert(recentlyDeletedNote.tab, at: insertionIndex)
         activeTabID = recentlyDeletedNote.tab.id
         self.recentlyDeletedNote = nil
@@ -166,11 +205,26 @@ final class NoteStore: ObservableObject {
             return untitled
         }
 
-        return NoteTitleExtractor.title(
-            for: tabs[index].text,
+        let currentText = tabs[index].text
+        if let cached = titleCache[id],
+           cached.index == index,
+           cached.language == language,
+           cached.text == currentText {
+            return cached.title
+        }
+
+        let computed = NoteTitleExtractor.title(
+            for: currentText,
             index: index,
             untitledPrefix: untitled
         )
+        titleCache[id] = TitleCacheEntry(
+            text: currentText,
+            index: index,
+            language: language,
+            title: computed
+        )
+        return computed
     }
 
     var canRestoreDeletedNote: Bool {

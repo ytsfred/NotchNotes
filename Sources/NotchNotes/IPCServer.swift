@@ -244,7 +244,8 @@ final class NotchNotesIPCServer {
                 }
                 let removedTab = store.tabs[idx]
                 let removedTitle = store.title(for: removedTab.id)
-                store.removeTab(removedTab.id)
+                // Pinning guards the in-app delete menu, not an explicit CLI delete.
+                store.removeTab(removedTab.id, allowPinned: true)
                 await store.flushAsync()
                 return IPCResponse(
                     ok: true,
