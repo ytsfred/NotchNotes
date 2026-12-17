@@ -1168,7 +1168,7 @@ struct MarkdownShortcutToolbar: View {
             }
 
             FocusMenu(timer: drawerState.focusTimer, settings: settingsStore,
-                      workspace: workspaceState, store: store, editor: editorInteractionState)
+                      store: store, editor: editorInteractionState)
 
             KeepAwakeButton(settingsStore: settingsStore)
                 .fixedSize()
@@ -1469,10 +1469,6 @@ struct MarkdownNoteEditor: View {
                 fontSize: 14.5,
                 documentId: store.activeTabID.uuidString,
                 isEditable: true,
-                customizeMenu: { [focusTimer, language, store] menu, editor, index in
-                    focusTimer.addMenuItem(to: menu, editor: editor, index: index, noteID: store.activeTabID,
-                                           strings: AppStrings(language: language))
-                },
                 onPasteImage: savePastedImage,
                 onCommandSelector: handleCommandSelector,
                 onResignFirstResponder: {
@@ -1495,7 +1491,7 @@ struct MarkdownNoteEditor: View {
             if let task = hoveredTask {
                 Button {
                     guard !focusTimer.active else { return }
-                    focusTimer.start(title: task.title, minutes: 25, noteID: store.activeTabID)
+                    focusTimer.start(title: task.title, noteID: store.activeTabID)
                 } label: {
                     Image(systemName: "play.fill")
                         .font(.system(size: 10, weight: .bold))
@@ -1504,7 +1500,7 @@ struct MarkdownNoteEditor: View {
                         .background(.black.opacity(0.82), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help(AppStrings(language: language).startFocus + " · " + AppStrings(language: language).minutes(25))
+                .help(AppStrings(language: language).startFocus + " · " + AppStrings(language: language).minutes(FocusTimer.focusMinutes))
                 .position(x: editorSize.width - 16, y: task.y)
             }
         }

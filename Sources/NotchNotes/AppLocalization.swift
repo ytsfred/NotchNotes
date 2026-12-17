@@ -64,15 +64,17 @@ struct AppStrings: Sendable {
     var focus: String { localized(zh: "番茄钟", en: "Focus Timer", ko: "집중 타이머") }
     var startFocus: String { localized(zh: "开始专注", en: "Start Focus", ko: "집중 시작") }
     var focusBreak: String { localized(zh: "休息", en: "Break", ko: "휴식") }
-    var focusDone: String { localized(zh: "时间到", en: "Time’s up", ko: "시간 종료") }
+    var focusDone: String { localized(zh: "休息结束", en: "Break’s over", ko: "휴식 끝") }
     var focusPause: String { localized(zh: "暂停", en: "Pause", ko: "일시 정지") }
     var focusResume: String { localized(zh: "继续", en: "Resume", ko: "계속") }
     var focusStop: String { localized(zh: "结束计时", en: "End Timer", ko: "타이머 종료") }
     var focusCompleteTask: String { localized(zh: "完成这条待办", en: "Complete Task", ko: "할 일 완료") }
-    var focusAgain: String { localized(zh: "再来一轮", en: "Repeat Focus", ko: "다시 집중") }
-    var focusCustom: String { localized(zh: "自定义时长…", en: "Custom Duration…", ko: "시간 설정…") }
-    var focusInput: String { localized(zh: "输入 1–180 分钟的整数", en: "Enter 1–180 whole minutes", ko: "1–180분 사이 정수를 입력하세요") }
-    var stopwatch: String { localized(zh: "正计时", en: "Stopwatch", ko: "스톱워치") }
+    var focusAgain: String { localized(zh: "再来一个番茄", en: "One More Round", ko: "한 번 더 집중") }
+    var focusLater: String { localized(zh: "先停下", en: "Stop for Now", ko: "그만하기") }
+    var focusRestTitle: String { localized(zh: "休息一下", en: "Take a Break", ko: "잠깐 쉬세요") }
+    var focusRestHint: String { localized(zh: "站起来走走，看看远处", en: "Stand up, look at something far away", ko: "일어나서 먼 곳을 바라보세요") }
+    var focusHoldToSkip: String { localized(zh: "按住跳过休息", en: "Hold to Skip Break", ko: "길게 눌러 휴식 건너뛰기") }
+    var focusRestOverHint: String { localized(zh: "准备好了就开始下一个", en: "Start the next one when you’re ready", ko: "준비되면 다음을 시작하세요") }
     func minutes(_ n: Int) -> String { localized(zh: "\(n) 分钟", en: "\(n) min", ko: "\(n)분") }
 
     var pinNote: String {

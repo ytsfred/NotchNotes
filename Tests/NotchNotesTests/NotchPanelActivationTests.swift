@@ -840,7 +840,7 @@ struct NotchPanelActivationTests {
         c.showDocked()
         let original = c.currentHotFrame
         let text = c.noteStore.text
-        c.focusTimer.start(title: "写作", minutes: 25)
+        c.focusTimer.start(title: "写作")
         #expect(c.currentHotFrame.width > original.width)
         #expect(c.currentHotFrame.midX == original.midX)
         c.focusTimer.stop()
@@ -905,13 +905,7 @@ struct NotchPanelActivationTests {
         let task = env.editorInteractionState.hoveredTask(at: NSPoint(x: glyph.midX, y: glyph.midY))
         #expect(task?.title == "写文章")
         #expect(env.editorInteractionState.hoveredTask(at: NSPoint(x: glyph.midX, y: glyph.maxY + 60)) == nil)
-        editor.setSelectedRange(NSRange(location: 6, length: 3))
-        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
-            timestamp: 0, windowNumber: c.drawerPanel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        let menu = try #require(editor.delegate?.textView?(editor, menu: NSMenu(), for: event, at: 6))
-        let action = try #require(menu.items.first)
-        #expect(action.title.contains(c.appSettingsStore.strings.startFocus))
-        menu.performActionForItem(at: 0)
+        c.focusTimer.start(title: try #require(task?.title), noteID: c.noteStore.activeTabID)
         #expect(c.focusTimer.title == "写文章" && c.focusTimer.active)
         #expect(c.focusTimer.noteID == c.noteStore.activeTabID)
         c.focusTimer.stop()

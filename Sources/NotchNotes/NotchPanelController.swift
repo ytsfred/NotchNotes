@@ -463,6 +463,7 @@ final class NotchPanelController: NSObject {
     static let floatingMaxAutoHeight: CGFloat = 520
     static let floatingMaxManualHeight: CGFloat = 860
     private let startsEventMonitoring: Bool
+    private var focusOverlay: FocusOverlayController?
     private let pointerLocationProvider: () -> NSPoint
     /// Screen frame of the menu bar status item. Current macOS hosts the menu bar
     /// outside the app process, so clicks on our own status item also reach the
@@ -556,6 +557,10 @@ final class NotchPanelController: NSObject {
         observePanelMouseEvents()
         observeSettingsChanges()
         observeFloatingContentChanges()
+        focusTimer.store = store
+        if startsEventMonitoring {
+            focusOverlay = FocusOverlayController(timer: focusTimer) { [settingsStore] in settingsStore.strings }
+        }
         focusTimer.$active.removeDuplicates().dropFirst().sink { [weak self] active in
             guard let self else { return }
             self.updateTimerPanel(active: active)

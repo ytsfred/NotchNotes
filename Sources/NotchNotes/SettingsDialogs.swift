@@ -183,30 +183,6 @@ enum SettingsDialogCoordinator {
         alert.runModal()
     }
 
-    static func chooseFocusDuration(strings: AppStrings, workspace: NotebookWorkspaceState, start: (Int) -> Void) {
-        withModalPresentation(workspaceState: workspace) {
-            let field = NSTextField(string: "25")
-            field.frame.size = NSSize(width: 200, height: 24)
-            let alert = NSAlert()
-            alert.messageText = strings.focus
-            alert.informativeText = strings.focusInput
-            alert.accessoryView = field
-            alert.addButton(withTitle: strings.startFocus)
-            alert.addButton(withTitle: strings.cancel)
-            alert.window.level = modalWindowLevel
-            alert.window.initialFirstResponder = field
-            NSApp.activate(ignoringOtherApps: true)
-            while alert.runModal() == .alertFirstButtonReturn {
-                if let minutes = Int(field.stringValue.trimmingCharacters(in: .whitespaces)), (1...180).contains(minutes) {
-                    start(minutes)
-                    return
-                }
-                NSSound.beep()
-                field.selectText(nil)
-            }
-        }
-    }
-
     private static func withModalPresentation(
         workspaceState: NotebookWorkspaceState?,
         body: () -> Void
