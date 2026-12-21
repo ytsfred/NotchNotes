@@ -265,6 +265,9 @@ final class DrawerState: ObservableObject {
     @Published var floatingSize: CGSize? = nil
     @Published var hasManualFloatingHeight = false
     @Published var isNotchSnapTargeted = false
+    @Published var isRightEdgeDocked = false
+    @Published var isRightEdgeRevealed = false
+    @Published var isRightEdgeDockTargeted = false
 }
 
 struct NotebookView: View {
@@ -293,6 +296,8 @@ struct NotebookView: View {
         let targetSize = activeSize
         let isPinned = drawerState.isPinned
         let isNotchSnapTargeted = drawerState.isNotchSnapTargeted
+        let isRightEdgeDocked = drawerState.isRightEdgeDocked
+        let isRightEdgeDockTargeted = drawerState.isRightEdgeDockTargeted
         let highlightedNoteID = drawerState.highlightedNoteID
         GeometryReader { proxy in
             let live = isPinned && proxy.size.width > 1 && proxy.size.height > 1
@@ -300,6 +305,8 @@ struct NotebookView: View {
                 size: live ? proxy.size : targetSize,
                 isPinned: isPinned,
                 isNotchSnapTargeted: isNotchSnapTargeted,
+                isRightEdgeDocked: isRightEdgeDocked,
+                isRightEdgeDockTargeted: isRightEdgeDockTargeted,
                 highlightedNoteID: highlightedNoteID
             )
         }
@@ -326,9 +333,20 @@ struct NotebookView: View {
         size: CGSize,
         isPinned: Bool,
         isNotchSnapTargeted: Bool,
+        isRightEdgeDocked: Bool,
+        isRightEdgeDockTargeted: Bool,
         highlightedNoteID: UUID?
     ) -> some View {
-        let isSnapTargeted = isPinned && isNotchSnapTargeted
+        let isSnapTargeted = isPinned && !isRightEdgeDocked && isNotchSnapTargeted
+        let isEdgeTargeted = isPinned && !isRightEdgeDocked && isRightEdgeDockTargeted
+        let isAnyDockTarget = isSnapTargeted || isEdgeTargeted
+        let edgeDockedShape = UnevenRoundedRectangle(
+            topLeadingRadius: 18,
+            bottomLeadingRadius: 18,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
         return ZStack(alignment: .top) {
             if isPinned {
                 pinnedDragHeader(width: size.width)
@@ -369,14 +387,18 @@ struct NotebookView: View {
         }
         .mask {
             if isPinned {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                if isRightEdgeDocked {
+                    edgeDockedShape
+                } else {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                }
             } else {
                 revealShape
             }
         }
         .overlay {
             let rimGradient = LinearGradient(
-                colors: isSnapTargeted
+                colors: isAnyDockTarget
                     ? [
                         palette.accent.opacity(0.68),
                         palette.accent.opacity(0.28),
@@ -387,25 +409,30 @@ struct NotebookView: View {
                         palette.rimTint.opacity(isPinned ? 0.09 : 0.06),
                         palette.rimTint.opacity(0.05)
                     ],
-                startPoint: .top,
-                endPoint: .bottom
+                startPoint: isEdgeTargeted ? .trailing : .top,
+                endPoint: isEdgeTargeted ? .leading : .bottom
             )
             if isPinned {
-                ZStack(alignment: .bottomTrailing) {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(rimGradient, lineWidth: isSnapTargeted ? 1.5 : 1)
+                if isRightEdgeDocked {
+                    edgeDockedShape
+                        .strokeBorder(rimGradient, lineWidth: 1)
+                } else {
+                    ZStack(alignment: .bottomTrailing) {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(rimGradient, lineWidth: isAnyDockTarget ? 1.5 : 1)
 
-                    FloatingResizeCornerGrip()
-                        .padding(.trailing, 5)
-                        .padding(.bottom, 5)
-                        .allowsHitTesting(false)
+                        FloatingResizeCornerGrip()
+                            .padding(.trailing, 5)
+                            .padding(.bottom, 5)
+                            .allowsHitTesting(false)
+                    }
                 }
             } else {
                 revealShape.stroke(rimGradient, lineWidth: 1)
             }
         }
-        .scaleEffect(isSnapTargeted ? 0.975 : 1.0, anchor: .top)
-        .animation(.spring(response: 0.20, dampingFraction: 0.82), value: isSnapTargeted)
+        .scaleEffect(isAnyDockTarget ? 0.975 : 1.0, anchor: isEdgeTargeted ? .trailing : .top)
+        .animation(.spring(response: 0.20, dampingFraction: 0.82), value: isAnyDockTarget)
         .contentShape(Rectangle())
         .allowsHitTesting(drawerState.isExpanded)
     }
@@ -1549,6 +1576,121 @@ struct CompactNotchView: View {
 
     private var activationSize: NSSize {
         NSSize(width: layout.notchSize.width, height: layout.notchSize.height)
+    }
+}
+
+struct EdgeDockHandleView: View {
+    @ObservedObject var focusTimer: FocusTimer
+    @ObservedObject var drawerState: DrawerState
+    @State private var isHovering = false
+
+    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+
+    private var shape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: focusTimer.active && !drawerState.isRightEdgeDockTargeted ? 10 : 9,
+            bottomLeadingRadius: focusTimer.active && !drawerState.isRightEdgeDockTargeted ? 10 : 9,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
+    }
+
+    var body: some View {
+        ZStack {
+            if drawerState.isRightEdgeDockTargeted {
+                previewContent
+            } else if focusTimer.active {
+                timerContent
+            } else {
+                idleLineContent
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        palette.surfaceTop.opacity(0.95),
+                        palette.surfaceBottom.opacity(0.95)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        .overlay {
+            shape.strokeBorder(borderColor, lineWidth: drawerState.isRightEdgeDockTargeted ? 1.5 : 1)
+        }
+        .shadow(
+            color: drawerState.isRightEdgeDockTargeted
+                ? palette.accent.opacity(0.45)
+                : .black.opacity(0.32),
+            radius: drawerState.isRightEdgeDockTargeted ? 8 : 5,
+            x: -2,
+            y: 1
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: isHovering)
+        .animation(.spring(response: 0.22, dampingFraction: 0.84), value: drawerState.isRightEdgeDockTargeted)
+    }
+
+    private var borderColor: Color {
+        if drawerState.isRightEdgeDockTargeted {
+            return palette.accentSoft.opacity(0.88)
+        }
+        if focusTimer.active {
+            return focusTimer.color.opacity(isHovering ? 0.60 : 0.36)
+        }
+        return isHovering ? palette.accentSoft.opacity(0.42) : palette.rimTint.opacity(0.18)
+    }
+
+    private var idleLineContent: some View {
+        Capsule(style: .continuous)
+            .fill(isHovering ? palette.accentSoft.opacity(0.88) : palette.rimTint.opacity(0.48))
+            .frame(width: 2.5, height: 28)
+    }
+
+    private var timerContent: some View {
+        HStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .stroke(focusTimer.color.opacity(0.25), lineWidth: 1.75)
+                Circle()
+                    .trim(from: 0, to: focusTimer.progress)
+                    .stroke(focusTimer.color, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                if focusTimer.paused {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 5))
+                }
+            }
+            .frame(width: 10, height: 10)
+
+            Text(focusTimer.clock)
+                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(focusTimer.color)
+        .padding(.leading, 6)
+        .padding(.trailing, 5)
+    }
+
+    private var previewContent: some View {
+        VStack(spacing: 5) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 7.5, weight: .bold))
+                .foregroundStyle(palette.accentSoft.opacity(0.95))
+            Capsule(style: .continuous)
+                .fill(palette.accentSoft.opacity(0.92))
+                .frame(width: 2.5, height: 34)
+                .shadow(color: palette.accent.opacity(0.7), radius: 4)
+            Image(systemName: "chevron.left")
+                .font(.system(size: 7.5, weight: .bold))
+                .foregroundStyle(palette.accentSoft.opacity(0.95))
+        }
     }
 }
 

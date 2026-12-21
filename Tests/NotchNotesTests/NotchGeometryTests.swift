@@ -325,4 +325,244 @@ final class NotchGeometryTests: XCTestCase {
         XCTAssertGreaterThan(hint.width, base.width)
         XCTAssertGreaterThan(hint.height, base.height)
     }
+
+    func testHasOuterRightEdgeFollowsActualDisplayArrangement() {
+        let builtIn = DisplayMetrics(
+            displayID: 1,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+
+        // Single display -> outer right edge.
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(builtIn, in: [builtIn]))
+
+        // External on LEFT, built-in on RIGHT (matches real dual-display setup).
+        let externalLeft = DisplayMetrics(
+            displayID: 2,
+            frame: NSRect(x: -1680, y: -68, width: 1680, height: 1050),
+            visibleFrame: NSRect(x: -1680, y: -68, width: 1680, height: 1050),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        XCTAssertFalse(NotchGeometry.hasOuterRightEdge(externalLeft, in: [externalLeft, builtIn]))
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(builtIn, in: [externalLeft, builtIn]))
+
+        // Built-in on LEFT, external on RIGHT.
+        let externalRight = DisplayMetrics(
+            displayID: 3,
+            frame: NSRect(x: 1512, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 1512, y: 0, width: 2560, height: 1415),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        XCTAssertFalse(NotchGeometry.hasOuterRightEdge(builtIn, in: [builtIn, externalRight]))
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(externalRight, in: [builtIn, externalRight]))
+
+        // Vertically stacked (top + bottom) -> BOTH right edges are outer.
+        let topDisplay = DisplayMetrics(
+            displayID: 4,
+            frame: NSRect(x: -500, y: 982, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: -500, y: 982, width: 2560, height: 1415),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(builtIn, in: [builtIn, topDisplay]))
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(topDisplay, in: [builtIn, topDisplay]))
+
+        // Triple horizontal -> only rightmost has outer right edge.
+        let triple = [externalLeft, builtIn, externalRight]
+        XCTAssertFalse(NotchGeometry.hasOuterRightEdge(externalLeft, in: triple))
+        XCTAssertFalse(NotchGeometry.hasOuterRightEdge(builtIn, in: triple))
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(externalRight, in: triple))
+
+        // L-shape: top-left adjoins top-right; bottom-left has nothing on its right.
+        let lTopLeft = DisplayMetrics(
+            displayID: 10,
+            frame: NSRect(x: 0, y: 982, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 982, width: 1512, height: 950),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let lTopRight = DisplayMetrics(
+            displayID: 11,
+            frame: NSRect(x: 1512, y: 982, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 1512, y: 982, width: 1512, height: 950),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let lBottomLeft = builtIn
+        let lLayout = [lTopLeft, lTopRight, lBottomLeft]
+        XCTAssertFalse(NotchGeometry.hasOuterRightEdge(lTopLeft, in: lLayout))
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(lTopRight, in: lLayout))
+        XCTAssertTrue(NotchGeometry.hasOuterRightEdge(lBottomLeft, in: lLayout))
+    }
+
+    func testRightEdgeDockTargetRejectsInteriorSeamAndUsesHysteresisOnOuterEdge() {
+        let externalLeft = DisplayMetrics(
+            displayID: 2,
+            frame: NSRect(x: -1680, y: -68, width: 1680, height: 1050),
+            visibleFrame: NSRect(x: -1680, y: -68, width: 1680, height: 1050),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let builtInRight = DisplayMetrics(
+            displayID: 1,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let displays = [externalLeft, builtInRight]
+
+        // Pointer right against left display's right edge (x = -4) -> interior seam -> nil.
+        XCTAssertNil(
+            NotchGeometry.rightEdgeDockTarget(
+                pointer: NSPoint(x: -4, y: 500),
+                floatingFrame: NSRect(x: -340, y: 360, width: 360, height: 260),
+                in: displays
+            )
+        )
+
+        // Window parked cleanly inside right display (12pt from edge) -> does not prematurely dock.
+        XCTAssertNil(
+            NotchGeometry.rightEdgeDockTarget(
+                pointer: NSPoint(x: 1320, y: 500),
+                floatingFrame: NSRect(x: 1140, y: 360, width: 360, height: 260),
+                in: displays
+            )
+        )
+
+        // Pointer pushed close to outer right edge (x = 1495) -> targets builtInRight.
+        let byPointer = NotchGeometry.rightEdgeDockTarget(
+            pointer: NSPoint(x: 1495, y: 500),
+            floatingFrame: NSRect(x: 1315, y: 360, width: 360, height: 260),
+            in: displays
+        )
+        XCTAssertEqual(byPointer?.displayID, 1)
+
+        // Window pushed 20pt past outer right edge -> targets builtInRight even when pointer is near header center.
+        let byOverhang = NotchGeometry.rightEdgeDockTarget(
+            pointer: NSPoint(x: 1352, y: 500),
+            floatingFrame: NSRect(x: 1172, y: 360, width: 360, height: 260),
+            in: displays
+        )
+        XCTAssertEqual(byOverhang?.displayID, 1)
+
+        // Hysteresis keeps target active at 36pt from right edge when already targeted.
+        let hysteresisKeep = NotchGeometry.rightEdgeDockTarget(
+            pointer: NSPoint(x: 1512 - 36, y: 500),
+            floatingFrame: NSRect(x: 1512 - 36 - 360, y: 360, width: 360, height: 260),
+            in: displays,
+            currentlyTargetedDisplayID: 1
+        )
+        XCTAssertEqual(hysteresisKeep?.displayID, 1)
+
+        // Same point without prior target does not enter.
+        XCTAssertNil(
+            NotchGeometry.rightEdgeDockTarget(
+                pointer: NSPoint(x: 1512 - 36, y: 500),
+                floatingFrame: NSRect(x: 1512 - 36 - 360, y: 360, width: 360, height: 260),
+                in: displays,
+                currentlyTargetedDisplayID: nil
+            )
+        )
+    }
+
+    func testFullScreenWindowDetectionAvoidsMaximizedDesktopFalsePositives() {
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let ownPID: pid_t = 999
+
+        let menubar = NotchGeometry.WindowLayerSnapshot(
+            layer: 24,
+            ownerPID: 1,
+            ownerName: "Window Server",
+            name: "Menubar",
+            bounds: CGRect(x: 0, y: 0, width: 1512, height: 33)
+        )
+
+        // Normal maximized Chrome window below the menu bar on a desktop Space -> NOT full-screen.
+        let maximizedBrowser = NotchGeometry.WindowLayerSnapshot(
+            layer: 0,
+            ownerPID: 500,
+            ownerName: "Google Chrome",
+            name: "Docs",
+            bounds: CGRect(x: 0, y: 33, width: 1512, height: 949)
+        )
+        XCTAssertFalse(
+            NotchGeometry.isDisplayOccupiedByFullScreenApp(
+                windows: [menubar, maximizedBrowser],
+                displayCGBounds: screen,
+                safeAreaTop: 32,
+                ownPID: ownPID
+            )
+        )
+
+        // Full-screen video / Keynote covering 100% of display including menu bar -> IS full-screen.
+        let fullScreenVideo = NotchGeometry.WindowLayerSnapshot(
+            layer: 0,
+            ownerPID: 600,
+            ownerName: "IINA",
+            name: "Movie.mp4",
+            bounds: screen
+        )
+        XCTAssertTrue(
+            NotchGeometry.isDisplayOccupiedByFullScreenApp(
+                windows: [menubar, fullScreenVideo],
+                displayCGBounds: screen,
+                safeAreaTop: 32,
+                ownPID: ownPID
+            )
+        )
+
+        // Native full-screen Space reserving the notch camera strip (no Window Server Menubar) -> IS full-screen.
+        let nativeFullScreen = NotchGeometry.WindowLayerSnapshot(
+            layer: 0,
+            ownerPID: 700,
+            ownerName: "Keynote",
+            name: "Deck",
+            bounds: CGRect(x: 0, y: 32, width: 1512, height: 950)
+        )
+        XCTAssertTrue(
+            NotchGeometry.isDisplayOccupiedByFullScreenApp(
+                windows: [nativeFullScreen],
+                displayCGBounds: screen,
+                safeAreaTop: 32,
+                ownPID: ownPID
+            )
+        )
+
+        // Own app's full-screen rest overlay and Finder desktop window do not trigger false positive.
+        let ownOverlay = NotchGeometry.WindowLayerSnapshot(
+            layer: 1000,
+            ownerPID: ownPID,
+            ownerName: "NotchNotes",
+            name: "",
+            bounds: screen
+        )
+        let finderDesktop = NotchGeometry.WindowLayerSnapshot(
+            layer: 0,
+            ownerPID: 200,
+            ownerName: "Finder",
+            name: "",
+            bounds: screen
+        )
+        XCTAssertFalse(
+            NotchGeometry.isDisplayOccupiedByFullScreenApp(
+                windows: [menubar, ownOverlay, finderDesktop],
+                displayCGBounds: screen,
+                safeAreaTop: 32,
+                ownPID: ownPID
+            )
+        )
+    }
 }

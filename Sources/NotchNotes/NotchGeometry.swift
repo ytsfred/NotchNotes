@@ -73,6 +73,11 @@ enum NotchGeometry {
     static let snapHintHorizontalExtension: CGFloat = 22
     static let snapHintBottomExtension: CGFloat = 14
     static let dragDetachThreshold: CGFloat = 10
+    static let edgeUndockPullThreshold: CGFloat = 24
+    static let edgeHandleIdleSize = NSSize(width: 12, height: 76)
+    static let edgeHandleTimingSize = NSSize(width: 58, height: 30)
+    static let edgeHandlePreviewSize = NSSize(width: 16, height: 92)
+    static let edgeHandleHoverMargin: CGFloat = 10
 
     static func containsPoint(
         _ point: NSPoint,
@@ -408,5 +413,189 @@ enum NotchGeometry {
         }
 
         return bestMatch?.display
+    }
+
+    // MARK: - Right-Edge Docking Geometry
+
+    /// Returns true when `display`'s right edge does not adjoin another display
+    /// along any positive vertical overlap.
+    static func hasOuterRightEdge(
+        _ display: DisplayMetrics,
+        in displays: [DisplayMetrics],
+        tolerance: CGFloat = 4
+    ) -> Bool {
+        let rightX = display.frame.maxX
+        return !displays.contains { other in
+            guard other.displayID != display.displayID else { return false }
+            let touchesOrCrossesRightEdge = other.frame.minX <= rightX + tolerance
+                && other.frame.maxX > rightX + tolerance
+            let verticalOverlap = min(display.frame.maxY, other.frame.maxY)
+                - max(display.frame.minY, other.frame.minY)
+            return touchesOrCrossesRightEdge && verticalOverlap > 0
+        }
+    }
+
+    static func rightEdgeDockTarget(
+        pointer: NSPoint,
+        floatingFrame: NSRect,
+        in displays: [DisplayMetrics],
+        currentlyTargetedDisplayID: CGDirectDisplayID? = nil
+    ) -> DisplayMetrics? {
+        guard !displays.isEmpty,
+              let display = screenContaining(point: pointer, in: displays),
+              hasOuterRightEdge(display, in: displays) else {
+            return nil
+        }
+
+        guard pointer.y >= display.frame.minY - 8 && pointer.y <= display.frame.maxY + 8 else {
+            return nil
+        }
+
+        let isCurrent = display.displayID == currentlyTargetedDisplayID
+        let pointerDistanceFromRight = display.frame.maxX - pointer.x
+        let frameRightOverhang = floatingFrame.maxX - display.frame.maxX
+
+        let pointerThreshold: CGFloat = isCurrent ? 44 : 24
+        let overhangThreshold: CGFloat = isCurrent ? -4 : 16
+        let overhangPointerCap: CGFloat = isCurrent ? 280 : 260
+
+        let pointerNearRightEdge = pointerDistanceFromRight <= pointerThreshold
+            && pointerDistanceFromRight >= -40
+        let windowPushedPastRightEdge = frameRightOverhang >= overhangThreshold
+            && pointerDistanceFromRight <= overhangPointerCap
+
+        return (pointerNearRightEdge || windowPushedPastRightEdge) ? display : nil
+    }
+
+    static func edgeDockedVerticalCenterRatio(
+        for windowFrame: NSRect,
+        in display: DisplayMetrics
+    ) -> CGFloat {
+        let span = max(display.visibleFrame.height, 1)
+        let ratio = (windowFrame.midY - display.visibleFrame.minY) / span
+        return min(max(ratio, 0.08), 0.92)
+    }
+
+    static func edgeHandleFrame(
+        verticalCenterRatio: CGFloat,
+        size: NSSize,
+        in display: DisplayMetrics
+    ) -> NSRect {
+        let clampedRatio = min(max(verticalCenterRatio, 0), 1)
+        let desiredCenterY = display.visibleFrame.minY + display.visibleFrame.height * clampedRatio
+        let minCenterY = display.visibleFrame.minY + size.height / 2 + 16
+        let maxCenterY = display.visibleFrame.maxY - size.height / 2 - 16
+        let clampedCenterY: CGFloat
+        if minCenterY <= maxCenterY {
+            clampedCenterY = min(max(desiredCenterY, minCenterY), maxCenterY)
+        } else {
+            clampedCenterY = display.visibleFrame.midY
+        }
+        let originX = floor(display.frame.maxX - size.width)
+        let originY = floor(clampedCenterY - size.height / 2)
+        return NSRect(
+            x: originX,
+            y: originY,
+            width: ceil(display.frame.maxX) - originX,
+            height: ceil(size.height)
+        )
+    }
+
+    static func edgeDockedPanelFrame(
+        verticalCenterRatio: CGFloat,
+        panelSize: NSSize,
+        revealed: Bool,
+        in display: DisplayMetrics
+    ) -> NSRect {
+        let clampedRatio = min(max(verticalCenterRatio, 0), 1)
+        let desiredCenterY = display.visibleFrame.minY + display.visibleFrame.height * clampedRatio
+        let minCenterY = display.visibleFrame.minY + panelSize.height / 2 + 12
+        let maxCenterY = display.visibleFrame.maxY - panelSize.height / 2 - 12
+        let clampedCenterY: CGFloat
+        if minCenterY <= maxCenterY {
+            clampedCenterY = min(max(desiredCenterY, minCenterY), maxCenterY)
+        } else {
+            clampedCenterY = display.visibleFrame.midY
+        }
+        let originX = revealed ? floor(display.frame.maxX - panelSize.width) : ceil(display.frame.maxX)
+        let originY = floor(clampedCenterY - panelSize.height / 2)
+        return NSRect(x: originX, y: originY, width: panelSize.width, height: panelSize.height)
+    }
+
+    static func shouldUndockFromRightEdge(
+        startPointer: NSPoint,
+        currentPointer: NSPoint,
+        panelFrame: NSRect,
+        in display: DisplayMetrics
+    ) -> Bool {
+        let pulledLeft = startPointer.x - currentPointer.x
+        let gapFromRight = display.frame.maxX - panelFrame.maxX
+        return pulledLeft >= edgeUndockPullThreshold || gapFromRight >= edgeUndockPullThreshold
+    }
+
+    struct WindowLayerSnapshot: Equatable, Sendable {
+        let layer: Int
+        let ownerPID: pid_t
+        let ownerName: String
+        let name: String
+        let bounds: CGRect
+    }
+
+    private static let ignoredFullScreenOwners: Set<String> = [
+        "Window Server",
+        "Dock",
+        "loginwindow",
+        "Control Center",
+        "控制中心",
+        "Notification Center",
+        "WindowManager",
+        "Spotlight"
+    ]
+
+    /// Determines whether a display (in CoreGraphics top-left display coordinates)
+    /// is currently occupied by a full-screen application, video, or presentation.
+    static func isDisplayOccupiedByFullScreenApp(
+        windows: [WindowLayerSnapshot],
+        displayCGBounds screen: CGRect,
+        safeAreaTop: CGFloat,
+        ownPID: pid_t
+    ) -> Bool {
+        let hasMenuBarOnDisplay = windows.contains { window in
+            window.layer == 24
+                && window.ownerName == "Window Server"
+                && window.bounds.intersects(
+                    CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: max(safeAreaTop, 40))
+                )
+        }
+
+        for window in windows {
+            guard window.ownerPID != ownPID else { continue }
+            guard window.layer >= 0 && window.layer <= 1000 else { continue }
+            guard !ignoredFullScreenOwners.contains(window.ownerName) else { continue }
+            // Ignore Finder's Desktop backdrop window.
+            if window.ownerName == "Finder" && window.name.isEmpty && window.layer == 0 {
+                continue
+            }
+
+            let frame = window.bounds
+            let matchesHorizontally = abs(frame.minX - screen.minX) <= 2
+                && abs(frame.width - screen.width) <= 2
+            let matchesBottom = abs(frame.maxY - screen.maxY) <= 2
+            guard matchesHorizontally && matchesBottom else { continue }
+
+            // Covers 100% of the display including the menu bar strip (presentations, full-screen video, games).
+            if frame.minY <= screen.minY + 2 {
+                return true
+            }
+
+            // Native full-screen Space reserving the notch camera strip: menu bar window is absent on this display.
+            if !hasMenuBarOnDisplay
+                && safeAreaTop > 0
+                && frame.minY <= screen.minY + safeAreaTop + 2 {
+                return true
+            }
+        }
+
+        return false
     }
 }

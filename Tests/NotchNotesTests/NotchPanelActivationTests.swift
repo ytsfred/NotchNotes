@@ -1060,6 +1060,187 @@ struct NotchPanelActivationTests {
         #expect(!c.isExpanded)
     }
 
+    @Test func dualDisplayInteriorRightEdgePassesThroughWhileOuterRightEdgeDocksToHandle() throws {
+        let externalLeft = DisplayMetrics(
+            displayID: 301,
+            frame: NSRect(x: -1680, y: -68, width: 1680, height: 1050),
+            visibleFrame: NSRect(x: -1680, y: -68, width: 1680, height: 1050),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let builtInRight = DisplayMetrics(
+            displayID: 302,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let env = try makeIsolatedController(triggerMode: .hover, displays: [externalLeft, builtInRight])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+
+        // Drag floating window across the left display's right edge (interior seam x = 0).
+        let grab = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.maxY - 10)
+        c.beginWindowDrag(at: grab)
+        let atInteriorSeam = NSPoint(x: -5, y: 500)
+        c.updateWindowDrag(to: atInteriorSeam)
+        #expect(c.rightEdgeDockTargetDisplayID == nil)
+        #expect(!c.drawerState.isRightEdgeDockTargeted)
+
+        // Releasing at the interior seam keeps it as a normal floating window.
+        c.endWindowDrag(at: atInteriorSeam, animated: false)
+        #expect(!c.isRightEdgeDocked)
+        #expect(c.isPinned && c.isExpanded)
+
+        // Now drag to the outer right edge of builtInRight (x = 1512).
+        let grab2 = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.maxY - 10)
+        c.beginWindowDrag(at: grab2)
+        let atOuterRight = NSPoint(x: 1506, y: 520)
+        c.updateWindowDrag(to: atOuterRight)
+        #expect(c.rightEdgeDockTargetDisplayID == 302)
+        #expect(c.drawerState.isRightEdgeDockTargeted)
+
+        // Release -> collapses into right-edge handle on display 302.
+        c.endWindowDrag(at: atOuterRight, animated: false)
+        #expect(c.isRightEdgeDocked)
+        #expect(!c.isRightEdgeRevealed)
+        #expect(c.isEdgeHandleVisible)
+        #expect(c.dockedEdgeDisplayID == 302)
+        #expect(!c.drawerState.isRightEdgeDockTargeted)
+        #expect(c.currentEdgeHandleFrame.maxX == builtInRight.frame.maxX)
+        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
+    }
+
+    @Test func rightEdgeHandleAutoRevealsAutoHidesAndDragLeftUndocksToFloating() async throws {
+        let display = DisplayMetrics(
+            displayID: 401,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        var simulatedPointer = NSPoint(x: 700, y: 500)
+        let env = try makeIsolatedController(
+            triggerMode: .hover,
+            pointerLocationProvider: { simulatedPointer },
+            displays: [display]
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: 401, verticalCenterRatio: 0.5, animated: false)
+        #expect(c.isRightEdgeDocked && !c.isRightEdgeRevealed && c.isEdgeHandleVisible)
+
+        // Hover near right-edge handle -> automatically slides out without clicking.
+        let handleCenter = NSPoint(x: c.currentEdgeHandleFrame.midX, y: c.currentEdgeHandleFrame.midY)
+        simulatedPointer = handleCenter
+        c.handleMouseLocation(handleCenter, pressedMouseButtons: 0)
+        #expect(c.isRightEdgeRevealed)
+        #expect(c.isExpanded)
+        #expect(!c.isEdgeHandleVisible)
+        #expect(abs(c.currentDrawerFrame.maxX - display.frame.maxX) <= 1)
+
+        // Move pointer far away -> automatically slides back after grace delay.
+        simulatedPointer = NSPoint(x: 400, y: 500)
+        c.handleMouseLocation(simulatedPointer, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(340))
+        #expect(c.isRightEdgeDocked)
+        #expect(!c.isRightEdgeRevealed)
+        #expect(!c.isExpanded)
+        #expect(c.isEdgeHandleVisible)
+
+        // Hover again to slide out.
+        simulatedPointer = handleCenter
+        c.handleMouseLocation(handleCenter, pressedMouseButtons: 0)
+        #expect(c.isRightEdgeRevealed)
+
+        // Drag vertically along the right edge -> repositions vertical ratio without undocking.
+        let ratioBefore = c.dockedEdgeVerticalCenterRatio
+        let dragStart = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.maxY - 10)
+        c.beginWindowDrag(at: dragStart)
+        c.updateWindowDrag(to: NSPoint(x: dragStart.x - 6, y: dragStart.y - 90))
+        #expect(c.isRightEdgeDocked)
+        #expect(c.dockedEdgeVerticalCenterRatio < ratioBefore)
+
+        // Pull further leftward away from right edge -> undocks into a free floating window.
+        let pulledOut = NSPoint(x: dragStart.x - 80, y: dragStart.y - 90)
+        c.updateWindowDrag(to: pulledOut)
+        #expect(!c.isRightEdgeDocked)
+        #expect(c.isPinned && c.isExpanded)
+        #expect(c.drawerPanel.collectionBehavior.contains(.fullScreenAuxiliary))
+        c.endWindowDrag(at: pulledOut, animated: false)
+        #expect(!c.isRightEdgeDocked && c.isPinned && c.isExpanded)
+    }
+
+    @Test func rightEdgeHandleShowsPomodoroCountdownSurvivesSpacesAndHidesInFullScreen() throws {
+        let display = DisplayMetrics(
+            displayID: 501,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        var simulatedFullScreen = false
+        let env = try makeIsolatedController(
+            triggerMode: .hover,
+            displays: [display],
+            fullScreenChecker: { _ in simulatedFullScreen }
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: 501, verticalCenterRatio: 0.5, animated: false)
+
+        // Edge handle joins all Desktop Spaces but omits fullScreenAuxiliary for native full-screen Spaces.
+        #expect(c.edgeHandlePanelForTesting.collectionBehavior.contains(.canJoinAllSpaces))
+        #expect(!c.edgeHandlePanelForTesting.collectionBehavior.contains(.fullScreenAuxiliary))
+        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
+
+        // Pomodoro running expands edge handle to countdown pill; stopping returns to clean hairline.
+        c.focusTimer.start(title: "写方案")
+        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleTimingSize)
+        c.focusTimer.stop()
+        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
+
+        // Switching normal Desktop Spaces keeps the docked edge handle intact.
+        c.activeSpaceChanged()
+        #expect(c.isRightEdgeDocked && c.isEdgeHandleVisible)
+
+        // Entering full-screen app automatically hides the handle and suppresses hover reveal.
+        simulatedFullScreen = true
+        c.refreshFullScreenStateForEdgeDock()
+        #expect(c.isEdgeHandleHiddenForFullScreen)
+        #expect(!c.isEdgeHandleVisible)
+        let handlePoint = NSPoint(x: c.currentEdgeHandleFrame.midX, y: c.currentEdgeHandleFrame.midY)
+        c.handleMouseLocation(handlePoint, pressedMouseButtons: 0)
+        #expect(!c.isRightEdgeRevealed)
+
+        // Exiting full-screen automatically restores the handle and hover reveal.
+        simulatedFullScreen = false
+        c.refreshFullScreenStateForEdgeDock()
+        #expect(!c.isEdgeHandleHiddenForFullScreen)
+        #expect(c.isEdgeHandleVisible)
+        c.handleMouseLocation(handlePoint, pressedMouseButtons: 0)
+        #expect(c.isRightEdgeRevealed)
+
+        // ⇧⌘P (togglePinned) cleanly undocks back to the notch.
+        c.togglePinned(animated: false)
+        #expect(!c.isRightEdgeDocked)
+        #expect(!c.isPinned)
+        #expect(c.isExpanded)
+    }
+
     private func findEditor(_ view: NSView) -> NativeTextView? {
         if let editor = view as? NativeTextView { return editor }
         for child in view.subviews {
@@ -1079,7 +1260,9 @@ struct NotchPanelActivationTests {
 
     private func makeIsolatedController(
         triggerMode: TriggerMode = .hover,
-        displays: [DisplayMetrics]? = nil
+        pointerLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        displays: [DisplayMetrics]? = nil,
+        fullScreenChecker: ((CGDirectDisplayID) -> Bool)? = nil
     ) throws -> (
         controller: NotchPanelController,
         slashSession: SlashCommandSession,
@@ -1114,7 +1297,9 @@ struct NotchPanelActivationTests {
             slashSession: slashSession,
             startsIPCServer: false,
             startsEventMonitoring: false,
-            displaysProvider: displays.map { fixed in { fixed } } ?? { NSScreen.screens.compactMap(\.displayMetrics) }
+            pointerLocationProvider: pointerLocationProvider,
+            displaysProvider: displays.map { fixed in { fixed } } ?? { NSScreen.screens.compactMap(\.displayMetrics) },
+            fullScreenChecker: fullScreenChecker
         )
 
         let cleanup: @MainActor () -> Void = {
