@@ -232,4 +232,97 @@ final class NotchGeometryTests: XCTestCase {
             }
         }
     }
+
+    func testDragDetachThresholdRequiresDownwardPull() {
+        let start = NSPoint(x: 756, y: 960)
+        XCTAssertFalse(NotchGeometry.shouldDetachFromNotch(startPointer: start, currentPointer: NSPoint(x: 756, y: 955)))
+        XCTAssertFalse(NotchGeometry.shouldDetachFromNotch(startPointer: start, currentPointer: NSPoint(x: 820, y: 960)))
+        XCTAssertFalse(NotchGeometry.shouldDetachFromNotch(startPointer: start, currentPointer: NSPoint(x: 756, y: 975)))
+        XCTAssertTrue(NotchGeometry.shouldDetachFromNotch(startPointer: start, currentPointer: NSPoint(x: 756, y: 950)))
+        XCTAssertTrue(NotchGeometry.shouldDetachFromNotch(startPointer: start, currentPointer: NSPoint(x: 780, y: 920)))
+    }
+
+    func testNotchSnapTargetResolvesAcrossDualDisplaysAndRespectsDisplaySelection() {
+        let leftBuiltIn = DisplayMetrics(
+            displayID: 1,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let rightExternal = DisplayMetrics(
+            displayID: 2,
+            frame: NSRect(x: 1512, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 1512, y: 0, width: 2560, height: 1415),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let displays = [leftBuiltIn, rightExternal]
+
+        // Near Display 1 notch in followPointer mode -> targets Display 1.
+        let nearLeft = NotchGeometry.notchSnapTarget(
+            pointer: NSPoint(x: 756, y: 950),
+            floatingFrame: NSRect(x: 576, y: 710, width: 360, height: 260),
+            in: displays,
+            selection: .followPointer
+        )
+        XCTAssertEqual(nearLeft?.displayID, 1)
+
+        // Near Display 2 notch in followPointer mode -> targets Display 2.
+        let nearRight = NotchGeometry.notchSnapTarget(
+            pointer: NSPoint(x: 2792, y: 1405),
+            floatingFrame: NSRect(x: 2612, y: 1150, width: 360, height: 260),
+            in: displays,
+            selection: .followPointer
+        )
+        XCTAssertEqual(nearRight?.displayID, 2)
+
+        // Mid-screen away from notches -> nil.
+        let midScreen = NotchGeometry.notchSnapTarget(
+            pointer: NSPoint(x: 2792, y: 700),
+            floatingFrame: NSRect(x: 2612, y: 440, width: 360, height: 260),
+            in: displays,
+            selection: .followPointer
+        )
+        XCTAssertNil(midScreen)
+
+        // Hysteresis keeps Display 2 targeted slightly beyond the enter distance (78pt from top).
+        let hysteresisExitCheck = NotchGeometry.notchSnapTarget(
+            pointer: NSPoint(x: 2792, y: 1440 - 78),
+            floatingFrame: NSRect(x: 2612, y: 1440 - 78 - 260, width: 360, height: 260),
+            in: displays,
+            selection: .followPointer,
+            currentlyTargetedDisplayID: 2
+        )
+        XCTAssertEqual(hysteresisExitCheck?.displayID, 2)
+
+        // Same point without prior targeting does NOT enter prematurely.
+        let freshCheck = NotchGeometry.notchSnapTarget(
+            pointer: NSPoint(x: 2792, y: 1440 - 78),
+            floatingFrame: NSRect(x: 2612, y: 1440 - 78 - 260, width: 360, height: 260),
+            in: displays,
+            selection: .followPointer,
+            currentlyTargetedDisplayID: nil
+        )
+        XCTAssertNil(freshCheck)
+
+        // Fixed display selection only snaps to the fixed display.
+        let fixedMismatch = NotchGeometry.notchSnapTarget(
+            pointer: NSPoint(x: 2792, y: 1405),
+            floatingFrame: NSRect(x: 2612, y: 1150, width: 360, height: 260),
+            in: displays,
+            selection: .fixed(1)
+        )
+        XCTAssertNil(fixedMismatch)
+
+        // Snap hint frame expands horizontally and downward while keeping top attached.
+        let layout = NotchGeometry.layout(screenFrame: leftBuiltIn.frame, measuredNotchSize: leftBuiltIn.measuredNotchSize)
+        let base = NotchGeometry.activationFrame(for: layout, in: leftBuiltIn.frame)
+        let hint = NotchGeometry.snapHintFrame(for: layout, in: leftBuiltIn.frame, timing: false)
+        XCTAssertEqual(hint.maxY, base.maxY)
+        XCTAssertGreaterThan(hint.width, base.width)
+        XCTAssertGreaterThan(hint.height, base.height)
+    }
 }

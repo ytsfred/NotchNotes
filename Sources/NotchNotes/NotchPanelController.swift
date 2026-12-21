@@ -20,10 +20,12 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
     private var placementCheckPending = false
     private var placementCorrectionAttempts = 0
     var isPinnedFloating = false
+    var isDraggingFloatingWindow = false
     var pinnedMinSize: NSSize = .zero
     var pinnedMaxSize: NSSize = .zero
     var isProgrammaticResize = false
     var onUserResize: ((NSSize) -> Void)?
+    var onWindowDidMove: (() -> Void)?
 
     override var minSize: NSSize {
         get {
@@ -121,6 +123,9 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         if isPinnedFloating {
+            if isDraggingFloatingWindow {
+                return clampedFrameIfPinned(frameRect)
+            }
             return clampedFrameIfPinned(super.constrainFrameRect(frameRect, to: screen))
         }
         // A notch overlay deliberately occupies the menu bar area, including in full screen.
@@ -210,7 +215,13 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
         return NSSize(width: clampedWidth, height: clampedHeight)
     }
 
-    func windowDidMove(_ notification: Notification) { checkPlacementAfterLayout() }
+    func windowDidMove(_ notification: Notification) {
+        if isPinnedFloating {
+            onWindowDidMove?()
+            return
+        }
+        checkPlacementAfterLayout()
+    }
     func windowDidResize(_ notification: Notification) {
         if isPinnedFloating {
             let clamped = clampedFrameIfPinned(frame)
@@ -455,6 +466,21 @@ final class NotchPanelController: NSObject {
     private var floatingAutoFitPending = false
     private var floatingWidth: CGFloat = NotchPanelController.floatingDefaultWidth
     private var hasManualFloatingHeight = false
+    private struct WindowDragSession {
+        enum Origin {
+            case dockedNotch(pendingNotchToggle: (point: NSPoint, timestamp: TimeInterval)?)
+            case floating
+        }
+        var origin: Origin
+        let startPointer: NSPoint
+        var dragAnchorOffset: NSPoint
+        var isDetached: Bool
+        var hasClearedNotchAfterDetach: Bool
+        var maxDownwardPull: CGFloat
+    }
+    private var dragSession: WindowDragSession?
+    private var isTrackingBackgroundMove = false
+    private(set) var notchSnapTargetDisplayID: CGDirectDisplayID?
 
     static let floatingMinWidth: CGFloat = 360
     static let floatingDefaultWidth: CGFloat = 360
@@ -465,6 +491,7 @@ final class NotchPanelController: NSObject {
     private let startsEventMonitoring: Bool
     private var focusOverlay: FocusOverlayController?
     private let pointerLocationProvider: () -> NSPoint
+    private let displaysProvider: () -> [DisplayMetrics]
     /// Screen frame of the menu bar status item. Current macOS hosts the menu bar
     /// outside the app process, so clicks on our own status item also reach the
     /// global mouse monitors; they must not count as clicks outside the drawer.
@@ -514,6 +541,14 @@ final class NotchPanelController: NSObject {
         )
     }
 
+    var currentHotDisplayID: CGDirectDisplayID? {
+        activeHotDisplayID
+    }
+
+    var currentExpandedDisplayID: CGDirectDisplayID? {
+        activeExpandedDisplayID
+    }
+
     init(
         store: NoteStore,
         settingsStore: AppSettingsStore,
@@ -523,7 +558,8 @@ final class NotchPanelController: NSObject {
         startsIPCServer: Bool = false,
         ipcSocketPath: String? = nil,
         startsEventMonitoring: Bool = true,
-        pointerLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation }
+        pointerLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        displaysProvider: @escaping () -> [DisplayMetrics] = { NSScreen.screens.compactMap(\.displayMetrics) }
     ) {
         self.store = store
         self.settingsStore = settingsStore
@@ -533,6 +569,7 @@ final class NotchPanelController: NSObject {
         self.slashSession = slashSession
         self.startsEventMonitoring = startsEventMonitoring
         self.pointerLocationProvider = pointerLocationProvider
+        self.displaysProvider = displaysProvider
         hotPanel = NotchPanel(previous: nil)
         drawerPanel = NotchPanel(previous: nil)
         self.slashPopupController = SlashCommandPopupController(
@@ -720,57 +757,16 @@ final class NotchPanelController: NSObject {
             if !isExpanded {
                 expand(animated: false, activate: true)
             }
-            cancelCollapse()
-            pendingOpeningClick = nil
-            fullScreenSource = nil
-            renewDrawerAfterOutsideClick = false
-            hasManualFloatingHeight = false
-            drawerState.hasManualFloatingHeight = false
-
             let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
             let screen = activeExpandedScreen() ?? resolveScreen()
             let initialHeight = desiredFloatingHeight(forWidth: targetWidth, on: screen)
             let targetSize = NSSize(width: targetWidth, height: initialHeight)
-
-            let minFloating = NSSize(width: Self.floatingMinWidth, height: Self.floatingMinHeight)
-            let maxFloating = NSSize(width: Self.floatingMaxWidth, height: Self.floatingMaxManualHeight)
-            drawerPanel.pinnedMinSize = minFloating
-            drawerPanel.pinnedMaxSize = maxFloating
-            drawerPanel.isPinnedFloating = true
-            drawerPanel.styleMask.insert(.resizable)
-            drawerPanel.minSize = minFloating
-            drawerPanel.contentMinSize = minFloating
-            drawerPanel.maxSize = maxFloating
-            drawerPanel.contentMaxSize = maxFloating
-            drawerPanel.isMovable = true
-            drawerPanel.isMovableByWindowBackground = true
-            drawerPanel.hasShadow = true
-            drawerPanel.level = .floating
-            drawerPanel.collectionBehavior = [
-                .canJoinAllApplications,
-                .fullScreenAuxiliary,
-                .transient,
-                .ignoresCycle,
-                .canJoinAllSpaces
-            ]
-            drawerPanel.allowsKeyActivation = true
-            hotPanel.orderOut(nil)
-
             let targetFrame = detachedFloatingFrame(from: drawerPanel.frame, targetSize: targetSize, on: screen)
-            drawerState.floatingSize = targetFrame.size
-            withAnimation(animated ? .spring(response: 0.22, dampingFraction: 0.88) : nil) {
-                drawerState.isPinned = true
-            }
-
-            applyProgrammaticFloatingFrame(targetFrame, animated: animated && startsEventMonitoring)
-
-            if startsEventMonitoring {
-                drawerPanel.orderFrontRegardless()
-            }
-            if focusTimer.active { updateTimerPanel(active: true) }
-            scheduleFloatingAutoFit()
-            slashPopupController.sync()
+            enterFloatingMode(targetFrame: targetFrame, animated: animated, isDragging: false)
         } else {
+            dragSession = nil
+            isTrackingBackgroundMove = false
+            clearNotchSnapHint()
             hotPanel.orderOut(nil)
             hasManualFloatingHeight = false
             drawerState.hasManualFloatingHeight = false
@@ -802,6 +798,407 @@ final class NotchPanelController: NSObject {
                 }
             }
         }
+    }
+
+    private func enterFloatingMode(
+        targetFrame: NSRect,
+        animated: Bool,
+        isDragging: Bool
+    ) {
+        cancelCollapse()
+        pendingOpeningClick = nil
+        fullScreenSource = nil
+        renewDrawerAfterOutsideClick = false
+        hasManualFloatingHeight = false
+        drawerState.hasManualFloatingHeight = false
+        clearNotchSnapHint()
+
+        let minFloating = NSSize(width: Self.floatingMinWidth, height: Self.floatingMinHeight)
+        let maxFloating = NSSize(width: Self.floatingMaxWidth, height: Self.floatingMaxManualHeight)
+        drawerPanel.pinnedMinSize = minFloating
+        drawerPanel.pinnedMaxSize = maxFloating
+        drawerPanel.isPinnedFloating = true
+        drawerPanel.isDraggingFloatingWindow = isDragging
+        drawerPanel.styleMask.insert(.resizable)
+        drawerPanel.minSize = minFloating
+        drawerPanel.contentMinSize = minFloating
+        drawerPanel.maxSize = maxFloating
+        drawerPanel.contentMaxSize = maxFloating
+        drawerPanel.isMovable = true
+        drawerPanel.isMovableByWindowBackground = true
+        drawerPanel.hasShadow = true
+        drawerPanel.level = .floating
+        drawerPanel.collectionBehavior = [
+            .canJoinAllApplications,
+            .fullScreenAuxiliary,
+            .transient,
+            .ignoresCycle,
+            .canJoinAllSpaces
+        ]
+        drawerPanel.allowsKeyActivation = true
+        hotPanel.orderOut(nil)
+
+        withAnimation(animated ? .spring(response: 0.22, dampingFraction: 0.88) : nil) {
+            drawerState.isPinned = true
+            drawerState.floatingSize = targetFrame.size
+        }
+        applyProgrammaticFloatingFrame(targetFrame, animated: animated && startsEventMonitoring)
+
+        if startsEventMonitoring {
+            drawerPanel.orderFrontRegardless()
+        }
+        if focusTimer.active { updateTimerPanel(active: true) }
+        if !isDragging {
+            scheduleFloatingAutoFit()
+        }
+        slashPopupController.sync()
+    }
+
+    // MARK: - Drag to Float & Snap Back to Notch
+
+    func beginWindowDrag(
+        at pointer: NSPoint,
+        pendingNotchToggle: (point: NSPoint, timestamp: TimeInterval)? = nil
+    ) {
+        guard isExpanded, !isModalPanelActive else { return }
+        drawerState.highlightedNoteID = nil
+        slashSession.dismiss()
+        slashPopupController.hide()
+        isTrackingBackgroundMove = false
+
+        if isPinned {
+            drawerPanel.allowsKeyActivation = true
+            if startsEventMonitoring {
+                drawerPanel.makeKeyAndOrderFront(nil)
+            }
+            drawerPanel.isDraggingFloatingWindow = true
+            let frame = drawerPanel.frame
+            dragSession = WindowDragSession(
+                origin: .floating,
+                startPointer: pointer,
+                dragAnchorOffset: NSPoint(x: pointer.x - frame.origin.x, y: pointer.y - frame.origin.y),
+                isDetached: true,
+                hasClearedNotchAfterDetach: true,
+                maxDownwardPull: 0
+            )
+        } else {
+            dragSession = WindowDragSession(
+                origin: .dockedNotch(pendingNotchToggle: pendingNotchToggle),
+                startPointer: pointer,
+                dragAnchorOffset: .zero,
+                isDetached: false,
+                hasClearedNotchAfterDetach: false,
+                maxDownwardPull: 0
+            )
+        }
+    }
+
+    func updateWindowDrag(to pointer: NSPoint) {
+        guard var session = dragSession else { return }
+        let pull = session.startPointer.y - pointer.y
+        session.maxDownwardPull = max(session.maxDownwardPull, pull)
+
+        if !session.isDetached {
+            guard NotchGeometry.shouldDetachFromNotch(
+                startPointer: session.startPointer,
+                currentPointer: pointer
+            ) else {
+                dragSession = session
+                return
+            }
+
+            let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
+            let screen = activeExpandedScreen() ?? resolveScreen(for: pointer)
+            let targetHeight = desiredFloatingHeight(forWidth: targetWidth, on: screen)
+            let targetSize = NSSize(width: targetWidth, height: targetHeight)
+
+            let dockedFrame = drawerPanel.frame
+            let ratioX: CGFloat = dockedFrame.width > 0
+                ? min(max((session.startPointer.x - dockedFrame.minX) / dockedFrame.width, 0.18), 0.82)
+                : 0.5
+            let rawAnchorFromTop = dockedFrame.maxY - session.startPointer.y
+            let anchorFromTop = min(max(rawAnchorFromTop - 12, 12), 34)
+            let detachedOrigin = NSPoint(
+                x: pointer.x - ratioX * targetSize.width,
+                y: pointer.y - (targetSize.height - anchorFromTop)
+            )
+            let detachedFrame = NSRect(origin: detachedOrigin, size: targetSize)
+
+            enterFloatingMode(targetFrame: detachedFrame, animated: false, isDragging: true)
+            session.isDetached = true
+            session.dragAnchorOffset = NSPoint(
+                x: pointer.x - drawerPanel.frame.origin.x,
+                y: pointer.y - drawerPanel.frame.origin.y
+            )
+            dragSession = session
+            return
+        }
+
+        let nextOrigin = NSPoint(
+            x: pointer.x - session.dragAnchorOffset.x,
+            y: pointer.y - session.dragAnchorOffset.y
+        )
+        drawerPanel.setFrameOrigin(nextOrigin)
+
+        let displays = currentDisplays()
+        if let display = NotchGeometry.screenContaining(point: pointer, in: displays) {
+            activeExpandedDisplayID = display.displayID
+            if !session.hasClearedNotchAfterDetach {
+                if session.maxDownwardPull >= 48 || drawerPanel.frame.maxY <= display.frame.maxY - 40 {
+                    session.hasClearedNotchAfterDetach = true
+                }
+            }
+        } else if !session.hasClearedNotchAfterDetach && session.maxDownwardPull >= 48 {
+            session.hasClearedNotchAfterDetach = true
+        }
+
+        dragSession = session
+        if session.hasClearedNotchAfterDetach {
+            updateNotchSnapHint(pointer: pointer, floatingFrame: drawerPanel.frame)
+        }
+        slashPopupController.sync()
+    }
+
+    func endWindowDrag(at pointer: NSPoint, animated: Bool = true) {
+        guard let session = dragSession else { return }
+        dragSession = nil
+        drawerPanel.isDraggingFloatingWindow = false
+
+        if !session.isDetached {
+            if case let .dockedNotch(pending) = session.origin, let pending {
+                handleTriggerClick(at: pending.point, timestamp: pending.timestamp)
+            }
+            return
+        }
+
+        if let snapDisplayID = notchSnapTargetDisplayID {
+            snapFloatingWindowBackToNotch(displayID: snapDisplayID, animated: animated)
+            return
+        }
+
+        clearNotchSnapHint()
+        settleFloatingWindowAfterDrag(pointer: pointer)
+        scheduleFloatingAutoFit()
+        slashPopupController.sync()
+    }
+
+    private func handleFloatingWindowDidMove() {
+        guard isPinned, dragSession == nil, !drawerPanel.isProgrammaticResize else { return }
+        let pointer = pointerLocationProvider()
+        if let display = NotchGeometry.screenContaining(point: pointer, in: currentDisplays()) {
+            activeExpandedDisplayID = display.displayID
+        }
+        if startsEventMonitoring && (NSEvent.pressedMouseButtons & 1 == 1) {
+            isTrackingBackgroundMove = true
+            updateNotchSnapHint(pointer: pointer, floatingFrame: drawerPanel.frame)
+        }
+        slashPopupController.sync()
+    }
+
+    private func finishBackgroundMoveIfNeeded(animated: Bool = true) {
+        guard isTrackingBackgroundMove else { return }
+        isTrackingBackgroundMove = false
+        if let snapDisplayID = notchSnapTargetDisplayID {
+            snapFloatingWindowBackToNotch(displayID: snapDisplayID, animated: animated)
+        } else {
+            clearNotchSnapHint()
+        }
+    }
+
+    func updateNotchSnapHint(pointer: NSPoint, floatingFrame: NSRect) {
+        guard isPinned else {
+            clearNotchSnapHint()
+            return
+        }
+        let displays = currentDisplays()
+        let match = NotchGeometry.notchSnapTarget(
+            pointer: pointer,
+            floatingFrame: floatingFrame,
+            in: displays,
+            selection: settingsStore.displaySelection,
+            sizePreference: settingsStore.drawerSizePreference,
+            currentlyTargetedDisplayID: notchSnapTargetDisplayID
+        )
+
+        guard let target = match else {
+            clearNotchSnapHint()
+            return
+        }
+
+        let targetLayout = NotchGeometry.layout(
+            screenFrame: target.frame,
+            visibleFrame: target.visibleFrame,
+            measuredNotchSize: target.measuredNotchSize,
+            sizePreference: settingsStore.drawerSizePreference
+        )
+        let hintFrame = NotchGeometry.snapHintFrame(
+            for: targetLayout,
+            in: target.frame,
+            timing: focusTimer.active
+        )
+        let changedDisplay = notchSnapTargetDisplayID != target.displayID
+        notchSnapTargetDisplayID = target.displayID
+        activeHotDisplayID = target.displayID
+        if !drawerState.isNotchSnapTargeted {
+            drawerState.isNotchSnapTargeted = true
+        }
+        rebuildHotContent(layout: targetLayout, force: changedDisplay)
+        hotPanel.placeAtNotch(hintFrame)
+        if startsEventMonitoring {
+            hotPanel.orderFrontRegardless()
+        }
+    }
+
+    private func clearNotchSnapHint() {
+        guard notchSnapTargetDisplayID != nil || drawerState.isNotchSnapTargeted else { return }
+        notchSnapTargetDisplayID = nil
+        drawerState.isNotchSnapTargeted = false
+        if isPinned {
+            if focusTimer.active {
+                updateTimerPanel(active: true)
+            } else {
+                hotPanel.orderOut(nil)
+            }
+        }
+    }
+
+    func snapFloatingWindowBackToNotch(displayID: CGDirectDisplayID, animated: Bool = true) {
+        let displays = currentDisplays()
+        let targetDisplay = displays.first(where: { $0.displayID == displayID })
+            ?? NotchGeometry.resolveDisplay(
+                in: displays,
+                selection: settingsStore.displaySelection,
+                pointerLocation: pointerLocationProvider()
+            )
+        let targetScreen = NSScreen.screens.first(where: { $0.displayID == targetDisplay?.displayID })
+            ?? resolveScreen()
+        let targetFrame = targetDisplay?.frame ?? screenFrame(for: targetScreen)
+        let targetLayout: NotchLayout
+        if let targetDisplay {
+            targetLayout = NotchGeometry.layout(
+                screenFrame: targetDisplay.frame,
+                visibleFrame: targetDisplay.visibleFrame,
+                measuredNotchSize: targetDisplay.measuredNotchSize,
+                sizePreference: settingsStore.drawerSizePreference
+            )
+        } else {
+            targetLayout = layout(for: targetScreen)
+        }
+
+        notchSnapTargetDisplayID = nil
+        drawerState.isNotchSnapTargeted = false
+        dragSession = nil
+        isTrackingBackgroundMove = false
+        drawerPanel.isDraggingFloatingWindow = false
+        let resolvedDisplayID = targetDisplay?.displayID ?? targetScreen?.displayID
+        activeExpandedDisplayID = resolvedDisplayID
+        activeHotDisplayID = resolvedDisplayID
+
+        let notchRect = NotchGeometry.activationFrame(for: targetLayout, in: targetFrame)
+
+        if animated && startsEventMonitoring {
+            presentationGeneration += 1
+            let generation = presentationGeneration
+            drawerPanel.isPinnedFloating = false
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                drawerPanel.animator().setFrame(notchRect, display: true)
+                drawerPanel.animator().alphaValue = 0
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.presentationGeneration == generation else { return }
+                    self.drawerPanel.alphaValue = 1
+                    self.finishCollapseToNotch(
+                        targetDisplayID: resolvedDisplayID,
+                        targetFrame: targetFrame,
+                        targetLayout: targetLayout
+                    )
+                }
+            }
+        } else {
+            finishCollapseToNotch(
+                targetDisplayID: resolvedDisplayID,
+                targetFrame: targetFrame,
+                targetLayout: targetLayout
+            )
+        }
+    }
+
+    private func finishCollapseToNotch(
+        targetDisplayID: CGDirectDisplayID?,
+        targetFrame: NSRect,
+        targetLayout: NotchLayout
+    ) {
+        drawerState.highlightedNoteID = nil
+        pendingOpeningClick = nil
+        fullScreenSource = nil
+        hasManualFloatingHeight = false
+        drawerState.hasManualFloatingHeight = false
+        drawerState.isPinned = false
+        drawerState.floatingSize = nil
+        drawerState.isNotchSnapTargeted = false
+        resetPinnedPanelAttributes()
+
+        cancelCollapse()
+        presentationGeneration += 1
+        suppressHoverUntilExit = true
+        slashSession.reset()
+        slashPopupController.hide()
+        if let range = editorInteractionState.currentSelectionRange() {
+            store.updateSelection(for: store.activeTabID, range: range)
+        }
+        store.flush(waitForDisk: false)
+        cancelPendingActivation()
+        if isDrawerActivated, startsEventMonitoring, NSApp.isActive {
+            returnFocusToPreviousApp()
+        }
+        isExpanded = false
+        drawerPanel.allowsKeyActivation = false
+        drawerPanel.makeFirstResponder(nil)
+        isRevealedForFileDrag = false
+        workspaceState.isShelfDropTargeted = false
+        setDrawerExpanded(false, animated: false)
+        activeExpandedDisplayID = nil
+        activeHotDisplayID = targetDisplayID
+        drawerPanel.orderOut(nil)
+        rebuildHotContent(layout: targetLayout, force: true)
+        let baseHot = NotchGeometry.activationFrame(for: targetLayout, in: targetFrame)
+        let finalHot = focusTimer.active ? baseHot.insetBy(dx: -FocusTimer.wingWidth, dy: 0) : baseHot
+        hotPanel.placeAtNotch(finalHot)
+        if startsEventMonitoring && settingsStore.triggerMode != .menuBar {
+            hotPanel.orderFrontRegardless()
+        }
+    }
+
+    private func settleFloatingWindowAfterDrag(pointer: NSPoint) {
+        let displays = currentDisplays()
+        guard let display = NotchGeometry.screenContaining(point: pointer, in: displays) else { return }
+        activeExpandedDisplayID = display.displayID
+        var frame = drawerPanel.frame
+        let maxTop = display.visibleFrame.maxY - 4
+        if frame.maxY > maxTop {
+            frame.origin.y = maxTop - frame.height
+        }
+        let minTop = display.visibleFrame.minY + 44
+        if frame.maxY < minTop {
+            frame.origin.y = minTop - frame.height
+        }
+        let minVisibleWidth = min(frame.width, 80)
+        if frame.maxX < display.visibleFrame.minX + minVisibleWidth {
+            frame.origin.x = display.visibleFrame.minX + minVisibleWidth - frame.width
+        }
+        if frame.minX > display.visibleFrame.maxX - minVisibleWidth {
+            frame.origin.x = display.visibleFrame.maxX - minVisibleWidth
+        }
+        if frame != drawerPanel.frame {
+            applyProgrammaticFloatingFrame(frame, animated: startsEventMonitoring)
+        }
+        if focusTimer.active { updateTimerPanel(active: true) }
+    }
+
+    private func currentDisplays() -> [DisplayMetrics] {
+        displaysProvider()
     }
 
     func resetFloatingHeightToAutoFit(animated: Bool = true) {
@@ -949,6 +1346,7 @@ final class NotchPanelController: NSObject {
 
     private func resetPinnedPanelAttributes() {
         drawerPanel.isPinnedFloating = false
+        drawerPanel.isDraggingFloatingWindow = false
         drawerPanel.pinnedMinSize = .zero
         drawerPanel.pinnedMaxSize = .zero
         drawerPanel.styleMask.remove(.resizable)
@@ -994,6 +1392,9 @@ final class NotchPanelController: NSObject {
     ///   Escape, Hide Notes) so typing goes back to the app the user came from.
     ///   Outside clicks already activated their target and must not steal it back.
     func collapse(animated: Bool, returnFocus: Bool = false) {
+        dragSession = nil
+        isTrackingBackgroundMove = false
+        clearNotchSnapHint()
         drawerState.highlightedNoteID = nil
         pendingOpeningClick = nil
         fullScreenSource = nil
@@ -1152,11 +1553,20 @@ final class NotchPanelController: NSObject {
             editorInteractionState: editorInteractionState,
             slashSession: slashSession,
             layout: layout,
-            onTogglePin: { [weak self] in
-                self?.togglePinned(animated: true)
-            },
             onResetFloatingHeight: { [weak self] in
                 self?.resetFloatingHeightToAutoFit(animated: true)
+            },
+            onWindowDragBegin: { [weak self] event in
+                guard let self else { return }
+                self.beginWindowDrag(at: self.screenLocation(for: event))
+            },
+            onWindowDragChange: { [weak self] event in
+                guard let self else { return }
+                self.updateWindowDrag(to: self.screenLocation(for: event))
+            },
+            onWindowDragEnd: { [weak self] event in
+                guard let self else { return }
+                self.endWindowDrag(at: self.screenLocation(for: event))
             }
         )
 
@@ -1185,7 +1595,12 @@ final class NotchPanelController: NSObject {
             return
         }
         lastBuiltHotLayout = layout
-        let hotView = CompactNotchView(focusTimer: focusTimer, layout: layout, settingsStore: settingsStore)
+        let hotView = CompactNotchView(
+            focusTimer: focusTimer,
+            layout: layout,
+            settingsStore: settingsStore,
+            drawerState: drawerState
+        )
         if let hotHostingView {
             hotHostingView.rootView = hotView
             configureCompactFileDropCallbacks(hotHostingView)
@@ -1325,6 +1740,7 @@ final class NotchPanelController: NSObject {
         old.onEscape = nil
         old.onNoteKey = nil
         old.onUserResize = nil
+        old.onWindowDidMove = nil
         old.onTriggerClick = { _ in true }
         old.close()
         observePanelMouseEvents()
@@ -1363,11 +1779,23 @@ final class NotchPanelController: NSObject {
                 let clickLocation = self.screenLocation(for: event)
                 self.beginFileDragTracking(at: clickLocation)
                 guard self.settingsStore.triggerMode != .menuBar else { return }
+                let wasExpanded = self.isExpanded
                 self.handleTriggerClick(at: clickLocation, timestamp: event.timestamp)
+                if !wasExpanded && self.isExpanded && !self.isPinned {
+                    self.beginWindowDrag(at: clickLocation, pendingNotchToggle: nil)
+                }
             case .leftMouseDragged:
-                self.noteFileDragMouseDragged(at: self.screenLocation(for: event))
+                let location = self.screenLocation(for: event)
+                if self.dragSession != nil {
+                    self.updateWindowDrag(to: location)
+                }
+                self.noteFileDragMouseDragged(at: location)
             case .leftMouseUp:
-                self.recoverTriggerPress(at: self.screenLocation(for: event), release: event.timestamp)
+                let location = self.screenLocation(for: event)
+                if self.dragSession != nil {
+                    self.endWindowDrag(at: location)
+                }
+                self.recoverTriggerPress(at: location, release: event.timestamp)
                 self.endFileDragTracking()
             default:
                 break
@@ -1379,7 +1807,20 @@ final class NotchPanelController: NSObject {
             guard !self.isPinned else { return false }
             // Consume a queued mouse-down from the outgoing drawer without activating it.
             guard event.window === self.drawerPanel, !self.replaceDrawerBeforeOpening else { return true }
-            return self.handleTriggerClick(at: self.screenLocation(for: event), timestamp: event.timestamp)
+            let location = self.screenLocation(for: event)
+            guard self.isInTrigger(location) else { return false }
+            if self.startsEventMonitoring && self.isExpanded {
+                if self.settingsStore.triggerMode == .click {
+                    self.beginWindowDrag(
+                        at: location,
+                        pendingNotchToggle: (point: location, timestamp: event.timestamp)
+                    )
+                    return true
+                }
+                // In hover mode, allow dragging straight down from the notch strip.
+                return false
+            }
+            return self.handleTriggerClick(at: location, timestamp: event.timestamp)
         }
         drawerPanel.onMouseEvent = { [weak self] event in
             guard let self else { return }
@@ -1390,9 +1831,18 @@ final class NotchPanelController: NSObject {
                 self.drawerPanel.allowsKeyActivation = true
                 self.drawerPanel.makeKeyAndOrderFront(nil)
             } else if event.type == .leftMouseDragged {
-                self.noteFileDragMouseDragged(at: self.screenLocation(for: event))
+                let location = self.screenLocation(for: event)
+                if self.dragSession != nil {
+                    self.updateWindowDrag(to: location)
+                }
+                self.noteFileDragMouseDragged(at: location)
             } else if event.type == .leftMouseUp {
-                self.recoverTriggerPress(at: self.screenLocation(for: event), release: event.timestamp)
+                let location = self.screenLocation(for: event)
+                if self.dragSession != nil {
+                    self.endWindowDrag(at: location)
+                }
+                self.finishBackgroundMoveIfNeeded()
+                self.recoverTriggerPress(at: location, release: event.timestamp)
                 self.endFileDragTracking()
                 self.workspaceState.isDraggingShelfItem = false
                 self.resetFileDropState()
@@ -1413,6 +1863,9 @@ final class NotchPanelController: NSObject {
         }
         drawerPanel.onUserResize = { [weak self] newSize in
             self?.handleFloatingUserResize(to: newSize)
+        }
+        drawerPanel.onWindowDidMove = { [weak self] in
+            self?.handleFloatingWindowDidMove()
         }
     }
 
@@ -1442,13 +1895,21 @@ final class NotchPanelController: NSObject {
 
         globalMouseDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] event in
             guard let self else { return }
-            self.noteFileDragMouseDragged(at: self.screenLocation(for: event))
+            let location = self.screenLocation(for: event)
+            if self.dragSession != nil {
+                self.updateWindowDrag(to: location)
+            }
+            self.noteFileDragMouseDragged(at: location)
             self.editorInteractionState.noteGlobalMouseDragged()
         }
 
         globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
             guard let self else { return }
             let location = self.screenLocation(for: event)
+            if self.dragSession != nil {
+                self.endWindowDrag(at: location)
+            }
+            self.finishBackgroundMoveIfNeeded()
             let isCurrentClickSequence = event.timestamp >= self.lastTriggerEvent
             if isCurrentClickSequence {
                 self.recoverTriggerPress(at: location, release: event.timestamp)
@@ -1752,6 +2213,16 @@ final class NotchPanelController: NSObject {
     @objc private func mousePollingTick(_ timer: Timer) {
         let point = pointerLocationProvider()
         let now = ProcessInfo.processInfo.systemUptime
+        let leftButtonDown = (NSEvent.pressedMouseButtons & 1) == 1
+        if dragSession != nil {
+            if leftButtonDown {
+                updateWindowDrag(to: point)
+            } else {
+                endWindowDrag(at: point)
+            }
+        } else if isTrackingBackgroundMove && !leftButtonDown {
+            finishBackgroundMoveIfNeeded()
+        }
         confirmOpeningPresentation(at: now)
         checkFullScreenSource(at: now)
         if settingsStore.triggerMode == .hover, isInTrigger(point), now - lastTriggerProbe >= 0.1 {

@@ -942,6 +942,124 @@ struct NotchPanelActivationTests {
         #expect(listed == start)
     }
 
+    @Test func dragDownFromNotchDetachesFollowsPointerAndSurvivesSpaceChange() throws {
+        let env = try makeIsolatedController(triggerMode: .hover)
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        #expect(c.isExpanded && !c.isPinned)
+        let docked = c.currentDrawerFrame
+
+        let start = NSPoint(x: docked.midX, y: docked.maxY - 24)
+        c.beginWindowDrag(at: start)
+
+        // Small pull below threshold stays docked at notch.
+        c.updateWindowDrag(to: NSPoint(x: start.x, y: start.y - 5))
+        #expect(!c.isPinned)
+
+        // Pull past threshold detaches into floating window.
+        let detachedPointer = NSPoint(x: start.x + 12, y: start.y - 24)
+        c.updateWindowDrag(to: detachedPointer)
+        #expect(c.isPinned)
+        #expect(c.drawerPanel.isDraggingFloatingWindow)
+        let frameAtDetach = c.currentDrawerFrame
+
+        // Continuing drag moves the window 1:1 with pointer.
+        let movedPointer = NSPoint(x: detachedPointer.x + 110, y: detachedPointer.y - 140)
+        c.updateWindowDrag(to: movedPointer)
+        #expect(abs((c.currentDrawerFrame.origin.x - frameAtDetach.origin.x) - 110) <= 1)
+        #expect(abs((c.currentDrawerFrame.origin.y - frameAtDetach.origin.y) - (-140)) <= 1)
+
+        // Release settles floating window and clears drag flag.
+        c.endWindowDrag(at: movedPointer, animated: false)
+        #expect(c.isPinned && c.isExpanded)
+        #expect(!c.drawerPanel.isDraggingFloatingWindow)
+        #expect(c.drawerPanel.collectionBehavior.contains(.canJoinAllSpaces))
+
+        // Switching Spaces preserves the dragged-out floating window.
+        c.activeSpaceChanged()
+        #expect(c.isPinned && c.isExpanded)
+    }
+
+    @Test func dragFloatingWindowToEitherDisplayNotchShowsHintAndCollapsesOnRelease() throws {
+        let display1 = DisplayMetrics(
+            displayID: 101,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let display2 = DisplayMetrics(
+            displayID: 202,
+            frame: NSRect(x: 1512, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 1512, y: 0, width: 2560, height: 1415),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let env = try makeIsolatedController(triggerMode: .hover, displays: [display1, display2])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        #expect(c.isPinned)
+
+        // Start dragging floating window near Display 2's notch.
+        let grabStart = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.maxY - 12)
+        c.beginWindowDrag(at: grabStart)
+        let nearDisplay2Notch = NSPoint(x: display2.frame.midX, y: display2.frame.maxY - 22)
+        c.updateWindowDrag(to: nearDisplay2Notch)
+
+        #expect(c.drawerState.isNotchSnapTargeted)
+        #expect(c.notchSnapTargetDisplayID == 202)
+        #expect(c.currentHotDisplayID == 202)
+        let display2Layout = NotchGeometry.layout(
+            screenFrame: display2.frame,
+            visibleFrame: display2.visibleFrame,
+            measuredNotchSize: display2.measuredNotchSize
+        )
+        let expectedHint = NotchGeometry.snapHintFrame(for: display2Layout, in: display2.frame)
+        #expect(c.currentHotFrame == expectedHint)
+
+        // Move away from notch -> hint clears.
+        let away = NSPoint(x: display2.frame.midX, y: display2.frame.midY)
+        c.updateWindowDrag(to: away)
+        #expect(!c.drawerState.isNotchSnapTargeted)
+        #expect(c.notchSnapTargetDisplayID == nil)
+
+        // Drag back near Display 2 notch and release -> collapses into Display 2's notch.
+        c.updateWindowDrag(to: nearDisplay2Notch)
+        #expect(c.drawerState.isNotchSnapTargeted)
+        c.endWindowDrag(at: nearDisplay2Notch, animated: false)
+
+        #expect(!c.isPinned)
+        #expect(!c.isExpanded)
+        #expect(!c.drawerState.isNotchSnapTargeted)
+        #expect(c.notchSnapTargetDisplayID == nil)
+        #expect(c.currentHotDisplayID == 202)
+        #expect(c.currentHotFrame == NotchGeometry.activationFrame(for: display2Layout, in: display2.frame))
+    }
+
+    @Test func clickNotchStripWithoutDragStillTogglesInClickMode() throws {
+        let env = try makeIsolatedController(triggerMode: .click)
+        defer { env.cleanup() }
+        let c = env.controller
+        let screen = try #require(NotchGeometry.targetScreen())
+        let notchPoint = NSPoint(x: screen.frame.midX, y: screen.frame.maxY - 10)
+        let t = ProcessInfo.processInfo.systemUptime
+
+        #expect(c.handleTriggerClick(at: notchPoint, timestamp: t))
+        #expect(c.isExpanded)
+
+        // Press and release on notch strip without pulling down -> toggles closed.
+        c.beginWindowDrag(at: notchPoint, pendingNotchToggle: (point: notchPoint, timestamp: t + 0.5))
+        c.endWindowDrag(at: notchPoint, animated: false)
+        #expect(!c.isExpanded)
+    }
+
     private func findEditor(_ view: NSView) -> NativeTextView? {
         if let editor = view as? NativeTextView { return editor }
         for child in view.subviews {
@@ -959,7 +1077,10 @@ struct NotchPanelActivationTests {
         )
     }
 
-    private func makeIsolatedController(triggerMode: TriggerMode = .hover) throws -> (
+    private func makeIsolatedController(
+        triggerMode: TriggerMode = .hover,
+        displays: [DisplayMetrics]? = nil
+    ) throws -> (
         controller: NotchPanelController,
         slashSession: SlashCommandSession,
         editorInteractionState: EditorInteractionState,
@@ -992,7 +1113,8 @@ struct NotchPanelActivationTests {
             editorInteractionState: editorInteractionState,
             slashSession: slashSession,
             startsIPCServer: false,
-            startsEventMonitoring: false
+            startsEventMonitoring: false,
+            displaysProvider: displays.map { fixed in { fixed } } ?? { NSScreen.screens.compactMap(\.displayMetrics) }
         )
 
         let cleanup: @MainActor () -> Void = {

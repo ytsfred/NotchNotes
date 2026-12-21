@@ -70,6 +70,9 @@ extension NSScreen {
 @MainActor
 enum NotchGeometry {
     static let fileDropTargetExtension: CGFloat = 28
+    static let snapHintHorizontalExtension: CGFloat = 22
+    static let snapHintBottomExtension: CGFloat = 14
+    static let dragDetachThreshold: CGFloat = 10
 
     static func containsPoint(
         _ point: NSPoint,
@@ -315,5 +318,95 @@ enum NotchGeometry {
             width: size.width,
             height: size.height
         )
+    }
+
+    static func shouldDetachFromNotch(
+        startPointer: NSPoint,
+        currentPointer: NSPoint
+    ) -> Bool {
+        let downwardPull = startPointer.y - currentPointer.y
+        return downwardPull >= dragDetachThreshold
+    }
+
+    static func snapHintFrame(
+        for layout: NotchLayout,
+        in screenFrame: NSRect,
+        timing: Bool = false
+    ) -> NSRect {
+        var frame = activationFrame(for: layout, in: screenFrame)
+        let horizontalPad = timing
+            ? max(FocusTimer.wingWidth, snapHintHorizontalExtension)
+            : snapHintHorizontalExtension
+        frame = frame.insetBy(dx: -horizontalPad, dy: 0)
+        frame.origin.y -= snapHintBottomExtension
+        frame.size.height += snapHintBottomExtension
+        return frame
+    }
+
+    static func notchSnapTarget(
+        pointer: NSPoint,
+        floatingFrame: NSRect,
+        in displays: [DisplayMetrics],
+        selection: DisplaySelection,
+        sizePreference: DrawerSizePreference = .defaultPreference,
+        currentlyTargetedDisplayID: CGDirectDisplayID? = nil
+    ) -> DisplayMetrics? {
+        guard !displays.isEmpty else { return nil }
+
+        let candidates: [DisplayMetrics]
+        switch selection {
+        case .followPointer:
+            candidates = displays
+        case .fixed:
+            if let fixed = resolveDisplay(in: displays, selection: selection, pointerLocation: pointer) {
+                candidates = [fixed]
+            } else {
+                candidates = []
+            }
+        }
+
+        var bestMatch: (display: DisplayMetrics, score: CGFloat)?
+        for display in candidates {
+            let layout = layout(
+                screenFrame: display.frame,
+                visibleFrame: display.visibleFrame,
+                measuredNotchSize: display.measuredNotchSize,
+                sizePreference: sizePreference
+            )
+            let notch = activationFrame(for: layout, in: display.frame)
+            let isCurrent = display.displayID == currentlyTargetedDisplayID
+
+            let horizontalHalfSpan = max(
+                notch.width * (isCurrent ? 0.95 : 0.80),
+                isCurrent ? 180 : 150
+            )
+            let verticalPointerMax: CGFloat = isCurrent ? 88 : 68
+            let verticalFrameTopMax: CGFloat = isCurrent ? 52 : 34
+
+            let pointerNearTop = pointer.y >= display.frame.maxY - verticalPointerMax
+                && pointer.y <= display.frame.maxY + 8
+                && abs(pointer.x - notch.midX) <= horizontalHalfSpan
+
+            let pointerInDisplayBand = pointer.x >= display.frame.minX - 60
+                && pointer.x <= display.frame.maxX + 60
+                && pointer.y >= display.frame.minY
+                && pointer.y <= display.frame.maxY + 8
+            let frameTopNearNotch = pointerInDisplayBand
+                && floatingFrame.maxY >= display.frame.maxY - verticalFrameTopMax
+                && floatingFrame.maxY <= display.frame.maxY + 48
+                && abs(floatingFrame.midX - notch.midX) <= horizontalHalfSpan
+
+            guard pointerNearTop || frameTopNearNotch else { continue }
+
+            let notchAnchor = NSPoint(x: notch.midX, y: display.frame.maxY)
+            let dx = pointer.x - notchAnchor.x
+            let dy = pointer.y - notchAnchor.y
+            let score = dx * dx + dy * dy
+            if bestMatch == nil || score < bestMatch!.score {
+                bestMatch = (display, score)
+            }
+        }
+
+        return bestMatch?.display
     }
 }

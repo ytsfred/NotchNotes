@@ -105,6 +105,10 @@ struct AppStrings: Sendable {
         localized(zh: "按住拖动窗口位置", en: "Drag to move window", ko: "드래그하여 창 이동")
     }
 
+    var dragToDetachWindow: String {
+        localized(zh: "往下拖变为悬浮窗", en: "Drag down to float", ko: "아래로 드래그하여 플로팅")
+    }
+
     var fitHeightToContent: String {
         localized(zh: "自适应内容高度", en: "Fit Height to Content", ko: "내용 높이에 맞추기")
     }

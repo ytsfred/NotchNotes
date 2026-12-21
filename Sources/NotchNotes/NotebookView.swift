@@ -122,34 +122,60 @@ private struct FloatingResizeCornerGrip: View {
     }
 }
 
-private struct WindowDragHandleView: NSViewRepresentable {
+private struct NotchDragRegionView: NSViewRepresentable {
+    var onDragBegin: ((NSEvent) -> Void)? = nil
+    var onDragChange: ((NSEvent) -> Void)? = nil
+    var onDragEnd: ((NSEvent) -> Void)? = nil
     var onDoubleClick: (() -> Void)? = nil
 
-    func makeNSView(context: Context) -> DraggableBarNSView {
-        let view = DraggableBarNSView()
-        view.onDoubleClick = onDoubleClick
+    func makeNSView(context: Context) -> DragRegionNSView {
+        let view = DragRegionNSView()
+        updateCallbacks(on: view)
         return view
     }
 
-    func updateNSView(_ nsView: DraggableBarNSView, context: Context) {
-        nsView.onDoubleClick = onDoubleClick
+    func updateNSView(_ nsView: DragRegionNSView, context: Context) {
+        updateCallbacks(on: nsView)
     }
 
-    final class DraggableBarNSView: NSView {
-        var onDoubleClick: (() -> Void)?
+    private func updateCallbacks(on view: DragRegionNSView) {
+        view.onDragBegin = onDragBegin
+        view.onDragChange = onDragChange
+        view.onDragEnd = onDragEnd
+        view.onDoubleClick = onDoubleClick
+    }
 
-        override var mouseDownCanMoveWindow: Bool { true }
+    final class DragRegionNSView: NSView {
+        var onDragBegin: ((NSEvent) -> Void)?
+        var onDragChange: ((NSEvent) -> Void)?
+        var onDragEnd: ((NSEvent) -> Void)?
+        var onDoubleClick: (() -> Void)?
+        private var isTrackingDrag = false
+
+        override var mouseDownCanMoveWindow: Bool { false }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
             true
         }
 
         override func mouseDown(with event: NSEvent) {
-            if event.clickCount == 2 {
-                onDoubleClick?()
+            if event.clickCount == 2, let onDoubleClick {
+                onDoubleClick()
                 return
             }
-            window?.performDrag(with: event)
+            isTrackingDrag = true
+            onDragBegin?(event)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard isTrackingDrag else { return }
+            onDragChange?(event)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard isTrackingDrag else { return }
+            isTrackingDrag = false
+            onDragEnd?(event)
         }
     }
 }
@@ -238,6 +264,7 @@ final class DrawerState: ObservableObject {
     @Published var isPinned = false
     @Published var floatingSize: CGSize? = nil
     @Published var hasManualFloatingHeight = false
+    @Published var isNotchSnapTargeted = false
 }
 
 struct NotebookView: View {
@@ -250,8 +277,10 @@ struct NotebookView: View {
     @ObservedObject var editorInteractionState: EditorInteractionState
     @ObservedObject var slashSession: SlashCommandSession
     let layout: NotchLayout
-    var onTogglePin: (() -> Void)? = nil
     var onResetFloatingHeight: (() -> Void)? = nil
+    var onWindowDragBegin: ((NSEvent) -> Void)? = nil
+    var onWindowDragChange: ((NSEvent) -> Void)? = nil
+    var onWindowDragEnd: ((NSEvent) -> Void)? = nil
 
     private var activeSize: CGSize {
         drawerState.floatingSize ?? layout.expandedSize
@@ -262,10 +291,17 @@ struct NotebookView: View {
         // Capture the target with this state update. A cached GeometryReader
         // closure can otherwise retain the previous docked layout.
         let targetSize = activeSize
-        let tracksResize = drawerState.isPinned
+        let isPinned = drawerState.isPinned
+        let isNotchSnapTargeted = drawerState.isNotchSnapTargeted
+        let highlightedNoteID = drawerState.highlightedNoteID
         GeometryReader { proxy in
-            let live = tracksResize && proxy.size.width > 1 && proxy.size.height > 1
-            drawerView(size: live ? proxy.size : targetSize)
+            let live = isPinned && proxy.size.width > 1 && proxy.size.height > 1
+            drawerView(
+                size: live ? proxy.size : targetSize,
+                isPinned: isPinned,
+                isNotchSnapTargeted: isNotchSnapTargeted,
+                highlightedNoteID: highlightedNoteID
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .dropDestination(for: URL.self) { urls, _ in
@@ -286,25 +322,34 @@ struct NotebookView: View {
 
     private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
 
-    private func drawerView(size: CGSize) -> some View {
+    private func drawerView(
+        size: CGSize,
+        isPinned: Bool,
+        isNotchSnapTargeted: Bool,
+        highlightedNoteID: UUID?
+    ) -> some View {
+        let isSnapTargeted = isPinned && isNotchSnapTargeted
         return ZStack(alignment: .top) {
-            if drawerState.isPinned {
+            if isPinned {
                 pinnedDragHeader(width: size.width)
+                    .zIndex(2)
+            } else {
+                dockedDragHeader(width: size.width)
                     .zIndex(2)
             }
 
-            expandedContent(size: size)
+            expandedContent(size: size, isPinned: isPinned)
                 .frame(width: size.width, height: size.height)
                 .opacity(expandedContentOpacity)
 
-            if drawerState.highlightedNoteID != nil {
+            if highlightedNoteID != nil {
                 noteList(size: size)
                     .zIndex(1)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background {
-            if drawerState.isPinned {
+            if isPinned {
                 LinearGradient(
                     colors: [palette.floatingTop, palette.floatingBottom],
                     startPoint: .top,
@@ -323,7 +368,7 @@ struct NotebookView: View {
             }
         }
         .mask {
-            if drawerState.isPinned {
+            if isPinned {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
             } else {
                 revealShape
@@ -331,18 +376,24 @@ struct NotebookView: View {
         }
         .overlay {
             let rimGradient = LinearGradient(
-                colors: [
-                    palette.rimTint.opacity(drawerState.isPinned ? 0.18 : 0.11),
-                    palette.rimTint.opacity(drawerState.isPinned ? 0.09 : 0.06),
-                    palette.rimTint.opacity(0.05)
-                ],
+                colors: isSnapTargeted
+                    ? [
+                        palette.accent.opacity(0.68),
+                        palette.accent.opacity(0.28),
+                        palette.rimTint.opacity(0.08)
+                    ]
+                    : [
+                        palette.rimTint.opacity(isPinned ? 0.18 : 0.11),
+                        palette.rimTint.opacity(isPinned ? 0.09 : 0.06),
+                        palette.rimTint.opacity(0.05)
+                    ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            if drawerState.isPinned {
+            if isPinned {
                 ZStack(alignment: .bottomTrailing) {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(rimGradient, lineWidth: 1)
+                        .strokeBorder(rimGradient, lineWidth: isSnapTargeted ? 1.5 : 1)
 
                     FloatingResizeCornerGrip()
                         .padding(.trailing, 5)
@@ -353,15 +404,22 @@ struct NotebookView: View {
                 revealShape.stroke(rimGradient, lineWidth: 1)
             }
         }
+        .scaleEffect(isSnapTargeted ? 0.975 : 1.0, anchor: .top)
+        .animation(.spring(response: 0.20, dampingFraction: 0.82), value: isSnapTargeted)
         .contentShape(Rectangle())
         .allowsHitTesting(drawerState.isExpanded)
     }
 
     private func pinnedDragHeader(width: CGFloat) -> some View {
         ZStack {
-            WindowDragHandleView(onDoubleClick: onResetFloatingHeight)
+            NotchDragRegionView(
+                onDragBegin: onWindowDragBegin,
+                onDragChange: onWindowDragChange,
+                onDragEnd: onWindowDragEnd,
+                onDoubleClick: onResetFloatingHeight
+            )
             Capsule(style: .continuous)
-                .fill(.white.opacity(0.24))
+                .fill(drawerState.isNotchSnapTargeted ? palette.accentSoft.opacity(0.85) : .white.opacity(0.24))
                 .frame(width: 34, height: 3)
                 .allowsHitTesting(false)
         }
@@ -369,11 +427,30 @@ struct NotebookView: View {
         .help(settingsStore.strings.dragToMoveWindow)
     }
 
-    private func expandedContent(size: CGSize) -> some View {
+    private func dockedDragHeader(width: CGFloat) -> some View {
+        let stripHeight = max(layout.compactSize.height + 2, 18)
+        return ZStack(alignment: .bottom) {
+            NotchDragRegionView(
+                onDragBegin: onWindowDragBegin,
+                onDragChange: onWindowDragChange,
+                onDragEnd: onWindowDragEnd
+            )
+            Capsule(style: .continuous)
+                .fill(.white.opacity(0.20))
+                .frame(width: 34, height: 3)
+                .padding(.bottom, 4)
+                .allowsHitTesting(false)
+        }
+        .frame(width: width, height: stripHeight)
+        .opacity(expandedContentOpacity)
+        .help(settingsStore.strings.dragToDetachWindow)
+    }
+
+    private func expandedContent(size: CGSize, isPinned: Bool) -> some View {
         let metrics = NotebookContentLayoutMetrics(
             layout: layout,
             isFileShelfVisible: isFileShelfVisible,
-            isPinned: drawerState.isPinned,
+            isPinned: isPinned,
             containerSize: size
         )
         let currentShelfSize = CGSize(width: max(size.width - 24, 220), height: fileShelfHeight)
@@ -402,7 +479,6 @@ struct NotebookView: View {
                         slashSession: slashSession,
                         size: metrics.noteEditorPanelSize,
                         drawerSize: size,
-                        onTogglePin: onTogglePin,
                         onResetFloatingHeight: onResetFloatingHeight
                     )
                     .frame(width: size.width, height: metrics.noteEditorPanelSize.height)
@@ -1011,7 +1087,6 @@ struct MarkdownEditorPanel: View {
     @ObservedObject var slashSession: SlashCommandSession
     let size: CGSize
     let drawerSize: NSSize
-    var onTogglePin: (() -> Void)? = nil
     var onResetFloatingHeight: (() -> Void)? = nil
 
     private let toolbarHeight: CGFloat = NotebookContentLayoutMetrics.markdownToolbarHeight
@@ -1043,7 +1118,6 @@ struct MarkdownEditorPanel: View {
                 drawerState: drawerState,
                 editorInteractionState: editorInteractionState,
                 drawerSize: drawerSize,
-                onTogglePin: onTogglePin,
                 onResetFloatingHeight: onResetFloatingHeight
             )
                 .frame(width: size.width, height: toolbarHeight)
@@ -1066,7 +1140,6 @@ struct MarkdownShortcutToolbar: View {
     @ObservedObject var drawerState: DrawerState
     let editorInteractionState: EditorInteractionState
     let drawerSize: NSSize
-    var onTogglePin: (() -> Void)? = nil
     var onResetFloatingHeight: (() -> Void)? = nil
 
     private var characterCountLabel: String? {
@@ -1138,33 +1211,6 @@ struct MarkdownShortcutToolbar: View {
                 .help(settingsStore.strings.fitHeightToContent)
                 .accessibilityLabel(settingsStore.strings.fitHeightToContent)
                 .padding(.trailing, 2)
-
-                Button {
-                    onTogglePin?()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 8, weight: .semibold))
-                        Text(settingsStore.strings.pinnedBadge)
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(palette.accentSoft)
-                    .padding(.horizontal, 7)
-                    .frame(height: 20)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(palette.accent.opacity(0.13))
-                    )
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(palette.accent.opacity(0.26), lineWidth: 0.75)
-                    }
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-                .help(settingsStore.strings.unpinWindow)
-                .padding(.trailing, 4)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
 
             FocusMenu(timer: drawerState.focusTimer, settings: settingsStore,
@@ -1256,7 +1302,15 @@ private extension NotebookView {
             .accessibilityLabel(strings.switchNote + " · " + title)
             .contextMenu { noteActions(id) }
 
-            Spacer(minLength: 0)
+            NotchDragRegionView(
+                onDragBegin: onWindowDragBegin,
+                onDragChange: onWindowDragChange,
+                onDragEnd: onWindowDragEnd,
+                onDoubleClick: drawerState.isPinned ? onResetFloatingHeight : nil
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .help(drawerState.isPinned ? settingsStore.strings.dragToMoveWindow : settingsStore.strings.dragToDetachWindow)
+
             Text("\(index + 1) / \(store.tabs.count)")
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(palette.rimTint.opacity(0.58))
@@ -1273,17 +1327,6 @@ private extension NotebookView {
             .fixedSize()
             .help(strings.newNote)
             .accessibilityLabel(strings.newNote)
-
-            Button { onTogglePin?() } label: {
-                Image(systemName: drawerState.isPinned ? "pin.fill" : "pin")
-                    .rotationEffect(.degrees(drawerState.isPinned ? 0 : 35))
-                    .frame(width: 27, height: 27)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PinWindowButtonStyle(isActive: drawerState.isPinned))
-            .fixedSize()
-            .help(drawerState.isPinned ? strings.unpinWindow : strings.pinWindow)
-            .accessibilityLabel(drawerState.isPinned ? strings.unpinWindow : strings.pinWindow)
         }
         .frame(height: 30)
     }
@@ -1406,36 +1449,102 @@ struct CompactNotchView: View {
     let focusTimer: FocusTimer
     let layout: NotchLayout
     @ObservedObject var settingsStore: AppSettingsStore
+    @ObservedObject var drawerState: DrawerState
     @State private var isHoveringActivationArea = false
+
+    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
 
     var body: some View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    Color.clear
+                if drawerState.isNotchSnapTargeted {
+                    snapBackNotchHint(width: proxy.size.width, height: proxy.size.height)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+                } else {
+                    ZStack(alignment: .bottom) {
+                        Color.clear
 
-                    FocusNotch(timer: focusTimer, settings: settingsStore, notch: layout.notchSize)
+                        FocusNotch(timer: focusTimer, settings: settingsStore, notch: layout.notchSize)
 
-                    if settingsStore.triggerMode == .click,
-                       isHoveringActivationArea {
-                        Capsule()
-                            .fill(.white.opacity(0.72))
-                            .frame(width: 48, height: 2)
-                            .shadow(color: .white.opacity(0.32), radius: 4)
-                            .padding(.bottom, 1)
-                            .transition(.opacity.combined(with: .scale(scale: 0.82)))
+                        if settingsStore.triggerMode == .click,
+                           isHoveringActivationArea {
+                            Capsule()
+                                .fill(.white.opacity(0.72))
+                                .frame(width: 48, height: 2)
+                                .shadow(color: .white.opacity(0.32), radius: 4)
+                                .padding(.bottom, 1)
+                                .transition(.opacity.combined(with: .scale(scale: 0.82)))
+                        }
                     }
+                    .frame(width: proxy.size.width, height: activationSize.height)
+                    .contentShape(Rectangle())
+                    .onHover { isHoveringActivationArea = $0 }
+                    .pointingHandCursor()
                 }
-                .frame(width: proxy.size.width, height: activationSize.height)
-                .contentShape(Rectangle())
-                .onHover { isHoveringActivationArea = $0 }
-                .pointingHandCursor()
 
                 Spacer(minLength: 0)
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .animation(.easeOut(duration: 0.12), value: isHoveringActivationArea)
+        .animation(.spring(response: 0.22, dampingFraction: 0.82), value: drawerState.isNotchSnapTargeted)
+    }
+
+    private func snapBackNotchHint(width: CGFloat, height: CGFloat) -> some View {
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 0,
+            bottomLeadingRadius: 16,
+            bottomTrailingRadius: 16,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
+        return ZStack(alignment: .top) {
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: [palette.notchBlack, Color(red: 0.11, green: 0.095, blue: 0.08)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay {
+                    shape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    palette.accent.opacity(0.35),
+                                    palette.accentSoft.opacity(0.88)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 1.5
+                        )
+                }
+                .shadow(color: palette.accent.opacity(0.42), radius: 8, y: 2)
+
+            if focusTimer.active {
+                FocusNotch(timer: focusTimer, settings: settingsStore, notch: layout.notchSize)
+            }
+
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(palette.accentSoft.opacity(0.95))
+                    Capsule(style: .continuous)
+                        .fill(palette.accentSoft.opacity(0.92))
+                        .frame(width: 34, height: 2.5)
+                        .shadow(color: palette.accent.opacity(0.7), radius: 4)
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(palette.accentSoft.opacity(0.95))
+                }
+                .padding(.bottom, 5)
+            }
+        }
+        .frame(width: max(width - 10, layout.notchSize.width), height: max(height - 4, activationSize.height + 10))
     }
 
     private var activationSize: NSSize {
@@ -1628,60 +1737,6 @@ struct TabIconButtonStyle: ButtonStyle {
             hoverForegroundOpacity: 0.92,
             pressedForegroundOpacity: 0.48
         )
-    }
-}
-
-private struct PinWindowButtonStyle: ButtonStyle {
-    let isActive: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        PinWindowButtonBody(configuration: configuration, isActive: isActive)
-    }
-
-    private struct PinWindowButtonBody: View {
-        let configuration: ButtonStyle.Configuration
-        let isActive: Bool
-        private let palette = NotchVisualPalette.self
-        @State private var isHovering = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(foregroundColor)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(backgroundColor)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(borderColor, lineWidth: 1)
-                }
-                .animation(.easeOut(duration: 0.12), value: isActive)
-                .animation(.easeOut(duration: 0.10), value: isHovering)
-                .onHover { isHovering = $0 }
-                .pointingHandCursor()
-        }
-
-        private var foregroundColor: Color {
-            if isActive {
-                return palette.accentSoft
-            }
-            return palette.rimTint.opacity(isHovering ? 0.92 : 0.52)
-        }
-
-        private var backgroundColor: Color {
-            if isActive {
-                return palette.accent.opacity(configuration.isPressed ? 0.24 : (isHovering ? 0.20 : 0.15))
-            }
-            return palette.rimTint.opacity(configuration.isPressed ? 0.12 : (isHovering ? 0.08 : 0.0))
-        }
-
-        private var borderColor: Color {
-            if isActive {
-                return palette.accent.opacity(0.36)
-            }
-            return .clear
-        }
     }
 }
 
