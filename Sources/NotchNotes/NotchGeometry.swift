@@ -7,6 +7,30 @@ struct NotchLayout: Equatable {
     let expandedSize: NSSize
     let compactTopOffset: CGFloat
     let expandedTopOffset: CGFloat
+    let hasPhysicalNotch: Bool
+
+    init(
+        notchSize: NSSize,
+        compactSize: NSSize,
+        expandedSize: NSSize,
+        compactTopOffset: CGFloat,
+        expandedTopOffset: CGFloat,
+        hasPhysicalNotch: Bool = true
+    ) {
+        self.notchSize = notchSize
+        self.compactSize = compactSize
+        self.expandedSize = expandedSize
+        self.compactTopOffset = compactTopOffset
+        self.expandedTopOffset = expandedTopOffset
+        self.hasPhysicalNotch = hasPhysicalNotch
+    }
+
+    /// Top inset above the note dots bar when docked at the top of the screen.
+    /// Screens with a physical notch reserve space below the notch strip;
+    /// screens without a physical notch attach the dots bar flush to the top.
+    var dockedTopInset: CGFloat {
+        hasPhysicalNotch ? (compactSize.height + 2) : 0
+    }
 }
 
 struct DisplayOption: Identifiable, Equatable {
@@ -220,21 +244,40 @@ enum NotchGeometry {
         )
     }
 
+    static let fallbackNoNotchWidth: CGFloat = 210
+    static let fallbackNoNotchHeight: CGFloat = 24
+    static let minNoNotchActivationHeight: CGFloat = 22
+    static let maxActivationHeight: CGFloat = 38
+
     static func layout(
         screenFrame: NSRect,
         visibleFrame: NSRect? = nil,
         measuredNotchSize: NSSize = .zero,
         sizePreference: DrawerSizePreference = .defaultPreference
     ) -> NotchLayout {
-        let fallbackNotch = NSSize(width: 210, height: 32)
-        let notch = measuredNotchSize == .zero ? fallbackNotch : measuredNotchSize
+        let effectiveVisibleFrame = visibleFrame ?? screenFrame
+        let hasPhysicalNotch = measuredNotchSize.width > 0 && measuredNotchSize.height > 0
+
+        let notch: NSSize
+        let compactHeight: CGFloat
+        if hasPhysicalNotch {
+            notch = measuredNotchSize
+            compactHeight = min(notch.height, maxActivationHeight)
+        } else {
+            let measuredMenuBarHeight = max(0, screenFrame.maxY - effectiveVisibleFrame.maxY)
+            let resolvedHeight: CGFloat
+            if measuredMenuBarHeight > 0 {
+                resolvedHeight = min(max(measuredMenuBarHeight, minNoNotchActivationHeight), maxActivationHeight)
+            } else {
+                // Menu bar is auto-hidden (visibleFrame.maxY == screenFrame.maxY) or unavailable:
+                // keep a usable minimum hot-zone/timer height rather than collapsing to 0.
+                resolvedHeight = fallbackNoNotchHeight
+            }
+            notch = NSSize(width: fallbackNoNotchWidth, height: resolvedHeight)
+            compactHeight = resolvedHeight
+        }
 
         let compactWidth = min(max(notch.width - 6, 182), 238)
-        // A measured notch is the source of truth for the activation boundary.
-        // Only screens without notch metrics use the compact fallback target.
-        let compactHeight = measuredNotchSize == .zero
-            ? min(max(fallbackNotch.height, 32), 38)
-            : min(notch.height, 38)
 
         let desiredWidth: CGFloat
         let desiredHeight: CGFloat
@@ -253,7 +296,6 @@ enum NotchGeometry {
             desiredHeight = DrawerSizeBounds.clampHeight(sizePreference.customSize.height)
         }
 
-        let effectiveVisibleFrame = visibleFrame ?? screenFrame
         let maxAvailableWidth = max(screenFrame.width - 36, compactWidth)
         let heightAboveDock = screenFrame.maxY - effectiveVisibleFrame.minY - 16
         // Ensure the clamped floor can fit the tab bar, minimum editor area, and file shelf
@@ -272,7 +314,8 @@ enum NotchGeometry {
             compactSize: NSSize(width: compactWidth, height: compactHeight),
             expandedSize: NSSize(width: expandedWidth, height: expandedHeight),
             compactTopOffset: 0,
-            expandedTopOffset: 0
+            expandedTopOffset: 0,
+            hasPhysicalNotch: hasPhysicalNotch
         )
     }
 

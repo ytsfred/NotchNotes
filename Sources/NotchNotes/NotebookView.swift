@@ -122,7 +122,7 @@ struct NotebookContentLayoutMetrics: Equatable {
         containerSize: CGSize? = nil
     ) {
         let effectiveSize = containerSize ?? layout.expandedSize
-        let topPadding = isPinned ? NoteDotsStyle.floatingTopInset : (layout.compactSize.height + 2)
+        let topPadding = isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset
         let shelfContribution = isFileShelfVisible ? (Self.fileShelfHeight + Self.shelfSpacing + 8) : 0
         let availablePanelHeight = effectiveSize.height
             - topPadding
@@ -294,7 +294,11 @@ struct NotebookView: View {
                     endPoint: .bottom
                 )
             } else {
-                DockedPanelBackground(palette: palette, notchHeight: layout.compactSize.height)
+                DockedPanelBackground(
+                    palette: palette,
+                    notchHeight: layout.compactSize.height,
+                    hasPhysicalNotch: layout.hasPhysicalNotch
+                )
             }
         }
         .mask {
@@ -354,7 +358,7 @@ struct NotebookView: View {
             ids: tabs.map(\.id),
             currentIndex: tabs.firstIndex { $0.id == store.activeTabID } ?? 0,
             width: width,
-            topInset: isPinned ? NoteDotsStyle.floatingTopInset : layout.compactSize.height + 2,
+            topInset: isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset,
             isListOpen: isListOpen,
             isWindowDragging: drawerState.isWindowDragging,
             isSnapTargeted: isPinned && drawerState.isNotchSnapTargeted,
@@ -1285,7 +1289,7 @@ private extension NotebookView {
     }
 
     func noteList(size: CGSize) -> some View {
-        let top = (drawerState.isPinned ? NoteDotsStyle.floatingTopInset : layout.compactSize.height + 2) + toolbarHeight
+        let top = (drawerState.isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset) + toolbarHeight
         let tabs = store.tabs
         let grouped = tabs.contains(where: \.isPinned) && tabs.contains { !$0.isPinned }
         let (rowHeight, height) = NotebookContentLayoutMetrics.noteListLayout(
@@ -1425,7 +1429,10 @@ struct CompactNotchView: View {
             shape
                 .fill(
                     LinearGradient(
-                        stops: palette.snapHintStops(notchFraction: snapHintNotchFraction(height: height)),
+                        stops: palette.snapHintStops(
+                            notchFraction: snapHintNotchFraction(height: height),
+                            hasPhysicalNotch: layout.hasPhysicalNotch
+                        ),
                         startPoint: .top,
                         endPoint: .bottom
                     )

@@ -135,7 +135,11 @@ struct NotchVisualPalette: Sendable {
 
     /// Fill of the "drop to dock back" hint under the notch. On paper the
     /// black stops at the notch height and the paper joins it directly.
-    func snapHintStops(notchFraction: CGFloat) -> [Gradient.Stop] {
+    /// On screens without a physical notch, render a seamless surface fill.
+    func snapHintStops(notchFraction: CGFloat, hasPhysicalNotch: Bool = true) -> [Gradient.Stop] {
+        guard hasPhysicalNotch else {
+            return [.init(color: surfaceTop, location: 0), .init(color: surfaceBottom, location: 1)]
+        }
         guard paperTopRadius != nil else {
             return [.init(color: notchBlack, location: 0), .init(color: snapHintBottom, location: 1)]
         }
@@ -372,9 +376,16 @@ extension ObsidianSyntaxHighlighter {
 struct DockedPanelBackground: View {
     let palette: NotchVisualPalette
     let notchHeight: CGFloat
+    var hasPhysicalNotch: Bool = true
 
     var body: some View {
-        if let radius = palette.paperTopRadius {
+        if !hasPhysicalNotch {
+            LinearGradient(
+                colors: [palette.surfaceTop, palette.surfaceBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else if let radius = palette.paperTopRadius {
             ZStack(alignment: .top) {
                 palette.notchBlack
                 LinearGradient(colors: [palette.surfaceTop, palette.surfaceBottom], startPoint: .top, endPoint: .bottom)

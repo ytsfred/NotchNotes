@@ -10,8 +10,8 @@ final class NotchGeometryTests: XCTestCase {
 
         let activationFrame = NotchGeometry.activationFrame(for: layout, in: screenFrame)
 
-        XCTAssertEqual(layout.notchSize.height, 32)
-        XCTAssertEqual(layout.compactSize.height, 32)
+        XCTAssertEqual(layout.notchSize.height, 24)
+        XCTAssertEqual(layout.compactSize.height, 24)
         XCTAssertEqual(activationFrame.height, layout.notchSize.height)
     }
 

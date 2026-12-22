@@ -29,6 +29,7 @@ struct FocusNotch: View {
     var body: some View {
         if timer.active {
             let color = timer.color
+            let cornerRadius = min(13, notch.height / 2)
             HStack(spacing: 0) {
                 HStack(spacing: 5) {
                     ZStack {
@@ -51,7 +52,7 @@ struct FocusNotch: View {
             .lineLimit(1)
             .foregroundStyle(color)
             .frame(width: notch.width + 2 * FocusTimer.wingWidth, height: notch.height)
-            .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 13, bottomTrailingRadius: 13))
+            .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: cornerRadius, bottomTrailingRadius: cornerRadius))
         }
     }
 }
