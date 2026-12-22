@@ -782,15 +782,15 @@ struct NotchPanelActivationTests {
         let maxSize = NSSize(width: NotchPanelController.floatingMaxWidth, height: NotchPanelController.floatingMaxManualHeight)
 
         #expect(NotchPanelController.floatingMinWidth == NotchPanelController.floatingDefaultWidth)
-        #expect(NotchPanelController.floatingMinWidth == 360)
+        #expect(NotchPanelController.floatingMinWidth == 420)
 
-        // Attempting to shrink narrower than 360pt or shorter than 228pt clamps strictly at 360x228.
+        // Attempting to shrink narrower than 420pt or shorter than 228pt clamps strictly at 420x228.
         let narrowed = NotchPanel.clampedFloatingSize(
             NSSize(width: 210, height: 90),
             minSize: minSize,
             maxSize: maxSize
         )
-        #expect(narrowed == NSSize(width: 360, height: 228))
+        #expect(narrowed == NSSize(width: 420, height: 228))
 
         // Growing wider & taller within bounds passes through smoothly.
         let widened = NotchPanel.clampedFloatingSize(
@@ -1239,6 +1239,85 @@ struct NotchPanelActivationTests {
         #expect(!c.isRightEdgeDocked)
         #expect(!c.isPinned)
         #expect(c.isExpanded)
+    }
+
+    @Test func floatingWidth420StaysInBoundsAcrossEdgeDockCrossDisplaySnapAndNearEdgeDetach() throws {
+        let leftDisplay = DisplayMetrics(
+            displayID: 601,
+            frame: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1280, height: 730),
+            measuredNotchSize: NSSize(width: 185, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let rightDisplay = DisplayMetrics(
+            displayID: 602,
+            frame: NSRect(x: 1280, y: 0, width: 1440, height: 900),
+            visibleFrame: NSRect(x: 1280, y: 0, width: 1440, height: 875),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let env = try makeIsolatedController(triggerMode: .hover, displays: [leftDisplay, rightDisplay])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        // 1. Detach via setPinned: width is 420 and clamped inside visible bounds.
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        #expect(abs(c.currentDrawerFrame.width - 420) <= 1)
+
+        // 2. Right-edge dock -> collapse -> reveal keeps width 420 without horizontal overflow.
+        c.dockFloatingWindowToRightEdge(displayID: 602, verticalCenterRatio: 0.5, animated: false)
+        #expect(c.isRightEdgeDocked && !c.isRightEdgeRevealed)
+        c.revealEdgeDockedPanel(animated: false, activate: false)
+        #expect(c.isRightEdgeRevealed)
+        #expect(abs(c.currentDrawerFrame.width - 420) <= 1)
+        #expect(abs(c.currentDrawerFrame.maxX - rightDisplay.frame.maxX) <= 1)
+        #expect(c.currentDrawerFrame.minX >= rightDisplay.frame.minX)
+        c.hideEdgeDockedPanel(animated: false)
+        #expect(!c.isRightEdgeRevealed)
+        c.revealEdgeDockedPanel(animated: false, activate: false)
+        #expect(abs(c.currentDrawerFrame.width - 420) <= 1)
+        #expect(abs(c.currentDrawerFrame.maxX - rightDisplay.frame.maxX) <= 1)
+
+        // 3. Undock from right edge and drag across displays to near left edge of leftDisplay; settling keeps window reachable.
+        let edgeGrab = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.maxY - 12)
+        c.beginWindowDrag(at: edgeGrab)
+        let pulledLeft = NSPoint(x: edgeGrab.x - 100, y: edgeGrab.y)
+        c.updateWindowDrag(to: pulledLeft)
+        #expect(!c.isRightEdgeDocked && c.isPinned)
+        // Move far left across display boundary near left edge of leftDisplay.
+        let nearLeftEdge = NSPoint(x: 10, y: 420)
+        c.updateWindowDrag(to: nearLeftEdge)
+        c.endWindowDrag(at: nearLeftEdge, animated: false)
+        #expect(c.isPinned && c.isExpanded)
+        #expect(abs(c.currentDrawerFrame.width - 420) <= 1)
+        #expect(c.currentDrawerFrame.maxX >= leftDisplay.visibleFrame.minX + 80 - 1)
+        #expect(c.currentDrawerFrame.maxY <= leftDisplay.visibleFrame.maxY - 4 + 1)
+        #expect(c.currentDrawerFrame.maxY >= leftDisplay.visibleFrame.minY + 44 - 1)
+
+        // 4. Drag 420pt floating window back to rightDisplay notch -> snaps cleanly back to notch.
+        let snapGrab = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.maxY - 12)
+        c.beginWindowDrag(at: snapGrab)
+        let nearRightNotch = NSPoint(x: rightDisplay.frame.midX, y: rightDisplay.frame.maxY - 20)
+        c.updateWindowDrag(to: nearRightNotch)
+        #expect(c.notchSnapTargetDisplayID == 602)
+        c.endWindowDrag(at: nearRightNotch, animated: false)
+        #expect(!c.isPinned && !c.isExpanded)
+
+        // 5. Detach from notch while pulling close to screen right edge -> settles within bounds.
+        c.expand(animated: false, activate: true)
+        let docked = c.currentDrawerFrame
+        let detachStart = NSPoint(x: docked.maxX - 8, y: docked.maxY - 20)
+        c.beginWindowDrag(at: detachStart)
+        let nearRightBorder = NSPoint(x: leftDisplay.frame.maxX - 8, y: detachStart.y - 30)
+        c.updateWindowDrag(to: nearRightBorder)
+        #expect(c.isPinned)
+        #expect(abs(c.currentDrawerFrame.width - 420) <= 1)
+        c.endWindowDrag(at: nearRightBorder, animated: false)
+        #expect(c.isPinned && c.isExpanded)
+        #expect(c.currentDrawerFrame.minX <= leftDisplay.visibleFrame.maxX - 80 + 1)
     }
 
     private func findEditor(_ view: NSView) -> NativeTextView? {

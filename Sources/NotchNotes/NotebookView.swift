@@ -1090,35 +1090,34 @@ struct MarkdownShortcutToolbar: View {
 
     @Environment(\.notchPalette) private var palette
 
-    private var showsFormattingButtons: Bool {
-        drawerSize.width >= (drawerState.isPinned ? 520 : 420)
+    /// Minimum toolbar width that fits all 9 formatting buttons, right-side controls
+    /// (including an active Pomodoro countdown), and the right-aligned character count.
+    static func characterCountMinWidth(isPinned: Bool) -> CGFloat {
+        isPinned ? 495 : 465
+    }
+
+    private var showsCharacterCount: Bool {
+        drawerSize.width >= Self.characterCountMinWidth(isPinned: drawerState.isPinned)
     }
 
     var body: some View {
         HStack(alignment: .center, spacing: 2) {
-            if showsFormattingButtons {
-                ForEach(MarkdownCommand.allCases) { command in
-                    Button {
-                        editorInteractionState.applyMarkdownCommand(command)
-                    } label: {
-                        MarkdownCommandLabel(command: command)
-                            .drawingGroup()
-                            .frame(width: 24, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(MarkdownToolbarButtonStyle())
-                    .help(command.help(for: settingsStore.language))
+            ForEach(MarkdownCommand.allCases) { command in
+                Button {
+                    editorInteractionState.applyMarkdownCommand(command)
+                } label: {
+                    MarkdownCommandLabel(command: command)
+                        .drawingGroup()
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
-            } else if let characterCountLabel {
-                Text(characterCountLabel)
-                    .font(.system(size: 11, weight: .regular).monospacedDigit())
-                    .foregroundStyle(palette.foreground(0.32))
-                    .padding(.leading, 4)
+                .buttonStyle(MarkdownToolbarButtonStyle())
+                .help(command.help(for: settingsStore.language))
             }
 
             Spacer(minLength: 0)
 
-            if showsFormattingButtons, drawerSize.width >= (drawerState.isPinned ? 575 : 465), let characterCountLabel {
+            if showsCharacterCount, let characterCountLabel {
                 Text(characterCountLabel)
                     .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                     .foregroundStyle(palette.foreground(0.28))

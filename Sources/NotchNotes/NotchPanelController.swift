@@ -497,8 +497,8 @@ final class NotchPanelController: NSObject {
     private var edgeCollapseTask: DispatchWorkItem?
     private var lastFullScreenCheckAt: TimeInterval = 0
 
-    static let floatingMinWidth: CGFloat = 360
-    static let floatingDefaultWidth: CGFloat = 360
+    static let floatingMinWidth: CGFloat = 420
+    static let floatingDefaultWidth: CGFloat = 420
     static let floatingMaxWidth: CGFloat = 820
     static let floatingMinHeight: CGFloat = 228
     static let floatingMaxAutoHeight: CGFloat = 520
