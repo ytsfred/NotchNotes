@@ -57,6 +57,14 @@ final class NativeTextView: NSTextView {
         return allowsUndo ? standaloneUndoManager : nil
     }
 
+    override func doCommand(by selector: Selector) {
+        if selector == #selector(NSResponder.insertNewline(_:)), hasMarkedText() {
+            unmarkText()
+            return
+        }
+        super.doCommand(by: selector)
+    }
+
     override func resignFirstResponder() -> Bool {
         let didResign = super.resignFirstResponder()
         if didResign {

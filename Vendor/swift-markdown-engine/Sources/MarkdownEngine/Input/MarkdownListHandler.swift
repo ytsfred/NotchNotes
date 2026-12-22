@@ -27,8 +27,9 @@ struct MarkdownLists {
         textView.didChangeText()
     }
 
+    private static let fence = try! NSRegularExpression(pattern: #"^ {0,3}```"#, options: .anchorsMatchLines)
     static let listRegex = try! NSRegularExpression(
-        pattern: #"^[ \t]*((?:(\d+|a)\.|[-*•])(?:[ \t]+\[[ xX]\])?[ \t]+)"#
+        pattern: #"^[ \t]*((?:(\d+|a)\.|[-*•])(?:[ \t]+\[[ xX]\](?:[ \t]+|$)|[ \t]+))"#
     )
     static let tabListRegex = try! NSRegularExpression(
         pattern: #"^[ \t]*((?:(\d+|a)\.|[-*•])(?:[ \t]+\[[ xX]\])?[ \t]+)"#
@@ -296,6 +297,11 @@ struct MarkdownLists {
 
             // Skip blockquote & list continuation in code blocks
             guard listsEnabled && !isInCodeBlock else { return true }
+            // The tokenizer only recognizes closed, flush-left fences.
+            if textView.string.contains("```"),
+               !fence.numberOfMatches(in: textView.string, range: NSRange(location: 0, length: currentLineRange.location)).isMultiple(of: 2) {
+                return true
+            }
             let listLine = nsText.substring(with: currentLineRange)
 
             // Blockquote continuation / empty-line exit
@@ -337,65 +343,88 @@ struct MarkdownLists {
             }
 
             if let match = MarkdownLists.listRegex.firstMatch(in: listLine, range: NSRange(location: 0, length: listLine.utf16.count)) {
-                let contentStart = match.range.location + match.range.length
-                let contentLength = listLine.utf16.count - contentStart
-                let contentRangeLocal = NSRange(location: contentStart, length: contentLength)
-                let contentText = (listLine as NSString).substring(with: contentRangeLocal).trimmingCharacters(in: .whitespacesAndNewlines)
-                if contentText.isEmpty {
-                    let removalLengthRaw = match.range.location + match.range.length
-                    let lineEnd = currentLineRange.location + currentLineRange.length
-                    let hasNewline = currentLineRange.length > 0 && (textView.string as NSString).substring(with: NSRange(location: lineEnd - 1, length: 1)) == "\n"
-                    let maxBodyLen = hasNewline ? currentLineRange.length - 1 : currentLineRange.length
-                    let removalLength = min(removalLengthRaw, maxBodyLen)
-                    let removalRange = NSRange(location: currentLineRange.location, length: removalLength)
-                    MarkdownLists.performEdit(textView, replace: removalRange, with: "")
-                    textView.setSelectedRange(NSRange(location: currentLineRange.location, length: 0))
-                    return false
+                let line = listLine as NSString
+                let indent = line.substring(to: match.range(at: 1).location)
+                let marker = line.substring(with: match.range(at: 1))
+                let task = marker.contains("[")
+                let ordered = match.range(at: 2).location != NSNotFound
+                let label = ordered ? line.substring(with: match.range(at: 2)) : String(marker.prefix(1))
+                let number = Int(label)
+                let contentStart = NSMaxRange(match.range)
+                let start = currentLineRange.location
+                let empty = line.substring(from: contentStart).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                func prefix(_ whitespace: String, _ value: String) -> String {
+                    whitespace + value + (ordered ? ". " : " ") + (task ? "[ ] " : "")
                 }
-                let leadingWhitespace: String
-                if let wsMatch = MarkdownLists.leadingWhitespaceRegex.firstMatch(in: listLine, range: NSRange(location: 0, length: listLine.utf16.count)) {
-                    leadingWhitespace = (listLine as NSString).substring(with: wsMatch.range)
-                } else {
-                    leadingWhitespace = ""
-                }
-                let markerDocStart = currentLineRange.location + (leadingWhitespace as NSString).length
-                if affectedCharRange.location <= markerDocStart {
-                    return true
-                }
-                let markerRaw = (listLine as NSString).substring(with: match.range(at: 1))
-                let marker = markerRaw.trimmingCharacters(in: .whitespaces)
-                let hasCheckbox = marker.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil
-                let newListItem: String
-                if match.range(at: 2).location != NSNotFound {
-                    let orderedMarker = (listLine as NSString).substring(with: match.range(at: 2))
-                    if let number = Int(orderedMarker) {
-                        newListItem = hasCheckbox
-                            ? "\n" + leadingWhitespace + "\(number + 1). [ ] "
-                            : "\n" + leadingWhitespace + "\(number + 1). "
-                    } else {
-                        newListItem = hasCheckbox
-                            ? "\n" + leadingWhitespace + "\(orderedMarker). [ ] "
-                            : "\n" + leadingWhitespace + "\(orderedMarker). "
-                    }
-                } else {
-                    if hasCheckbox {
-                        let bulletChar: String
-                        if marker.hasPrefix("•") {
-                            bulletChar = "•"
-                        } else if marker.hasPrefix("*") {
-                            bulletChar = "*"
-                        } else {
-                            bulletChar = "-"
+
+                var edit = affectedCharRange
+                var insertion: String
+                var caret: Int
+                var nextNumber: Int?
+                if empty {
+                    edit = NSRange(location: start, length: contentStart)
+                    insertion = ""
+                    if !indent.isEmpty {
+                        let parent = String(indent.dropLast(indent.hasSuffix("  ") ? 2 : 1))
+                        var parentLabel = label
+                        if ordered {
+                            parentLabel = parent.isEmpty ? "1" : "a"
+                            var offset = start
+                            while offset > 0 {
+                                let range = nsText.lineRange(for: NSRange(location: offset - 1, length: 0))
+                                offset = range.location
+                                let previous = nsText.substring(with: range)
+                                guard let item = listRegex.firstMatch(in: previous, range: NSRange(location: 0, length: range.length)) else { break }
+                                if item.range(at: 1).location > parent.utf16.count { continue }
+                                if item.range(at: 1).location == parent.utf16.count,
+                                   item.range(at: 2).location != NSNotFound,
+                                   let n = Int((previous as NSString).substring(with: item.range(at: 2))), n < Int.max {
+                                    parentLabel = String(n + 1)
+                                }
+                                break
+                            }
                         }
-                        newListItem = "\n" + leadingWhitespace + "\(bulletChar) [ ] "
-                    } else {
-                        newListItem = "\n" + leadingWhitespace + marker + " "
+                        insertion = prefix(parent, parentLabel)
                     }
+                    caret = start + insertion.utf16.count
+                } else {
+                    let next = number.flatMap { $0 < Int.max ? $0 + 1 : nil }
+                    let following = prefix(indent, next.map(String.init) ?? label)
+                    if affectedCharRange.length == 0 && affectedCharRange.location <= start + contentStart {
+                        let above = prefix(indent, label)
+                        let original: String = next.map { indent + String($0) + String(marker.dropFirst(label.count)) }
+                            ?? (indent + marker)
+                        edit = NSRange(location: start, length: contentStart)
+                        insertion = above + "\n" + original
+                        caret = start + above.utf16.count
+                    } else {
+                        insertion = "\n" + following
+                        caret = edit.location + insertion.utf16.count
+                    }
+                    nextNumber = next
                 }
-                MarkdownLists.performEdit(textView, replace: affectedCharRange, with: newListItem)
-                textView.setSelectedRange(
-                    NSRange(location: affectedCharRange.location + newListItem.utf16.count, length: 0)
-                )
+
+                // Include following sibling numbers in the same undoable replacement.
+                var offset = NSMaxRange(currentLineRange)
+                while let n = nextNumber, n < Int.max, offset < nsText.length, offset >= NSMaxRange(edit) {
+                    let range = nsText.lineRange(for: NSRange(location: offset, length: 0))
+                    let sibling = nsText.substring(with: range)
+                    guard let item = listRegex.firstMatch(in: sibling, range: NSRange(location: 0, length: range.length)) else { break }
+                    offset = NSMaxRange(range)
+                    if item.range(at: 1).location > indent.utf16.count { continue }
+                    guard sibling.hasPrefix(indent), item.range(at: 1).location == indent.utf16.count,
+                          item.range(at: 2).location != NSNotFound,
+                          Int((sibling as NSString).substring(with: item.range(at: 2))) == n else { break }
+                    let digits = item.range(at: 2)
+                    let end = range.location + digits.location
+                    insertion += nsText.substring(with: NSRange(location: NSMaxRange(edit), length: end - NSMaxRange(edit))) + String(n + 1)
+                    edit.length = end + digits.length - edit.location
+                    nextNumber = n + 1
+                }
+                textView.breakUndoCoalescing()
+                performEdit(textView, replace: edit, with: insertion)
+                textView.breakUndoCoalescing()
+                textView.setSelectedRange(NSRange(location: caret, length: 0))
                 return false
             }
         }
