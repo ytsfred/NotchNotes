@@ -731,6 +731,22 @@ struct AppStrings: Sendable {
         localized(zh: "打开笔记：\(title)", en: "Open note: \(title)", ko: "노트 열기: \(title)")
     }
 
+    func noteDotAccessibility(_ title: String, position: Int, count: Int) -> String {
+        localized(
+            zh: "第 \(position) 篇，共 \(count) 篇：\(title)",
+            en: "Note \(position) of \(count): \(title)",
+            ko: "\(count)개 중 \(position)번째 노트: \(title)"
+        )
+    }
+
+    var showNoteListHint: String {
+        localized(zh: "打开笔记列表", en: "Shows the note list", ko: "노트 목록을 엽니다")
+    }
+
+    var switchToThisNoteHint: String {
+        localized(zh: "切换到这篇笔记", en: "Switches to this note", ko: "이 노트로 전환합니다")
+    }
+
     func deleteNoteAccessibility(_ title: String) -> String {
         localized(zh: "删除 \(title)", en: "Delete \(title)", ko: "\(title) 삭제")
     }

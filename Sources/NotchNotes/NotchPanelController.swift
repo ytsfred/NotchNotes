@@ -482,7 +482,12 @@ final class NotchPanelController: NSObject {
         var hasClearedNotchAfterDetach: Bool
         var maxDownwardPull: CGFloat
     }
-    private var dragSession: WindowDragSession?
+    private var dragSession: WindowDragSession? {
+        didSet {
+            let isDragging = dragSession != nil
+            if drawerState.isWindowDragging != isDragging { drawerState.isWindowDragging = isDragging }
+        }
+    }
     private var isTrackingBackgroundMove = false
     private(set) var notchSnapTargetDisplayID: CGDirectDisplayID?
     private(set) var rightEdgeDockTargetDisplayID: CGDirectDisplayID?
@@ -1916,7 +1921,7 @@ final class NotchPanelController: NSObject {
         let shelfContribution: CGFloat = isShelfVisible
             ? (NotebookContentLayoutMetrics.fileShelfHeight + NotebookContentLayoutMetrics.shelfSpacing + 8)
             : 0
-        let chromeHeight: CGFloat = 18
+        let chromeHeight: CGFloat = NoteDotsStyle.floatingTopInset
             + NotebookContentLayoutMetrics.toolbarHeight
             + NotebookContentLayoutMetrics.editorSpacing
             + NotebookContentLayoutMetrics.markdownSeparatorHeight

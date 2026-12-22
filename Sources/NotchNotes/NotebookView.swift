@@ -3,7 +3,7 @@ import MarkdownEngine
 import NotchNotesCore
 import SwiftUI
 
-private struct NotchVisualPalette {
+struct NotchVisualPalette {
     static let accent = Color(red: 0.898, green: 0.643, blue: 0.302)            // #E5A44D
     static let accentSoft = Color(red: 0.953, green: 0.769, blue: 0.490)        // #F3C47D
     static let notchBlack = Color(red: 0.024, green: 0.024, blue: 0.024)        // #060606
@@ -122,68 +122,11 @@ private struct FloatingResizeCornerGrip: View {
     }
 }
 
-private struct NotchDragRegionView: NSViewRepresentable {
-    var onDragBegin: ((NSEvent) -> Void)? = nil
-    var onDragChange: ((NSEvent) -> Void)? = nil
-    var onDragEnd: ((NSEvent) -> Void)? = nil
-    var onDoubleClick: (() -> Void)? = nil
-
-    func makeNSView(context: Context) -> DragRegionNSView {
-        let view = DragRegionNSView()
-        updateCallbacks(on: view)
-        return view
-    }
-
-    func updateNSView(_ nsView: DragRegionNSView, context: Context) {
-        updateCallbacks(on: nsView)
-    }
-
-    private func updateCallbacks(on view: DragRegionNSView) {
-        view.onDragBegin = onDragBegin
-        view.onDragChange = onDragChange
-        view.onDragEnd = onDragEnd
-        view.onDoubleClick = onDoubleClick
-    }
-
-    final class DragRegionNSView: NSView {
-        var onDragBegin: ((NSEvent) -> Void)?
-        var onDragChange: ((NSEvent) -> Void)?
-        var onDragEnd: ((NSEvent) -> Void)?
-        var onDoubleClick: (() -> Void)?
-        private var isTrackingDrag = false
-
-        override var mouseDownCanMoveWindow: Bool { false }
-
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-            true
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            if event.clickCount == 2, let onDoubleClick {
-                onDoubleClick()
-                return
-            }
-            isTrackingDrag = true
-            onDragBegin?(event)
-        }
-
-        override func mouseDragged(with event: NSEvent) {
-            guard isTrackingDrag else { return }
-            onDragChange?(event)
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            guard isTrackingDrag else { return }
-            isTrackingDrag = false
-            onDragEnd?(event)
-        }
-    }
-}
-
 struct NotebookContentLayoutMetrics: Equatable {
     static let contentHorizontalPadding: CGFloat = 0
     static let contentBottomPadding: CGFloat = 0
-    static let toolbarHeight: CGFloat = 36
+    /// The dots bar replaced the old title row.
+    static let toolbarHeight: CGFloat = NoteDotsStyle.barHeight
     static let editorSpacing: CGFloat = 1
     static let fileShelfHeight: CGFloat = 72
     static let shelfSpacing: CGFloat = 6
@@ -214,7 +157,7 @@ struct NotebookContentLayoutMetrics: Equatable {
         containerSize: CGSize? = nil
     ) {
         let effectiveSize = containerSize ?? layout.expandedSize
-        let topPadding = isPinned ? 18 : (layout.compactSize.height + 2)
+        let topPadding = isPinned ? NoteDotsStyle.floatingTopInset : (layout.compactSize.height + 2)
         let shelfContribution = isFileShelfVisible ? (Self.fileShelfHeight + Self.shelfSpacing + 8) : 0
         let availablePanelHeight = effectiveSize.height
             - topPadding
@@ -268,6 +211,8 @@ final class DrawerState: ObservableObject {
     @Published var isRightEdgeDocked = false
     @Published var isRightEdgeRevealed = false
     @Published var isRightEdgeDockTargeted = false
+    @Published var isWindowDragging = false
+    let dotsHover = NoteDotsHoverState()
 }
 
 struct NotebookView: View {
@@ -348,14 +293,6 @@ struct NotebookView: View {
             style: .continuous
         )
         return ZStack(alignment: .top) {
-            if isPinned {
-                pinnedDragHeader(width: size.width)
-                    .zIndex(2)
-            } else {
-                dockedDragHeader(width: size.width)
-                    .zIndex(2)
-            }
-
             expandedContent(size: size, isPinned: isPinned)
                 .frame(width: size.width, height: size.height)
                 .opacity(expandedContentOpacity)
@@ -364,6 +301,13 @@ struct NotebookView: View {
                 noteList(size: size)
                     .zIndex(1)
             }
+
+            noteDotsBar(width: size.width, isPinned: isPinned, isListOpen: highlightedNoteID != nil)
+                .opacity(expandedContentOpacity)
+                .zIndex(2)
+        }
+        .onHover { inside in
+            if drawerState.dotsHover.isPanelHovered != inside { drawerState.dotsHover.isPanelHovered = inside }
         }
         .frame(width: size.width, height: size.height, alignment: .top)
         .background {
@@ -437,40 +381,43 @@ struct NotebookView: View {
         .allowsHitTesting(drawerState.isExpanded)
     }
 
-    private func pinnedDragHeader(width: CGFloat) -> some View {
-        ZStack {
-            NotchDragRegionView(
-                onDragBegin: onWindowDragBegin,
-                onDragChange: onWindowDragChange,
-                onDragEnd: onWindowDragEnd,
-                onDoubleClick: onResetFloatingHeight
-            )
-            Capsule(style: .continuous)
-                .fill(drawerState.isNotchSnapTargeted ? palette.accentSoft.opacity(0.85) : .white.opacity(0.24))
-                .frame(width: 34, height: 3)
-                .allowsHitTesting(false)
-        }
-        .frame(width: width, height: 18)
-        .help(settingsStore.strings.dragToMoveWindow)
-    }
-
-    private func dockedDragHeader(width: CGFloat) -> some View {
-        let stripHeight = max(layout.compactSize.height + 2, 18)
-        return ZStack(alignment: .bottom) {
-            NotchDragRegionView(
-                onDragBegin: onWindowDragBegin,
-                onDragChange: onWindowDragChange,
-                onDragEnd: onWindowDragEnd
-            )
-            Capsule(style: .continuous)
-                .fill(.white.opacity(0.20))
-                .frame(width: 34, height: 3)
-                .padding(.bottom, 4)
-                .allowsHitTesting(false)
-        }
-        .frame(width: width, height: stripHeight)
-        .opacity(expandedContentOpacity)
-        .help(settingsStore.strings.dragToDetachWindow)
+    private func noteDotsBar(width: CGFloat, isPinned: Bool, isListOpen: Bool) -> some View {
+        let tabs = store.tabs
+        let language = settingsStore.language
+        let strings = settingsStore.strings
+        return NoteDotsTopBar(
+            titles: tabs.map { store.title(for: $0.id, language: language) },
+            ids: tabs.map(\.id),
+            currentIndex: tabs.firstIndex { $0.id == store.activeTabID } ?? 0,
+            width: width,
+            topInset: isPinned ? NoteDotsStyle.floatingTopInset : layout.compactSize.height + 2,
+            isListOpen: isListOpen,
+            isWindowDragging: drawerState.isWindowDragging,
+            isSnapTargeted: isPinned && drawerState.isNotchSnapTargeted,
+            strings: strings,
+            helpText: isPinned ? strings.dragToMoveWindow : strings.dragToDetachWindow,
+            actions: NoteDotsTopBar.Actions(
+                select: { index in
+                    guard store.tabs.indices.contains(index) else { return }
+                    drawerState.selectNote(store.tabs[index].id, store: store, editor: editorInteractionState)
+                },
+                toggleList: toggleNoteList,
+                closeList: { drawerState.highlightedNoteID = nil },
+                addNote: {
+                    rememberSelection()
+                    drawerState.highlightedNoteID = nil
+                    store.addTab()
+                },
+                menu: { index in
+                    store.tabs.indices.contains(index) ? noteActionsMenu(store.tabs[index].id) : nil
+                },
+                dragBegin: onWindowDragBegin,
+                dragChange: onWindowDragChange,
+                dragEnd: onWindowDragEnd,
+                doubleClickBlank: isPinned ? onResetFloatingHeight : nil
+            ),
+            hover: drawerState.dotsHover
+        )
     }
 
     private func expandedContent(size: CGSize, isPinned: Bool) -> some View {
@@ -484,17 +431,8 @@ struct NotebookView: View {
 
         return ZStack(alignment: .topTrailing) {
             VStack(spacing: 0) {
-                noteHeader
-                    .padding(.horizontal, 12)
-                    .frame(
-                        width: size.width,
-                        height: toolbarHeight,
-                        alignment: .center
-                    )
-
-                Rectangle()
-                    .fill(palette.dividerColor)
-                    .frame(width: size.width, height: 0.5)
+                Color.clear
+                    .frame(width: size.width, height: toolbarHeight)
                 VStack(spacing: shelfSpacing) {
                     MarkdownEditorPanel(
                         store: store,
@@ -563,6 +501,10 @@ struct NotebookView: View {
         }
         .onChange(of: drawerState.isExpanded) { _, isExpanded in
             if !isExpanded {
+                let hover = drawerState.dotsHover
+                hover.isBarHovered = false
+                hover.hoveredIndex = nil
+                hover.isPanelHovered = false
                 slashSession.reset()
                 editorInteractionState.onSlashSessionDidUpdate?()
             }
@@ -1289,73 +1231,39 @@ struct MarkdownCommandLabel: View {
 }
 
 private extension NotebookView {
-    var noteHeader: some View {
-        let id = store.activeTabID
-        let title = store.title(for: id, language: settingsStore.language)
-        let index = store.tabs.firstIndex { $0.id == id } ?? 0
-        let strings = settingsStore.strings
-        return HStack(spacing: 6) {
-            Button {
-                if drawerState.highlightedNoteID == nil {
-                    guard !editorInteractionState.hasMarkedText() else { return }
-                    slashSession.dismiss()
-                    editorInteractionState.onSlashSessionDidUpdate?()
-                    drawerState.showNotes(store)
-                } else {
-                    drawerState.highlightedNoteID = nil
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: store.isPinned(id) ? "pin.fill" : "list.bullet")
-                        .foregroundStyle(palette.accentSoft)
-                    Text(title)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundStyle(palette.rimTint.opacity(0.94))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.accentSoft)
-                }
-                .font(.system(size: 12.5, weight: .medium))
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .background(palette.rimTint.opacity(drawerState.highlightedNoteID == nil ? 0.035 : 0.085),
-                            in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .pointingHandCursor()
-            .help(strings.switchNote)
-            .accessibilityLabel(strings.switchNote + " · " + title)
-            .contextMenu { noteActions(id) }
-
-            NotchDragRegionView(
-                onDragBegin: onWindowDragBegin,
-                onDragChange: onWindowDragChange,
-                onDragEnd: onWindowDragEnd,
-                onDoubleClick: drawerState.isPinned ? onResetFloatingHeight : nil
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .help(drawerState.isPinned ? settingsStore.strings.dragToMoveWindow : settingsStore.strings.dragToDetachWindow)
-
-            Text("\(index + 1) / \(store.tabs.count)")
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(palette.rimTint.opacity(0.58))
-                .fixedSize()
-
-            Button {
-                rememberSelection()
-                drawerState.highlightedNoteID = nil
-                store.addTab()
-            } label: {
-                Image(systemName: "plus").frame(width: 27, height: 27).contentShape(Rectangle())
-            }
-            .buttonStyle(TabIconButtonStyle())
-            .fixedSize()
-            .help(strings.newNote)
-            .accessibilityLabel(strings.newNote)
+    func toggleNoteList() {
+        if drawerState.highlightedNoteID == nil {
+            guard !editorInteractionState.hasMarkedText() else { return }
+            slashSession.dismiss()
+            editorInteractionState.onSlashSessionDidUpdate?()
+            drawerState.showNotes(store)
+        } else {
+            drawerState.highlightedNoteID = nil
         }
-        .frame(height: 30)
+    }
+
+    /// The same actions as `noteActions`, for the AppKit right-click menu on the dots.
+    func noteActionsMenu(_ id: UUID) -> NSMenu {
+        let strings = settingsStore.strings
+        let pinned = store.isPinned(id)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(ClosureMenuItem(pinned ? strings.unpinNote : strings.pinNote,
+                                     image: pinned ? "pin.slash" : "pin") { store.togglePinned(id) })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(strings.deleteThisNote, image: "trash",
+                                     enabled: store.tabs.count > 1 && !pinned) {
+            rememberSelection()
+            store.removeTab(id)
+        })
+        if store.canRestoreDeletedNote {
+            menu.addItem(ClosureMenuItem(strings.restoreDeletedNote, image: "arrow.uturn.backward") {
+                rememberSelection()
+                store.restoreLastDeletedTab()
+                drawerState.highlightedNoteID = nil
+            })
+        }
+        return menu
     }
 
     func rememberSelection() {
@@ -1390,7 +1298,7 @@ private extension NotebookView {
     }
 
     func noteList(size: CGSize) -> some View {
-        let top = (drawerState.isPinned ? 18 : layout.compactSize.height + 2) + toolbarHeight
+        let top = (drawerState.isPinned ? NoteDotsStyle.floatingTopInset : layout.compactSize.height + 2) + toolbarHeight
         let tabs = store.tabs
         let grouped = tabs.contains(where: \.isPinned) && tabs.contains { !$0.isPinned }
         let (rowHeight, height) = NotebookContentLayoutMetrics.noteListLayout(
