@@ -52,20 +52,9 @@ extension MarkdownStyler {
                         if contentStart < lineEnd {
                             attrs.append((NSRange(location: contentStart, length: lineEnd - contentStart), [
                                 .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                                .strikethroughColor: ctx.configuration.theme.strikethroughColor
+                                .foregroundColor: ctx.configuration.theme.mutedText,
+                                .strikethroughColor: ctx.configuration.theme.mutedText
                             ]))
-                        }
-                    }
-                    let afterCheckboxIndex = checkboxRange.location + checkboxRange.length
-                    if afterCheckboxIndex < ctx.nsText.length {
-                        let spaceRange = NSRange(location: afterCheckboxIndex, length: 1)
-                        let spaceChar = ctx.nsText.substring(with: spaceRange)
-                        if spaceChar == " " && !isChecked {
-                            let extraSpacing = HeadingHelpers.checkboxExtraSpacing(
-                                font: ctx.baseFont,
-                                configuration: ctx.configuration.checkbox
-                            )
-                            attrs.append((spaceRange, [.kern: extraSpacing]))
                         }
                     }
                 }

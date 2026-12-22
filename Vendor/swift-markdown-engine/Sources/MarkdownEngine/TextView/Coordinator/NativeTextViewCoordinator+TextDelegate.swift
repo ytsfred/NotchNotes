@@ -57,8 +57,7 @@ extension NativeTextViewCoordinator {
         guard caret >= prefixEnd else { return nil }
         let multiplier = configuration.headings.fontMultiplier(for: level)
         let headingSize = fontSize * multiplier
-        let headingBase = NSFont(name: fontName, size: headingSize) ?? NSFont.systemFont(ofSize: headingSize)
-        return NSFontManager.shared.convert(headingBase, toHaveTrait: .boldFontMask)
+        return NSFont.systemFont(ofSize: headingSize, weight: .semibold)
     }
 
     public func textDidChange(_ notification: Notification) {

@@ -299,16 +299,11 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         ts.enumerateAttribute(.bulletDot, in: fragRange, options: []) { [weak self] value, attrRange, _ in
             guard let self, (value as? Bool) == true else { return }
             guard let pos = drawPosition(forDocumentCharAt: attrRange.location, point: point) else { return }
-            let font = (ts.attribute(.font, at: attrRange.location, effectiveRange: nil) as? NSFont)
-                ?? (textLayoutManager?.textContainer?.textView?.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize))
-            let ascent = max(0, font.ascender)
-            let descent = max(0, -font.descender)
-            let markerWidth = ("-" as NSString).size(withAttributes: [.font: font]).width
-            let dotSize: CGFloat = 4.6
-            let dotX = pos.x + max(0, (markerWidth - dotSize) / 2)
-            let centerY = pos.baselineY + (descent - ascent) / 2
+            let dotSize = NoteMetrics.dot
+            let dotX = pos.x + (NoteMetrics.circle - dotSize) / 2
+            let centerY = pos.baselineY - NSFont.systemFont(ofSize: NoteMetrics.body).capHeight / 2
             let dotRect = CGRect(x: dotX, y: centerY - dotSize / 2, width: dotSize, height: dotSize)
-            theme.bulletColor.setFill()
+            theme.mutedText.setFill()
             NSBezierPath(ovalIn: dotRect).fill()
         }
     }
@@ -463,22 +458,10 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             let isChecked = (value as? Bool) ?? false
             guard let pos = drawPosition(forDocumentCharAt: attrRange.location, point: point) else { return }
 
-            let font = (ts.attribute(.font, at: attrRange.location, effectiveRange: nil) as? NSFont)
-                ?? (textLayoutManager?.textContainer?.textView?.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize))
-            let ascent = max(0, font.ascender)
-            let descent = max(0, -font.descender)
-            let configuration = (textLayoutManager?.textContainer?.textView as? NativeTextView)?.configuration ?? .default
-            let fontHeight = max(1, ceil(ascent + descent))
-            let markerWidth = ("[ ]" as NSString).size(withAttributes: [.font: font]).width
-            let size = max(
-                1.0,
-                min(
-                    floor(fontHeight * configuration.checkbox.sizeFromFontHeightFactor),
-                    floor(markerWidth * configuration.checkbox.sizeFromMarkerWidthFactor)
-                )
-            )
-            let boxX = pos.x + max(0, (markerWidth - size) / 2)
-            let centerY = pos.baselineY + (descent - ascent) / 2
+            guard let style = ts.attribute(.paragraphStyle, at: attrRange.location, effectiveRange: nil) as? NSParagraphStyle else { return }
+            let size = NoteMetrics.circle
+            let boxX = point.x + style.headIndent - NoteMetrics.column
+            let centerY = pos.baselineY - NSFont.systemFont(ofSize: NoteMetrics.body).capHeight / 2
             let boxY = centerY - size / 2
 
             let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
@@ -492,7 +475,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             let theme = currentTheme
             let checkboxRadius = theme.isCircularCheckbox ? (size / 2) : max(3, size * 0.28)
             let checkboxPath = NSBezierPath(
-                roundedRect: boxRect,
+                roundedRect: isChecked ? boxRect : boxRect.insetBy(dx: NoteMetrics.stroke / 2, dy: NoteMetrics.stroke / 2),
                 xRadius: checkboxRadius,
                 yRadius: checkboxRadius
             )
@@ -502,7 +485,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 checkboxPath.fill()
 
                 let checkPath = NSBezierPath()
-                checkPath.lineWidth = max(1.9, size * 0.15)
+                checkPath.lineWidth = NoteMetrics.tick
                 checkPath.lineCapStyle = .round
                 checkPath.lineJoinStyle = .round
                 checkPath.move(to: CGPoint(x: boxRect.minX + size * 0.26, y: boxRect.midY + size * 0.02))
@@ -514,7 +497,7 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
                 NSColor(white: 1.0, alpha: 0.035).setFill()
                 checkboxPath.fill()
                 theme.checkboxBorder.setStroke()
-                checkboxPath.lineWidth = 1.25
+                checkboxPath.lineWidth = NoteMetrics.stroke
                 checkboxPath.stroke()
             }
         }
@@ -548,7 +531,8 @@ final class MarkdownLayoutManagerDelegate: NSObject, NSTextLayoutManagerDelegate
             let baseFont = textView.baseFont
             let para = NSMutableParagraphStyle()
             let lineHeight = layoutBridgeDefaultLineHeight(for: baseFont, using: textView.layoutBridge)
-            para.minimumLineHeight = ceil(lineHeight) + textView.configuration.paragraph.lineHeightExtraSpacing
+            para.minimumLineHeight = NoteMetrics.blank
+            para.maximumLineHeight = NoteMetrics.blank
             para.paragraphSpacing = ceil(lineHeight * textView.configuration.paragraph.spacingFactor)
             para.paragraphSpacingBefore = 0
             fragment.stExtraLineFragmentAttributes = NSDictionary(dictionary: [

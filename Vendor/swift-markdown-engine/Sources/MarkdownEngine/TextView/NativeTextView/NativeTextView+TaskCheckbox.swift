@@ -27,13 +27,17 @@ extension NativeTextView {
             in: textContainer,
             fractionOfDistanceBetweenInsertionPoints: &fraction
         )
-        guard index != NSNotFound, index < storage.length else { return nil }
-
-        var effectiveRange = NSRange(location: 0, length: 0)
-        guard let isChecked = storage.attribute(.taskCheckbox, at: index, effectiveRange: &effectiveRange) as? Bool,
-              effectiveRange.length > 0 else { return nil }
-
+        guard index != NSNotFound, index <= storage.length else { return nil }
         let nsText = storage.string as NSString
+        let line = nsText.lineRange(for: NSRange(location: index, length: 0))
+        guard let task = MarkdownStyler.taskListRegex.firstMatch(in: storage.string, range: line) else { return nil }
+        let effectiveRange = task.range(at: 4)
+        guard let isChecked = storage.attribute(.taskCheckbox, at: effectiveRange.location, effectiveRange: nil) as? Bool else { return nil }
+        let marker = bridge.boundingRect(forCharacterRange: task.range(at: 2), in: textContainer)
+        let hit = CGRect(x: marker.minX, y: marker.midY - NoteMetrics.column / 2,
+                         width: NoteMetrics.column, height: NoteMetrics.column)
+        guard hit.contains(containerPoint) else { return nil }
+
         let checkboxText = nsText.substring(with: effectiveRange)
         guard checkboxText.range(of: #"\[[ xX]\]"#, options: .regularExpression) != nil else { return nil }
 

@@ -39,10 +39,10 @@ private enum WarmInkEditorConfigCache {
             theme: theme.editorTheme,
             services: services,
             locale: language == .chinese ? .chinese : .english,
-            lists: ListStyle(indentPerLevel: 18, extraLineHeight: 3),
+            lists: ListStyle(indentPerLevel: NoteMetrics.column, extraLineHeight: 0),
             headings: HeadingStyle(
-                fontMultipliers: [1.38, 1.22, 1.10, 1.0, 0.95, 0.90],
-                topSpacingEm: [0.32, 0.26, 0.20, 0.16, 0.12, 0.10]
+                fontMultipliers: NoteMetrics.headings.map { $0 / NoteMetrics.body },
+                topSpacingEm: Array(repeating: 0, count: 6)
             ),
             imageEmbed: ImageEmbedStyle(
                 fallbackMaxWidth: CGFloat(clampedWidth),
@@ -50,8 +50,8 @@ private enum WarmInkEditorConfigCache {
                 imageGap: 6
             ),
             paragraph: ParagraphStyle(
-                spacingFactor: 0.44,
-                lineHeightExtraSpacing: 4.5
+                spacingFactor: 0,
+                lineHeightExtraSpacing: 0
             ),
             overscroll: OverscrollPolicy(percent: 0, maxPoints: 0, minPoints: 0),
             dragSelection: DragSelectionPolicy(movementThreshold: 8, edgeTriggerDistance: 8, scrollStepPerTick: 4, ticksPerSecond: 30),
@@ -1607,8 +1607,8 @@ struct MarkdownNoteEditor: View {
                 isWikiLinkActive: $isWikiLinkActive,
                 pendingInlineReplacement: $pendingInlineReplacement,
                 configuration: configuration,
-                fontName: "SF Pro",
-                fontSize: 14.5,
+                fontName: NSFont.systemFont(ofSize: NoteMetrics.body).fontName,
+                fontSize: NoteMetrics.body,
                 documentId: store.activeTabID.uuidString,
                 isEditable: true,
                 onPasteImage: savePastedImage,

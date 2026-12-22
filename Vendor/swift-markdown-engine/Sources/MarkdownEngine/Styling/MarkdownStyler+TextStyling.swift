@@ -21,11 +21,9 @@ extension MarkdownStyler {
             let level = token.markerRanges.first?.length ?? 1
             let multiplier = ctx.configuration.headings.fontMultiplier(for: level)
             let fontSize = ctx.baseFont.pointSize * multiplier
-            let headingBase = NSFont(name: ctx.fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
-            let headingFont = NSFontManager.shared.convert(headingBase, toHaveTrait: .boldFontMask)
-
+            let headingFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
             let paraRange = ctx.nsText.paragraphRange(for: token.range)
-            let headingLineHeight = ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: ctx.layoutBridge)) + 1
+            let headingLineHeight = max(NoteMetrics.line, ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: ctx.layoutBridge)))
             let headingPara = NSMutableParagraphStyle()
             headingPara.minimumLineHeight = headingLineHeight
             headingPara.maximumLineHeight = headingLineHeight

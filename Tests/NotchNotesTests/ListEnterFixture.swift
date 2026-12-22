@@ -30,6 +30,7 @@ private final class ListEnterLaunchAtLoginStub: LaunchAtLoginControlling {
 /// settings, so key presses travel the same path they do in the app.
 @MainActor
 struct ListEnterFixture {
+    let drawer: DrawerState
     let store: NoteStore
     let settings: AppSettingsStore
     let editorState: EditorInteractionState
@@ -126,6 +127,7 @@ struct ListEnterFixture {
         host.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         return ListEnterFixture(
+            drawer: drawer,
             store: store,
             settings: settings,
             editorState: editorState,

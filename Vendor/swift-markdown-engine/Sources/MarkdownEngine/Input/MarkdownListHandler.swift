@@ -80,45 +80,59 @@ struct MarkdownLists {
         guard listsEnabled else { return attributesList }
 
         let indentPerLevel = configuration.lists.indentPerLevel
-        let extraLineHeight = configuration.lists.extraLineHeight
-        let spaceWidth = (" " as NSString).size(withAttributes: [.font: baseFont]).width
-
         func applyListMatches(_ matches: [NSTextCheckingResult]) {
             for match in matches {
                 let ps = NSMutableParagraphStyle()
-                ps.minimumLineHeight = defaultLineHeight + extraLineHeight
-                ps.maximumLineHeight = defaultLineHeight + extraLineHeight
-                ps.lineSpacing = 0
-                ps.paragraphSpacing = defaultParagraphSpacing
-                ps.paragraphSpacingBefore = 0
+                ps.minimumLineHeight = NoteMetrics.line
+                ps.maximumLineHeight = NoteMetrics.line
                 let wsRange = match.range(at: 1)
                 let markerRange = match.range(at: 2)
                 let ws = nsText.substring(with: wsRange)
-                let tabCount = ws.filter { $0 == "\t" }.count
-                let spaceCount = ws.filter { $0 == " " }.count
-                let depthIndent = CGFloat(tabCount) * indentPerLevel + CGFloat(spaceCount) * spaceWidth
-
-                let markerString = nsText.substring(with: markerRange) as NSString
-                let markerWidth = markerString.size(withAttributes: [.font: baseFont]).width
-                let hasCheckbox = markerString.range(of: "[").location != NSNotFound
-                let isChecked = markerString.range(of: "[x]", options: [.caseInsensitive]).location != NSNotFound
-                let extraSpacing = (hasCheckbox && !isChecked)
-                    ? HeadingHelpers.checkboxExtraSpacing(font: baseFont, configuration: configuration.checkbox)
-                    : 0
-
+                let depth = CGFloat(indentLevel(from: ws)) * indentPerLevel
                 ps.tabStops = []
                 ps.defaultTabInterval = indentPerLevel
-                ps.firstLineHeadIndent = 0
-                ps.headIndent = depthIndent + markerWidth + extraSpacing
+                ps.headIndent = depth + NoteMetrics.column
+                attributesList.append((match.range, [.paragraphStyle: ps]))
 
-                attributesList.append((match.range(at: 0), [.paragraphStyle: ps]))
+                // Keep real source characters selectable. Distribute the remaining
+                // column width across the invisible prefix, never the body.
+                let marker = nsText.substring(with: markerRange)
+                let task = marker.contains("[")
+                let font = task ? NSFont.systemFont(ofSize: 8) :
+                    NSFont.monospacedDigitSystemFont(ofSize: baseFont.pointSize, weight: .regular)
+                let width = HeadingHelpers.textWidth(marker, font: font)
+                let ordered = !task && marker.contains(".")
+                let kern = (NoteMetrics.column - width) / CGFloat(markerRange.length - 1)
+                attributesList.append((markerRange, [
+                    .font: font, .foregroundColor: configuration.theme.mutedText
+                ]))
+                let adjustable = NSRange(location: markerRange.location, length: markerRange.length - 1)
+                attributesList.append((adjustable, [.kern: kern]))
+                if ordered {
+                    let space = NSRange(location: NSMaxRange(markerRange) - 1, length: 1)
+                    attributesList.append((space, [.font: baseFont]))
+                }
+                if wsRange.length > 0 && !ws.contains("\t") {
+                    let spacing = depth / CGFloat(wsRange.length) - HeadingHelpers.textWidth(" ", font: baseFont)
+                    attributesList.append((wsRange, [.kern: spacing]))
+                }
             }
         }
 
+        let body = NSMutableParagraphStyle()
+        body.minimumLineHeight = NoteMetrics.line
         let scanRanges = scopedRanges ?? [fullRange]
         for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
             let safeRange = NSIntersectionRange(scanRange, fullRange)
             guard safeRange.length > 0 else { continue }
+            var location = safeRange.location
+            while location < NSMaxRange(safeRange) {
+                let line = nsText.lineRange(for: NSRange(location: location, length: 0))
+                if line.length > 1 || nsText.character(at: location) != 10 {
+                    attributesList.append((line, [.paragraphStyle: body]))
+                }
+                location = NSMaxRange(line)
+            }
             applyListMatches(orderedListParagraphRegex.matches(in: text, options: [], range: safeRange))
             applyListMatches(bulletListParagraphRegex.matches(in: text, options: [], range: safeRange))
         }
