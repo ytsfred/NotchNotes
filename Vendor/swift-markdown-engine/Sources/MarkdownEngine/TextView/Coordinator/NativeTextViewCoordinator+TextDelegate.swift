@@ -33,15 +33,32 @@ extension NativeTextViewCoordinator {
         )
         var result = newTypingAttributes
         for key: NSAttributedString.Key in [
-            .bulletDot, .taskCheckbox, .kern, .strikethroughStyle, .strikethroughColor,
+            .bulletDot, .taskCheckbox, .kern, .baselineOffset, .strikethroughStyle, .strikethroughColor,
             .inlineCodePill, .blockquoteBar, .horizontalRuleLine, .backgroundColor,
             .link, .wikiLinkID, .latexImage, .latexBounds, .latexIsBlock, .latexBlockOffsetY
         ] {
             result.removeValue(forKey: key)
         }
         result[.paragraphStyle] = baseParagraphStyle
-        result[.font] = activeHeadingFontIfNeeded(in: textView) ?? baseFont
+        let activeHeadingFont = activeHeadingFontIfNeeded(in: textView)
+        result[.font] = activeHeadingFont ?? baseFont
         result[.foregroundColor] = configuration.theme.bodyText
+        if let headingFont = activeHeadingFont {
+            let lineHeight = max(NoteMetrics.line, ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: layoutBridge)))
+            result[.baselineOffset] = NoteMetrics.lineMetrics(forTargetHeight: lineHeight, font: headingFont).baselineOffset
+        } else {
+            let nsText = textView.string as NSString
+            let caret = min(textView.selectedRange().location, nsText.length)
+            if nsText.length > 0 {
+                let line = nsText.lineRange(for: NSRange(location: caret, length: 0))
+                let isBlank = line.length == 0 || (line.length == 1 && nsText.character(at: line.location) == 10)
+                if !isBlank,
+                   let currentOffset = textView.textStorage?.attribute(.baselineOffset, at: min(line.location, nsText.length - 1), effectiveRange: nil) as? CGFloat,
+                   currentOffset > 0 {
+                    result[.baselineOffset] = currentOffset
+                }
+            }
+        }
         return result
     }
 

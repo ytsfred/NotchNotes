@@ -46,8 +46,13 @@ final class NativeTextView: NSTextView {
     weak var observedCaretIndicator: NSView?
     var isApplyingCaretShift: Bool = false
 
-    // MARK: Drag-select state
+    // MARK: Drag-select & IME list-return guard state
     var dragStartMouseScreenLoc: NSPoint?
+    /// Tracks a list Return just handled by MarkdownLists so third-party IMEs
+    /// (such as WeType's `appendListPrefixIfNeed`) cannot inject a stray `- ` / `• `
+    /// right onto the newly created or exited line.
+    var recentListReturn: (timestamp: TimeInterval, caret: Int)?
+    var isPastingText: Bool = false
     private lazy var standaloneUndoManager = UndoManager()
 
     override var undoManager: UndoManager? {
@@ -58,7 +63,9 @@ final class NativeTextView: NSTextView {
     }
 
     override func doCommand(by selector: Selector) {
-        if selector == #selector(NSResponder.insertNewline(_:)), hasMarkedText() {
+        if (selector == #selector(NSResponder.insertNewline(_:))
+            || selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))),
+           hasMarkedText() {
             unmarkText()
             return
         }

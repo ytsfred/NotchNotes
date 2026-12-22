@@ -317,7 +317,10 @@ extension MarkdownStyler {
             para.maximumLineHeight = max(para.maximumLineHeight, baseLineHeight)
             para.paragraphSpacing = max(para.paragraphSpacing, imageBounds.height + imageGap + paragraphSpacing)
 
-            attrs.append((paraRange, [.paragraphStyle: para]))
+            attrs.append((paraRange, [
+                .paragraphStyle: para,
+                .baselineOffset: CGFloat(0)
+            ]))
             attrs.append((token.range, [
                 .latexImage: image,
                 .latexBounds: NSValue(rect: imageBounds),
@@ -384,7 +387,8 @@ extension MarkdownStyler {
 
                 attrs.append((paraRange, [
                     .paragraphStyle: quotePara,
-                    .blockquoteBar: true
+                    .blockquoteBar: true,
+                    .baselineOffset: CGFloat(0)
                 ]))
                 attrs.append((match.range, [.foregroundColor: softQuoteColor]))
                 if isActiveLine {
@@ -420,7 +424,10 @@ extension MarkdownStyler {
                 let rulePara = NSMutableParagraphStyle()
                 rulePara.minimumLineHeight = ctx.baseDefaultLineHeight
                 rulePara.paragraphSpacing = ctx.baseParagraphSpacing
-                attrs.append((hrMatch.range, [.paragraphStyle: rulePara]))
+                attrs.append((hrMatch.range, [
+                    .paragraphStyle: rulePara,
+                    .baselineOffset: CGFloat(0)
+                ]))
                 if isActiveLine {
                     attrs.append((hrMatch.range, [
                         .foregroundColor: ctx.configuration.theme.mutedText,

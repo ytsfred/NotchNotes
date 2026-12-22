@@ -30,6 +30,52 @@ final class ListRenderTests: XCTestCase {
         }
     }
 
+    func testBlankLineBetweenListsHasSymmetricVerticalSpacing() throws {
+        let text = "- [ ] 大家大家都就\n\n- 是大家都觉得骄傲"
+        let f = try ListEnterFixture.make(text: text, theme: .light, usePanel: true)
+        defer { f.cleanup() }
+        let tv = try XCTUnwrap(f.textView() as? NativeTextView)
+        let tlm = try XCTUnwrap(tv.textLayoutManager)
+        let storage = try XCTUnwrap(tv.textStorage)
+
+        var fragments: [(frame: CGRect, baselineY: CGFloat, baselineOffset: CGFloat)] = []
+        let tcs = try XCTUnwrap(tlm.textContentManager as? NSTextContentStorage)
+        tlm.enumerateTextLayoutFragments(from: tlm.documentRange.location, options: [.ensuresLayout]) { frag in
+            let start = tcs.offset(from: tcs.documentRange.location, to: frag.rangeInElement.location)
+            let bo = (storage.attribute(.baselineOffset, at: start, effectiveRange: nil) as? CGFloat) ?? 0
+            if let lf = frag.textLineFragments.first {
+                let loc0 = lf.locationForCharacter(at: 0)
+                fragments.append((frag.layoutFragmentFrame, frag.layoutFragmentFrame.minY + lf.typographicBounds.minY + loc0.y, bo))
+            }
+            return true
+        }
+        XCTAssertEqual(fragments.count, 3)
+        // Line 0 (todo): 26pt, Line 1 (blank): 18pt, Line 2 (bullet): 26pt
+        XCTAssertEqual(fragments[0].frame.height, 26, accuracy: 0.5)
+        XCTAssertEqual(fragments[1].frame.height, 18, accuracy: 0.5)
+        XCTAssertEqual(fragments[2].frame.height, 26, accuracy: 0.5)
+        XCTAssertGreaterThan(fragments[0].baselineOffset, 3.0)
+        XCTAssertEqual(fragments[1].baselineOffset, 0.0, accuracy: 0.1)
+        XCTAssertGreaterThan(fragments[2].baselineOffset, 3.0)
+
+        // Compare visual gap from Line 0 glyph box bottom to blank caret top vs blank caret bottom to Line 2 glyph box top.
+        let bodyFont = NSFont.systemFont(ofSize: NoteMetrics.body)
+        let line0GlyphBottom = (fragments[0].baselineY - fragments[0].baselineOffset) + abs(bodyFont.descender)
+        let blankTop = fragments[1].frame.minY
+        let blankBottom = fragments[1].frame.maxY
+        let line2GlyphTop = (fragments[2].baselineY - fragments[2].baselineOffset) - bodyFont.ascender
+
+        let gapAboveCaret = blankTop - line0GlyphBottom
+        let gapBelowCaret = line2GlyphTop - blankBottom
+        XCTAssertGreaterThanOrEqual(gapAboveCaret, 4.5, "Caret should not crowd the bottom of the previous line")
+        XCTAssertEqual(gapAboveCaret, gapBelowCaret, accuracy: 1.0, "Blank line gaps above and below caret should be symmetric")
+
+        // Cap-height box (baseline to capHeight) should also sit centered inside the 26pt line box.
+        let line0CapBottomGap = blankTop - (fragments[0].baselineY - fragments[0].baselineOffset)
+        let line2CapTopGap = ((fragments[2].baselineY - fragments[2].baselineOffset) - bodyFont.capHeight) - blankBottom
+        XCTAssertEqual(line0CapBottomGap, line2CapTopGap, accuracy: 1.0, "Cap-height box should sit centered vertically")
+    }
+
     func testSnapshots() throws {
         guard let dir = ProcessInfo.processInfo.environment["NOTCH_LIST_RENDER_DIR"] else {
             throw XCTSkip("仅离屏截图时运行")

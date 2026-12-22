@@ -161,4 +161,95 @@ final class ListReturnTests: XCTestCase {
         XCTAssertEqual(dots, 0)
         XCTAssertEqual(boxes, 1)
     }
+
+    func testWeTypeNewlineWithListPrefixDoesNotTurnTodoIntoBullet() throws {
+        // 1. Single-call IME newline + bullet prefix (e.g. WeType sending `"\n- "` / `"\r- "` / `"\n• "`)
+        for payload in ["\n- ", "\r- ", "\n• ", "\r\n- ", "\r", "\r\n"] {
+            let f = try ListEnterFixture.make(text: "- [ ] 大家大家都就", usePanel: true)
+            defer { f.cleanup() }
+            let tv = try XCTUnwrap(f.textView())
+            f.window.makeFirstResponder(tv)
+            tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
+            tv.insertText(payload, replacementRange: NSRange(location: NSNotFound, length: 0))
+            f.spin(0.06)
+            XCTAssertEqual(tv.string, "- [ ] 大家大家都就\n- [ ] ", "non-empty todo payload=\(payload.debugDescription)")
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: tv.string.utf16.count, length: 0))
+            var dots = 0
+            tv.textStorage?.enumerateAttribute(.bulletDot, in: NSRange(location: 0, length: (tv.string as NSString).length)) { v, _, _ in
+                if (v as? Bool) == true { dots += 1 }
+            }
+            XCTAssertEqual(dots, 0, "payload=\(payload.debugDescription)")
+
+            // Empty todo receiving WeType's Return + prefix exits cleanly without leaving `- `.
+            tv.insertText(payload, replacementRange: NSRange(location: NSNotFound, length: 0))
+            f.spin(0.06)
+            XCTAssertEqual(tv.string, "- [ ] 大家大家都就\n", "empty todo exit payload=\(payload.debugDescription)")
+        }
+    }
+
+    func testWeTypeTwoStepAppendListPrefixSuppressedAfterListReturn() throws {
+        // 2a. Return on non-empty todo, followed immediately by WeType's atomic `insertText("- ")`
+        do {
+            let f = try ListEnterFixture.make(text: "- [ ] 大家大家都就", usePanel: true)
+            defer { f.cleanup() }
+            let tv = try XCTUnwrap(f.textView())
+            f.window.makeFirstResponder(tv)
+            tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
+            f.pressReturn(tv)
+            tv.insertText("- ", replacementRange: NSRange(location: NSNotFound, length: 0))
+            f.spin(0.06)
+            XCTAssertEqual(tv.string, "- [ ] 大家大家都就\n- [ ] ")
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: tv.string.utf16.count, length: 0))
+
+            // 2b. Second Return exits empty todo to blank line, followed immediately by WeType's `insertText("- ")`
+            f.pressReturn(tv)
+            tv.insertText("- ", replacementRange: NSRange(location: NSNotFound, length: 0))
+            f.spin(0.06)
+            XCTAssertEqual(tv.string, "- [ ] 大家大家都就\n")
+            var dots = 0
+            tv.textStorage?.enumerateAttribute(.bulletDot, in: NSRange(location: 0, length: (tv.string as NSString).length)) { v, _, _ in
+                if (v as? Bool) == true { dots += 1 }
+            }
+            XCTAssertEqual(dots, 0)
+        }
+
+        // 2c. Normal human typing `-` then ` ` right after exiting a todo must still create a bullet!
+        do {
+            let f = try ListEnterFixture.make(text: "- [ ] 大家大家都就\n- [ ] ", usePanel: true)
+            defer { f.cleanup() }
+            let tv = try XCTUnwrap(f.textView())
+            f.window.makeFirstResponder(tv)
+            tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
+            f.pressReturn(tv) // exits to "- [ ] 大家大家都就\n"
+            f.pressKey(tv, characters: "-", keyCode: 27)
+            f.pressKey(tv, characters: " ", keyCode: 49)
+            f.spin(0.06)
+            XCTAssertEqual(tv.string, "- [ ] 大家大家都就\n- ")
+        }
+
+        // 2d. Unordered list exit + WeType `insertText("- ")` does not re-insert a bullet dot
+        do {
+            let f = try ListEnterFixture.make(text: "- 几点几点到家\n- ", usePanel: true)
+            defer { f.cleanup() }
+            let tv = try XCTUnwrap(f.textView())
+            f.window.makeFirstResponder(tv)
+            tv.setSelectedRange(NSRange(location: tv.string.utf16.count, length: 0))
+            f.pressReturn(tv)
+            tv.insertText("- ", replacementRange: NSRange(location: NSNotFound, length: 0))
+            f.spin(0.06)
+            XCTAssertEqual(tv.string, "- 几点几点到家\n")
+        }
+
+        // 2e. `insertNewlineIgnoringFieldEditor:` while composing unmarks text cleanly
+        do {
+            let f = try ListEnterFixture.make(text: "- [ ] ", usePanel: true)
+            defer { f.cleanup() }
+            let tv = try XCTUnwrap(f.textView())
+            f.window.makeFirstResponder(tv)
+            tv.setMarkedText("好", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 6, length: 0))
+            tv.doCommand(by: #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)))
+            XCTAssertFalse(tv.hasMarkedText())
+            XCTAssertEqual(tv.string, "- [ ] 好")
+        }
+    }
 }

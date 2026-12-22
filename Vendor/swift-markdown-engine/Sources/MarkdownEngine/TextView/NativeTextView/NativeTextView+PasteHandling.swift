@@ -29,6 +29,8 @@ extension NativeTextView {
         if let pasted = pasteboard.string(forType: .string) {
             let sanitized = sanitizePastedText(pasted)
             if !sanitized.isEmpty {
+                isPastingText = true
+                defer { isPastingText = false }
                 insertText(sanitized, replacementRange: selectedRange())
                 return
             }
@@ -37,6 +39,8 @@ extension NativeTextView {
         if let fileText = textFromPastedFileURL(pasteboard: pasteboard) {
             let sanitized = sanitizePastedText(fileText)
             if !sanitized.isEmpty {
+                isPastingText = true
+                defer { isPastingText = false }
                 insertText(sanitized, replacementRange: selectedRange())
                 return
             }

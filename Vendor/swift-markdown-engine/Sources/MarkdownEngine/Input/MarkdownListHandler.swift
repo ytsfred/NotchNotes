@@ -28,6 +28,14 @@ struct MarkdownLists {
     }
 
     private static let fence = try! NSRegularExpression(pattern: #"^ {0,3}```"#, options: .anchorsMatchLines)
+    /// Single-call IME newline + auto list prefix (e.g. WeType inserting `"\n- "` / `"\r- "` / `"\n• "` on Return).
+    private static let imeNewlineWithListPrefixRegex = try! NSRegularExpression(
+        pattern: #"^(?:\r\n|\r|\n)[ \t]*(?:[-*•]|(?:\d+|a)\.)[ \t]+$"#
+    )
+    /// Atomic multi-character list prefix injected immediately after Return (e.g. WeType `appendListPrefixIfNeed`).
+    private static let imeAtomicListPrefixRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:[-*•]|(?:\d+|a)\.)[ \t]+$"#
+    )
     static let listRegex = try! NSRegularExpression(
         pattern: #"^[ \t]*((?:(\d+|a)\.|[-*•])(?:[ \t]+\[[ xX]\](?:[ \t]+|$)|[ \t]+))"#
     )
@@ -83,8 +91,8 @@ struct MarkdownLists {
         func applyListMatches(_ matches: [NSTextCheckingResult]) {
             for match in matches {
                 let ps = NSMutableParagraphStyle()
-                ps.minimumLineHeight = NoteMetrics.line
-                ps.maximumLineHeight = NoteMetrics.line
+                ps.minimumLineHeight = NoteMetrics.paragraphLineHeight
+                ps.maximumLineHeight = NoteMetrics.paragraphLineHeight
                 let wsRange = match.range(at: 1)
                 let markerRange = match.range(at: 2)
                 let ws = nsText.substring(with: wsRange)
@@ -100,15 +108,23 @@ struct MarkdownLists {
                 let task = marker.contains("[")
                 let font = task ? NSFont.systemFont(ofSize: 8) :
                     NSFont.monospacedDigitSystemFont(ofSize: baseFont.pointSize, weight: .regular)
-                let width = HeadingHelpers.textWidth(marker, font: font)
                 let ordered = !task && marker.contains(".")
+                let useBaseFontForTrailingSpace = ordered || task
+                let width: CGFloat
+                if useBaseFontForTrailingSpace, markerRange.length > 1 {
+                    let prefixStr = nsText.substring(with: NSRange(location: markerRange.location, length: markerRange.length - 1))
+                    let spaceStr = nsText.substring(with: NSRange(location: NSMaxRange(markerRange) - 1, length: 1))
+                    width = HeadingHelpers.textWidth(prefixStr, font: font) + HeadingHelpers.textWidth(spaceStr, font: baseFont)
+                } else {
+                    width = HeadingHelpers.textWidth(marker, font: font)
+                }
                 let kern = (NoteMetrics.column - width) / CGFloat(markerRange.length - 1)
                 attributesList.append((markerRange, [
                     .font: font, .foregroundColor: configuration.theme.mutedText
                 ]))
                 let adjustable = NSRange(location: markerRange.location, length: markerRange.length - 1)
                 attributesList.append((adjustable, [.kern: kern]))
-                if ordered {
+                if useBaseFontForTrailingSpace {
                     let space = NSRange(location: NSMaxRange(markerRange) - 1, length: 1)
                     attributesList.append((space, [.font: baseFont]))
                 }
@@ -120,7 +136,8 @@ struct MarkdownLists {
         }
 
         let body = NSMutableParagraphStyle()
-        body.minimumLineHeight = NoteMetrics.line
+        body.minimumLineHeight = NoteMetrics.paragraphLineHeight
+        body.maximumLineHeight = NoteMetrics.paragraphLineHeight
         let scanRanges = scopedRanges ?? [fullRange]
         for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
             let safeRange = NSIntersectionRange(scanRange, fullRange)
@@ -129,7 +146,10 @@ struct MarkdownLists {
             while location < NSMaxRange(safeRange) {
                 let line = nsText.lineRange(for: NSRange(location: location, length: 0))
                 if line.length > 1 || nsText.character(at: location) != 10 {
-                    attributesList.append((line, [.paragraphStyle: body]))
+                    attributesList.append((line, [
+                        .paragraphStyle: body,
+                        .baselineOffset: NoteMetrics.lineBaselineOffset
+                    ]))
                 }
                 location = NSMaxRange(line)
             }
@@ -143,6 +163,24 @@ struct MarkdownLists {
 
     static func handleInsertion(textView: NSTextView, affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard let replacementString = replacementString else { return true }
+
+        let nativeTV = textView as? NativeTextView
+        let isPasting = nativeTV?.isPastingText == true
+        if let recent = nativeTV?.recentListReturn {
+            let isFresh = (ProcessInfo.processInfo.systemUptime - recent.timestamp) <= 0.35
+            nativeTV?.recentListReturn = nil
+            if isFresh,
+               !isPasting,
+               affectedCharRange.length == 0,
+               affectedCharRange.location == recent.caret,
+               replacementString.utf16.count >= 2,
+               imeAtomicListPrefixRegex.firstMatch(
+                   in: replacementString,
+                   range: NSRange(location: 0, length: replacementString.utf16.count)
+               ) != nil {
+                return false
+            }
+        }
 
         // Wrap non-empty selection when typing Markdown inline delimiter characters.
         if affectedCharRange.length > 0,
@@ -166,10 +204,11 @@ struct MarkdownLists {
         }
 
         // Fast path: skip the expensive isInsideCodeBlock scan for ordinary typing.
-        if replacementString.count == 1,
+        // Use UTF-16 length so "\r\n" (single Swift grapheme cluster) is never skipped.
+        if replacementString.utf16.count == 1,
            let ch = replacementString.first,
            ch != "[" && ch != "(" && ch != "{" &&
-           ch != "\t" && ch != "\n" {
+           ch != "\t" && ch != "\n" && ch != "\r" {
             return true
         }
 
@@ -283,13 +322,25 @@ struct MarkdownLists {
         }
 
         // ENTER: code fence completion, blockquote continuation/exit, and list continuation/exit
-        if replacementString == "\n" {
+        let isSingleNewline = replacementString == "\n"
+            || replacementString == "\r"
+            || replacementString == "\r\n"
+        let startsWithNewline = replacementString.utf16.first == 10 || replacementString.utf16.first == 13
+        let isIMENewlineWithListPrefix = !isPasting
+            && !isSingleNewline
+            && startsWithNewline
+            && imeNewlineWithListPrefixRegex.firstMatch(
+                in: replacementString,
+                range: NSRange(location: 0, length: replacementString.utf16.count)
+            ) != nil
+
+        if isSingleNewline || isIMENewlineWithListPrefix {
             let nsText = textView.string as NSString
             let safeLocENTER = min(affectedCharRange.location, nsText.length)
             let currentLineRange = nsText.lineRange(for: NSRange(location: safeLocENTER, length: 0))
             let currentLine = nsText.substring(with: currentLineRange).trimmingCharacters(in: .whitespacesAndNewlines)
 
-            if currentLine.range(of: "^```\\w*$", options: .regularExpression) != nil {
+            if isSingleNewline, currentLine.range(of: "^```\\w*$", options: .regularExpression) != nil {
                 let textBeforeLine = nsText.substring(to: currentLineRange.location)
                 let openingCount = textBeforeLine.components(separatedBy: "```").count - 1
                 let afterLineStart = currentLineRange.location + currentLineRange.length
@@ -319,7 +370,7 @@ struct MarkdownLists {
             let listLine = nsText.substring(with: currentLineRange)
 
             // Blockquote continuation / empty-line exit
-            if let quoteMatch = MarkdownLists.blockquoteRegex.firstMatch(
+            if isSingleNewline, let quoteMatch = MarkdownLists.blockquoteRegex.firstMatch(
                 in: listLine,
                 range: NSRange(location: 0, length: listLine.utf16.count)
             ) {
@@ -444,6 +495,10 @@ struct MarkdownLists {
                 performEdit(textView, replace: edit, with: insertion)
                 textView.breakUndoCoalescing()
                 textView.setSelectedRange(NSRange(location: caret, length: 0))
+                nativeTV?.recentListReturn = (
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    caret: caret
+                )
                 return false
             }
         }

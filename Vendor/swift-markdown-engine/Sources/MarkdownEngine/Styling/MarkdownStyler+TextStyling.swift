@@ -24,13 +24,17 @@ extension MarkdownStyler {
             let headingFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
             let paraRange = ctx.nsText.paragraphRange(for: token.range)
             let headingLineHeight = max(NoteMetrics.line, ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: ctx.layoutBridge)))
+            let headingMetrics = NoteMetrics.lineMetrics(forTargetHeight: headingLineHeight, font: headingFont)
             let headingPara = NSMutableParagraphStyle()
-            headingPara.minimumLineHeight = headingLineHeight
-            headingPara.maximumLineHeight = headingLineHeight
+            headingPara.minimumLineHeight = headingMetrics.paragraphLineHeight
+            headingPara.maximumLineHeight = headingMetrics.paragraphLineHeight
             let beforeEm = ctx.configuration.headings.topSpacingEm(for: level)
             headingPara.paragraphSpacingBefore = headingFont.pointSize * beforeEm
             headingPara.paragraphSpacing = ctx.baseParagraphSpacing
-            attrs.append((paraRange, [.paragraphStyle: headingPara]))
+            attrs.append((paraRange, [
+                .paragraphStyle: headingPara,
+                .baselineOffset: headingMetrics.baselineOffset
+            ]))
 
             if ctx.caretLocation == NSNotFound, token.contentRange.location > token.range.location {
                 let prefix = NSRange(location: token.range.location, length: token.contentRange.location - token.range.location)
