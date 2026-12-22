@@ -25,6 +25,7 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
     var pinnedMinSize: NSSize = .zero
     var pinnedMaxSize: NSSize = .zero
     var isProgrammaticResize = false
+    private(set) var isUserLiveResizing = false
     var onUserResize: ((NSSize) -> Void)?
     var onWindowDidMove: (() -> Void)?
 
@@ -116,10 +117,26 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
         }
     }
 
-    func placeAtNotch(_ frame: NSRect) {
+    func placeAtNotch(_ frame: NSRect, animated: Bool = false, duration: TimeInterval = 0.12) {
         notchFrame = frame
         placementCorrectionAttempts = 0
-        setFrame(frame, display: true)
+        if animated {
+            isProgrammaticResize = true
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().setFrame(frame, display: true)
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.isProgrammaticResize = false
+                }
+            }
+        } else {
+            let wasProgrammatic = isProgrammaticResize
+            isProgrammaticResize = true
+            setFrame(frame, display: true)
+            isProgrammaticResize = wasProgrammatic
+        }
     }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
@@ -223,6 +240,14 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
         }
         checkPlacementAfterLayout()
     }
+    func windowWillStartLiveResize(_ notification: Notification) {
+        isUserLiveResizing = true
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        isUserLiveResizing = false
+    }
+
     func windowDidResize(_ notification: Notification) {
         if isPinnedFloating {
             let clamped = clampedFrameIfPinned(frame)
@@ -237,6 +262,7 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
             }
             return
         }
+        guard !isProgrammaticResize else { return }
         checkPlacementAfterLayout()
     }
 
@@ -467,8 +493,12 @@ final class NotchPanelController: NSObject {
     private var activationRetry: DispatchWorkItem?
     private var settingsCancellables = Set<AnyCancellable>()
     private var floatingAutoFitPending = false
+    private var pendingAutoGrowAllowShrink = true
+    private var pendingAutoGrowEnsureCaret = false
+    private var lastAutoGrowTimestamp: TimeInterval = 0
     private var floatingWidth: CGFloat = NotchPanelController.floatingDefaultWidth
     private var hasManualFloatingHeight = false
+    private var manualFloatingBaselineHeight: CGFloat?
     private struct WindowDragSession {
         enum Origin {
             case dockedNotch(pendingNotchToggle: (point: NSPoint, timestamp: TimeInterval)?)
@@ -503,6 +533,12 @@ final class NotchPanelController: NSObject {
     static let floatingMinHeight: CGFloat = 228
     static let floatingMaxAutoHeight: CGFloat = 520
     static let floatingMaxManualHeight: CGFloat = 860
+    /// ~2 lines of breathing room (2 × 25pt paragraph pitch) below the active caret line.
+    static let autoGrowBottomPadding: CGFloat = 50
+    /// Extra height added on top of `measuredBaseContentHeight` (which already includes 14pt bottom inset).
+    static let autoGrowBottomExtraAboveInset: CGFloat = 36
+    static let autoGrowScreenHeightFraction: CGFloat = 0.70
+    static let autoGrowBottomScreenMargin: CGFloat = 12
     private let startsEventMonitoring: Bool
     private var focusOverlay: FocusOverlayController?
     private let pointerLocationProvider: () -> NSPoint
@@ -635,6 +671,9 @@ final class NotchPanelController: NSObject {
         observePanelMouseEvents()
         observeSettingsChanges()
         observeFloatingContentChanges()
+        editorInteractionState.onEditorContentChanged = { [weak self] hasMarkedText in
+            self?.scheduleAutoGrow(allowShrink: !hasMarkedText, ensureCaretVisible: true)
+        }
         focusTimer.store = store
         if startsEventMonitoring {
             focusOverlay = FocusOverlayController(timer: focusTimer) { [settingsStore] in settingsStore.strings }
@@ -680,6 +719,7 @@ final class NotchPanelController: NSObject {
         clearEdgeDockState()
         let screen = resolveScreen()
         let layout = layout(for: screen)
+        drawerState.dockedHeight = nil
         rebuildContent(layout: layout)
         slashPopupController.hide()
         isExpanded = false
@@ -688,6 +728,7 @@ final class NotchPanelController: NSObject {
         isRevealedForFileDrag = false
         drawerState.isExpanded = false
         drawerState.revealProgress = 0
+        drawerState.dockedHeight = nil
         hotPanel.placeAtNotch(hotFrame(for: layout, on: screen))
         hotPanel.allowsKeyActivation = false
         if startsEventMonitoring && settingsStore.triggerMode != .menuBar {
@@ -730,11 +771,13 @@ final class NotchPanelController: NSObject {
         cancelCollapse()
         isExpanded = true
         isRevealedForFileDrag = false
+        drawerState.dockedHeight = nil
         let didRebuildDrawer = rebuildContentIfNeeded(layout: layout)
         drawerPanel.placeAtNotch(drawerFrame(for: layout, on: screen))
         if didRebuildDrawer {
             hostingView?.layoutSubtreeIfNeeded()
         }
+        editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
         if activate {
             activateEditor()
         } else {
@@ -841,10 +884,12 @@ final class NotchPanelController: NSObject {
             clearEdgeDockState()
             hotPanel.orderOut(nil)
             hasManualFloatingHeight = false
+            manualFloatingBaselineHeight = nil
             drawerState.hasManualFloatingHeight = false
             resetPinnedPanelAttributes()
             withAnimation(animated ? .spring(response: 0.22, dampingFraction: 0.88) : nil) {
                 drawerState.floatingSize = nil
+                drawerState.dockedHeight = nil
                 drawerState.isPinned = false
             }
 
@@ -892,7 +937,9 @@ final class NotchPanelController: NSObject {
         fullScreenSource = nil
         renewDrawerAfterOutsideClick = false
         hasManualFloatingHeight = false
+        manualFloatingBaselineHeight = nil
         drawerState.hasManualFloatingHeight = false
+        drawerState.dockedHeight = nil
         clearNotchSnapHint()
 
         let minFloating = NSSize(width: Self.floatingMinWidth, height: Self.floatingMinHeight)
@@ -1800,9 +1847,11 @@ final class NotchPanelController: NSObject {
         pendingOpeningClick = nil
         fullScreenSource = nil
         hasManualFloatingHeight = false
+        manualFloatingBaselineHeight = nil
         drawerState.hasManualFloatingHeight = false
         drawerState.isPinned = false
         drawerState.floatingSize = nil
+        drawerState.dockedHeight = nil
         drawerState.isNotchSnapTargeted = false
         resetPinnedPanelAttributes()
 
@@ -1870,65 +1919,196 @@ final class NotchPanelController: NSObject {
     func resetFloatingHeightToAutoFit(animated: Bool = true) {
         guard isExpanded && isPinned else { return }
         hasManualFloatingHeight = false
+        manualFloatingBaselineHeight = nil
         drawerState.hasManualFloatingHeight = false
-        updateFloatingHeightToFitContent(animated: animated)
+        updateAutoGrowHeight(allowShrink: true, animated: animated, ensureCaretVisible: false)
     }
 
     func updateFloatingHeightToFitContent(animated: Bool = false) {
-        guard isExpanded && isPinned && !hasManualFloatingHeight else { return }
-        let current = drawerPanel.frame
+        updateAutoGrowHeight(allowShrink: true, animated: animated, ensureCaretVisible: false)
+    }
+
+    private func resolvedDisplayMetricsForPanel() -> DisplayMetrics {
+        let displays = currentDisplays()
+        if !displays.isEmpty {
+            if isPinned {
+                let center = NSPoint(x: drawerPanel.frame.midX, y: drawerPanel.frame.midY)
+                if let byCenter = NotchGeometry.screenContaining(point: center, in: displays) {
+                    return byCenter
+                }
+            }
+            if let activeID = activeExpandedDisplayID,
+               let matched = displays.first(where: { $0.displayID == activeID }) {
+                return matched
+            }
+            if let screenID = drawerPanel.screen?.displayID,
+               let matched = displays.first(where: { $0.displayID == screenID }) {
+                return matched
+            }
+            return displays[0]
+        }
         let screen = drawerPanel.screen ?? activeExpandedScreen() ?? resolveScreen()
-        let desiredHeight = desiredFloatingHeight(forWidth: current.width, on: screen)
-        guard abs(desiredHeight - current.height) > 2 else { return }
-
-        var nextFrame = current
-        nextFrame.size.height = desiredHeight
-        nextFrame.origin.y = current.maxY - desiredHeight
-        if isRightEdgeDocked, let display = resolvedDockedEdgeDisplay() {
-            nextFrame = NotchGeometry.edgeDockedPanelFrame(
-                verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-                panelSize: NSSize(width: current.width, height: desiredHeight),
-                revealed: true,
-                in: display
-            )
-        } else if let screen {
-            let minY = screen.visibleFrame.minY + 12
-            if nextFrame.origin.y < minY {
-                nextFrame.origin.y = minY
-            }
+        if let metrics = screen?.displayMetrics {
+            return metrics
         }
-
-        drawerState.floatingSize = nextFrame.size
-        applyProgrammaticFloatingFrame(nextFrame, animated: animated && startsEventMonitoring)
-        slashPopupController.sync()
+        let fallbackFrame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return DisplayMetrics(
+            displayID: 0,
+            frame: fallbackFrame,
+            visibleFrame: fallbackFrame,
+            measuredNotchSize: .zero,
+            isBuiltIn: true,
+            isMain: true
+        )
     }
 
-    private func applyProgrammaticFloatingFrame(_ frame: NSRect, animated: Bool) {
-        drawerPanel.isProgrammaticResize = true
-        defer { drawerPanel.isProgrammaticResize = false }
-        if animated {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.20
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                drawerPanel.animator().setFrame(frame, display: true)
-            }
-        } else {
-            drawerPanel.setFrame(frame, display: true)
-        }
-    }
-
-    private func desiredFloatingHeight(forWidth width: CGFloat, on screen: NSScreen?) -> CGFloat {
+    private func autoGrowChromeHeight(isPinned: Bool, layout: NotchLayout) -> CGFloat {
         let isShelfVisible = workspaceState.isShelfDropTargeted || !fileShelfStore.items.isEmpty
         let shelfContribution: CGFloat = isShelfVisible
             ? (NotebookContentLayoutMetrics.fileShelfHeight + NotebookContentLayoutMetrics.shelfSpacing + 8)
             : 0
-        let chromeHeight: CGFloat = NoteDotsStyle.floatingTopInset
+        let topPadding = isPinned ? NoteDotsStyle.floatingTopInset : (layout.compactSize.height + 2)
+        return topPadding
             + NotebookContentLayoutMetrics.toolbarHeight
             + NotebookContentLayoutMetrics.editorSpacing
             + NotebookContentLayoutMetrics.markdownSeparatorHeight
             + NotebookContentLayoutMetrics.markdownToolbarHeight
             + shelfContribution
+    }
 
+    private func updateAutoGrowHeight(
+        allowShrink: Bool,
+        animated: Bool,
+        ensureCaretVisible: Bool,
+        shrinkOnly: Bool = false
+    ) {
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+
+        let current = drawerPanel.frame
+        let display = resolvedDisplayMetricsForPanel()
+        let activeLayout = NotchGeometry.layout(
+            screenFrame: display.frame,
+            visibleFrame: display.visibleFrame,
+            measuredNotchSize: display.measuredNotchSize,
+            sizePreference: settingsStore.drawerSizePreference
+        )
+
+        let targetWidth = isPinned ? current.width : activeLayout.expandedSize.width
+        let chromeHeight = autoGrowChromeHeight(isPinned: isPinned, layout: activeLayout)
+        let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
+        let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: targetWidth)
+        let baseContentHeight: CGFloat
+        if let measuredTextHeight, abs(current.width - targetWidth) <= 2 {
+            baseContentHeight = max(measuredTextHeight, 44)
+        } else {
+            baseContentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
+        }
+
+        let desiredEditorHeight = max(
+            baseContentHeight + Self.autoGrowBottomExtraAboveInset,
+            NotebookContentLayoutMetrics.minimumTextEditorHeight
+        )
+        let rawDesiredHeight = ceil(chromeHeight + desiredEditorHeight)
+
+        let baselineHeight: CGFloat = isPinned
+            ? (manualFloatingBaselineHeight ?? Self.floatingMinHeight)
+            : activeLayout.expandedSize.height
+
+        let screenCap = floor(display.visibleFrame.height * Self.autoGrowScreenHeightFraction)
+        let topY = isPinned ? current.maxY : (display.frame.maxY + activeLayout.expandedTopOffset)
+        let availableDownward = floor(topY - (display.visibleFrame.minY + Self.autoGrowBottomScreenMargin))
+        let ceiling = min(screenCap, availableDownward)
+        let maxAutoHeight = max(baselineHeight, ceiling)
+
+        var targetHeight = min(max(rawDesiredHeight, baselineHeight), maxAutoHeight)
+        if !allowShrink {
+            targetHeight = max(current.height, targetHeight)
+        }
+        if shrinkOnly {
+            targetHeight = min(current.height, targetHeight)
+        }
+
+        let didChangeHeight = abs(targetHeight - current.height) > 2
+        if didChangeHeight {
+            let now = ProcessInfo.processInfo.systemUptime
+            let isRapidRepeat = (now - lastAutoGrowTimestamp) < 0.16
+            lastAutoGrowTimestamp = now
+            let shouldAnimate = animated
+                && startsEventMonitoring
+                && !editorInteractionState.hasMarkedText()
+                && !isRapidRepeat
+
+            if isPinned {
+                let effectiveMaxHeight = max(Self.floatingMaxManualHeight, screenCap)
+                if drawerPanel.pinnedMaxSize.height < effectiveMaxHeight {
+                    drawerPanel.pinnedMaxSize.height = effectiveMaxHeight
+                    drawerPanel.maxSize.height = effectiveMaxHeight
+                    drawerPanel.contentMaxSize.height = effectiveMaxHeight
+                }
+                let originX = isRightEdgeDocked
+                    ? floor(display.frame.maxX - current.width)
+                    : current.origin.x
+                let nextFrame = NSRect(
+                    x: originX,
+                    y: current.maxY - targetHeight,
+                    width: current.width,
+                    height: targetHeight
+                )
+                drawerState.floatingSize = nextFrame.size
+                applyProgrammaticFloatingFrame(nextFrame, animated: shouldAnimate, duration: 0.12)
+            } else {
+                let nextFrame = NotchGeometry.topCenteredFrame(
+                    for: NSSize(width: activeLayout.expandedSize.width, height: targetHeight),
+                    topY: topY,
+                    in: display.frame
+                )
+                drawerState.dockedHeight = abs(targetHeight - baselineHeight) <= 1 ? nil : targetHeight
+                drawerPanel.placeAtNotch(nextFrame, animated: shouldAnimate, duration: 0.12)
+            }
+            hostingView?.layoutSubtreeIfNeeded()
+            slashPopupController.sync()
+        }
+
+        if ensureCaretVisible {
+            editorInteractionState.ensureCaretVisible(
+                bottomPadding: Self.autoGrowBottomPadding,
+                searchingIn: hostingView
+            )
+            slashPopupController.sync()
+        }
+    }
+
+    private func applyProgrammaticFloatingFrame(
+        _ frame: NSRect,
+        animated: Bool,
+        duration: TimeInterval = 0.20
+    ) {
+        drawerPanel.isProgrammaticResize = true
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                drawerPanel.animator().setFrame(frame, display: true)
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.drawerPanel.isProgrammaticResize = false
+                }
+            }
+        } else {
+            drawerPanel.setFrame(frame, display: true)
+            drawerPanel.isProgrammaticResize = false
+        }
+    }
+
+    private func desiredFloatingHeight(forWidth width: CGFloat, on screen: NSScreen?) -> CGFloat {
+        let display = screen?.displayMetrics ?? resolvedDisplayMetricsForPanel()
+        let activeLayout = NotchGeometry.layout(
+            screenFrame: display.frame,
+            visibleFrame: display.visibleFrame,
+            measuredNotchSize: display.measuredNotchSize,
+            sizePreference: settingsStore.drawerSizePreference
+        )
+        let chromeHeight = autoGrowChromeHeight(isPinned: true, layout: activeLayout)
         let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
         let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: width)
         let contentHeight: CGFloat
@@ -1938,12 +2118,10 @@ final class NotchPanelController: NSObject {
             contentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
         }
 
-        let maxAutoHeight = min(
-            Self.floatingMaxAutoHeight,
-            (screen?.visibleFrame.height ?? 900) * 0.65
-        )
-        let minimum = Self.floatingMinHeight
-        return min(max(ceil(chromeHeight + contentHeight + 8), minimum), max(minimum, floor(maxAutoHeight)))
+        let maxAutoHeight = floor(display.visibleFrame.height * Self.autoGrowScreenHeightFraction)
+        let baseline = manualFloatingBaselineHeight ?? Self.floatingMinHeight
+        let desired = ceil(chromeHeight + contentHeight + Self.autoGrowBottomExtraAboveInset)
+        return min(max(desired, baseline), max(baseline, maxAutoHeight))
     }
 
     private func estimatedTextHeight(for text: String, containerWidth: CGFloat) -> CGFloat {
@@ -1957,40 +2135,78 @@ final class NotchPanelController: NSObject {
             let count = max(1, line.count)
             totalVisualLines += max(1, Int(ceil(Double(count) / Double(charsPerLine))))
         }
-        let lineHeight: CGFloat = 24
+        let lineHeight: CGFloat = 25
         return CGFloat(max(1, totalVisualLines)) * lineHeight + 28
     }
 
-    private func scheduleFloatingAutoFit() {
-        guard isExpanded && isPinned && !hasManualFloatingHeight else { return }
+    private func scheduleAutoGrow(allowShrink: Bool, ensureCaretVisible: Bool) {
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+        if ensureCaretVisible {
+            pendingAutoGrowEnsureCaret = true
+        }
+        if !allowShrink {
+            pendingAutoGrowAllowShrink = false
+        }
         guard !floatingAutoFitPending else { return }
         floatingAutoFitPending = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.floatingAutoFitPending = false
-            self.updateFloatingHeightToFitContent(animated: false)
+            let shouldAllowShrink = self.pendingAutoGrowAllowShrink && !self.editorInteractionState.hasMarkedText()
+            let shouldEnsureCaret = self.pendingAutoGrowEnsureCaret
+            self.pendingAutoGrowAllowShrink = true
+            self.pendingAutoGrowEnsureCaret = false
+            self.updateAutoGrowHeight(
+                allowShrink: shouldAllowShrink,
+                animated: shouldAllowShrink,
+                ensureCaretVisible: shouldEnsureCaret
+            )
         }
+    }
+
+    private func scheduleFloatingAutoFit() {
+        guard isExpanded && isPinned else { return }
+        scheduleAutoGrow(allowShrink: !editorInteractionState.hasMarkedText(), ensureCaretVisible: false)
     }
 
     private func observeFloatingContentChanges() {
         store.$tabs
             .dropFirst()
             .sink { [weak self] _ in
-                self?.scheduleFloatingAutoFit()
+                guard let self, self.isExpanded, self.isPinned else { return }
+                self.scheduleAutoGrow(
+                    allowShrink: !self.editorInteractionState.hasMarkedText(),
+                    ensureCaretVisible: false
+                )
             }
             .store(in: &settingsCancellables)
 
         store.$activeTabID
             .dropFirst()
             .sink { [weak self] _ in
-                self?.scheduleFloatingAutoFit()
+                guard let self, self.isExpanded else { return }
+                if self.isPinned {
+                    self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
+                } else if self.drawerState.dockedHeight != nil {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.updateAutoGrowHeight(
+                            allowShrink: true,
+                            animated: true,
+                            ensureCaretVisible: false,
+                            shrinkOnly: true
+                        )
+                    }
+                }
             }
             .store(in: &settingsCancellables)
 
         fileShelfStore.$items
             .dropFirst()
             .sink { [weak self] _ in
-                self?.scheduleFloatingAutoFit()
+                guard let self, self.isExpanded else { return }
+                if self.isPinned || self.drawerState.dockedHeight != nil {
+                    self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
+                }
             }
             .store(in: &settingsCancellables)
     }
@@ -1998,20 +2214,22 @@ final class NotchPanelController: NSObject {
     private func handleFloatingUserResize(to newSize: NSSize) {
         guard isPinned else { return }
         let clampedWidth = min(max(newSize.width, Self.floatingMinWidth), Self.floatingMaxWidth)
+        let clampedHeight = max(newSize.height, Self.floatingMinHeight)
         let previousSize = drawerState.floatingSize ?? newSize
         let widthChanged = abs(clampedWidth - previousSize.width) > 1.5
-        let heightChanged = abs(newSize.height - previousSize.height) > 1.5
+        let heightChanged = abs(clampedHeight - previousSize.height) > 1.5
 
         if widthChanged {
             floatingWidth = clampedWidth
         }
         if heightChanged {
+            manualFloatingBaselineHeight = clampedHeight
             hasManualFloatingHeight = true
             drawerState.hasManualFloatingHeight = true
         }
-        drawerState.floatingSize = NSSize(width: clampedWidth, height: max(newSize.height, Self.floatingMinHeight))
+        drawerState.floatingSize = NSSize(width: clampedWidth, height: clampedHeight)
 
-        if widthChanged && !hasManualFloatingHeight {
+        if widthChanged && !hasManualFloatingHeight && !drawerPanel.isUserLiveResizing {
             scheduleFloatingAutoFit()
         }
         slashPopupController.sync()
@@ -2081,10 +2299,14 @@ final class NotchPanelController: NSObject {
         fullScreenSource = nil
         if drawerState.isPinned {
             hasManualFloatingHeight = false
+            manualFloatingBaselineHeight = nil
             drawerState.hasManualFloatingHeight = false
             drawerState.isPinned = false
             drawerState.floatingSize = nil
             resetPinnedPanelAttributes()
+        }
+        if !animated {
+            drawerState.dockedHeight = nil
         }
         guard isExpanded else { return }
         cancelCollapse()
@@ -2112,6 +2334,7 @@ final class NotchPanelController: NSObject {
             guard let self else { return }
             guard !self.isExpanded, self.presentationGeneration == generation else { return }
             self.activeExpandedDisplayID = nil
+            self.drawerState.dockedHeight = nil
             let screen = self.resolveScreen()
             let layout = self.layout(for: screen)
             self.activeHotDisplayID = screen?.displayID
@@ -2841,6 +3064,7 @@ final class NotchPanelController: NSObject {
         }
 
         let layout = layout(for: screen)
+        drawerState.dockedHeight = nil
         rebuildContent(layout: layout)
 
         if isExpanded {
@@ -2858,6 +3082,7 @@ final class NotchPanelController: NSObject {
     private func applyDrawerSizeChange(sizePreference: DrawerSizePreference) {
         let screen = isExpanded ? activeExpandedScreen() : resolveScreen()
         let layout = layout(for: screen, sizePreference: sizePreference)
+        drawerState.dockedHeight = nil
         rebuildContent(layout: layout)
 
         if isExpanded && isPinned {

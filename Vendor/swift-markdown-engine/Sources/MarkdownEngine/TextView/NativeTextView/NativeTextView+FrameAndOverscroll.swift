@@ -141,11 +141,144 @@ extension NativeTextView {
             return true
         }
     }
+    /// Computes the vertical bounds of the active caret (or IME marked text) in textView coordinates.
+    func caretLineRectInTextView() -> CGRect? {
+        guard let textLayoutManager,
+              let tcs = textLayoutManager.textContentManager as? NSTextContentStorage else {
+            return nil
+        }
+        let ns = string as NSString
+        let fullLength = ns.length
+        let insetY = textContainerInset.height
+        let insetX = textContainerInset.width
+        let defaultLineHeight = max(NoteMetrics.line, 19)
+
+        if fullLength == 0 {
+            return CGRect(x: insetX, y: insetY, width: 1, height: defaultLineHeight)
+        }
+
+        let targetRange: NSRange
+        if hasMarkedText(), markedRange().location != NSNotFound {
+            let marked = markedRange()
+            let loc = min(max(0, marked.location), fullLength)
+            let len = min(max(0, marked.length), fullLength - loc)
+            targetRange = NSRange(location: loc, length: len)
+        } else {
+            let sel = selectedRange()
+            let caretLoc = min(max(0, NSMaxRange(sel)), fullLength)
+            targetRange = NSRange(location: caretLoc, length: 0)
+        }
+
+        // Trailing newline: TextKit 2 may place a zero-length end segment on the previous line;
+        // inspect the extra-line fragment or advance past the last text line.
+        if targetRange.length == 0,
+           targetRange.location == fullLength,
+           ns.character(at: fullLength - 1) == 0x0A,
+           let trailingLoc = tcs.location(tcs.documentRange.location, offsetBy: fullLength - 1) {
+            var resolved: CGRect?
+            textLayoutManager.enumerateTextLayoutFragments(
+                from: trailingLoc,
+                options: [.ensuresLayout, .ensuresExtraLineFragment]
+            ) { fragment in
+                if let extraLine = fragment.textLineFragments.last, extraLine.characterRange.length == 0 {
+                    let topY = fragment.layoutFragmentFrame.origin.y + extraLine.typographicBounds.minY + insetY
+                    let h = max(extraLine.typographicBounds.height, defaultLineHeight)
+                    resolved = CGRect(x: insetX, y: topY, width: 1, height: h)
+                    return false
+                }
+                if let lastTextLine = fragment.textLineFragments.last(where: { $0.characterRange.length > 0 })
+                    ?? fragment.textLineFragments.last {
+                    let lineMaxY = fragment.layoutFragmentFrame.origin.y + lastTextLine.typographicBounds.maxY
+                    let style = textStorage?.attribute(.paragraphStyle, at: fullLength - 1, effectiveRange: nil) as? NSParagraphStyle
+                    let topY = lineMaxY + (style?.paragraphSpacing ?? 0) + (style?.lineSpacing ?? 0) + insetY
+                    resolved = CGRect(x: insetX, y: topY, width: 1, height: defaultLineHeight)
+                }
+                return false
+            }
+            if let resolved {
+                return resolved
+            }
+        }
+
+        let queryRange: NSRange
+        if targetRange.length > 0 {
+            queryRange = targetRange
+        } else if targetRange.location > 0 {
+            queryRange = NSRange(location: targetRange.location - 1, length: 1)
+        } else {
+            queryRange = NSRange(location: 0, length: 0)
+        }
+
+        guard let start = tcs.location(tcs.documentRange.location, offsetBy: queryRange.location),
+              let end = tcs.location(start, offsetBy: queryRange.length),
+              let textRange = NSTextRange(location: start, end: end) else {
+            return nil
+        }
+
+        textLayoutManager.ensureLayout(for: textRange)
+        var unionRect = CGRect.null
+        textLayoutManager.enumerateTextSegments(
+            in: textRange,
+            type: .standard,
+            options: [.rangeNotRequired]
+        ) { _, segmentRect, _, _ in
+            unionRect = unionRect.isNull ? segmentRect : unionRect.union(segmentRect)
+            return true
+        }
+        guard !unionRect.isNull else { return nil }
+        let origin = textContainerOrigin
+        return CGRect(
+            x: unionRect.origin.x + origin.x,
+            y: unionRect.origin.y + origin.y,
+            width: max(unionRect.width, 1),
+            height: max(unionRect.height, defaultLineHeight)
+        )
+    }
+
+    /// Scrolls the enclosing scroll view only if needed so the active caret/marked line is fully visible
+    /// with `bottomPadding` points of breathing room above the bottom edge.
+    func ensureCaretVisible(bottomPadding: CGFloat, topPadding: CGFloat = 12) {
+        guard let scrollView = enclosingScrollView else { return }
+        recalcOverscroll(for: scrollView, debugTag: "ensureCaretVisible")
+        guard let caretRect = caretLineRectInTextView() else { return }
+
+        let clipView = scrollView.contentView
+        let visibleBounds = clipView.bounds
+        let visibleHeight = visibleBounds.height
+        guard visibleHeight > 0 else { return }
+
+        let minY = -scrollView.contentInsets.top
+        let maxY = max(minY, scrollableContentHeight - visibleHeight)
+        var targetY = visibleBounds.origin.y
+
+        if caretRect.maxY + bottomPadding > visibleBounds.maxY {
+            targetY = min(maxY, caretRect.maxY + bottomPadding - visibleHeight)
+        } else if caretRect.minY - topPadding < visibleBounds.minY {
+            targetY = max(minY, caretRect.minY - topPadding)
+        }
+
+        targetY = min(max(targetY, minY), maxY)
+        guard abs(targetY - visibleBounds.origin.y) > 0.5 else { return }
+        clipView.scroll(to: NSPoint(x: visibleBounds.origin.x, y: targetY))
+        scrollView.reflectScrolledClipView(clipView)
+    }
 }
 
 public extension NSTextView {
     /// Returns the laid-out TextKit 2 content height when this text view is backed by MarkdownEngine.
     func markdownMeasuredContentHeight(minimumHeight: CGFloat = 22) -> CGFloat? {
         (self as? NativeTextView)?.measuredBaseContentHeight(minimumHeight: minimumHeight)
+    }
+
+    /// Refreshes scrollable content geometry and bottom overscroll without mutating text storage or IME state.
+    func markdownRefreshScrollableGeometry() {
+        guard let native = self as? NativeTextView,
+              let scrollView = native.enclosingScrollView else { return }
+        native.recalcOverscroll(for: scrollView, debugTag: "markdownRefreshScrollableGeometry")
+    }
+
+    /// Ensures the active caret (or IME marked text) stays visible with bottom breathing room.
+    func markdownEnsureCaretVisible(bottomPadding: CGFloat, topPadding: CGFloat = 12) {
+        (self as? NativeTextView)?.ensureCaretVisible(bottomPadding: bottomPadding, topPadding: topPadding)
     }
 }

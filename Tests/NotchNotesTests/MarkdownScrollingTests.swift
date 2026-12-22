@@ -51,8 +51,10 @@ final class MarkdownScrollingTests: XCTestCase {
         let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -150, wheel2: 0, wheel3: 0))
         hit.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-        let bottom = max(0, editor.measuredBaseContentHeight(minimumHeight: 18) - scroll.contentView.bounds.height)
-        XCTAssertEqual(scroll.contentView.bounds.origin.y, bottom, accuracy: 1, "The last line must be reachable")
+        let minBottom = max(0, editor.measuredBaseContentHeight(minimumHeight: 18) - scroll.contentView.bounds.height)
+        let expectedBottom = max(0, editor.scrollableContentHeight - scroll.contentView.bounds.height)
+        XCTAssertGreaterThanOrEqual(expectedBottom, minBottom)
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, expectedBottom, accuracy: 1, "The last line must be reachable")
         let firstTab = store.activeTabID
         let shortTab = store.addTab(text: "short", select: false)
         let longTab = store.addTab(text: (1...80).map { "- [ ] Another task \($0)" }.joined(separator: "\n"), select: false)
@@ -70,7 +72,9 @@ final class MarkdownScrollingTests: XCTestCase {
             if id == longTab.id {
                 XCTAssertGreaterThan(currentScroll.contentView.bounds.minY, 0, "A longer tab must also scroll")
             } else {
-                let expectedBottom = max(0, currentEditor.measuredBaseContentHeight(minimumHeight: 18) - currentScroll.contentView.bounds.height)
+                let minBottom = max(0, currentEditor.measuredBaseContentHeight(minimumHeight: 18) - currentScroll.contentView.bounds.height)
+                let expectedBottom = max(0, currentEditor.scrollableContentHeight - currentScroll.contentView.bounds.height)
+                XCTAssertGreaterThanOrEqual(expectedBottom, minBottom)
                 XCTAssertEqual(currentScroll.contentView.bounds.minY, expectedBottom, accuracy: 1, "Must reach the last line after switching tabs")
             }
             let up = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 10000, wheel2: 0, wheel3: 0))

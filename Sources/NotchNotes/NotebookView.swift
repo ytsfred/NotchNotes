@@ -53,7 +53,13 @@ private enum WarmInkEditorConfigCache {
                 spacingFactor: 0,
                 lineHeightExtraSpacing: 0
             ),
-            overscroll: OverscrollPolicy(percent: 0, maxPoints: 0, minPoints: 0),
+            overscroll: OverscrollPolicy(
+                percent: 0.25,
+                maxPoints: 56,
+                minPoints: 56,
+                activationStartFraction: 0.95,
+                activationRangeFraction: 0.05
+            ),
             dragSelection: DragSelectionPolicy(movementThreshold: 8, edgeTriggerDistance: 8, scrollStepPerTick: 4, ticksPerSecond: 30),
             scrollers: .vertical,
             textInsets: TextInsets(horizontal: 20, vertical: 14)
@@ -165,6 +171,7 @@ final class DrawerState: ObservableObject {
     @Published var revealProgress: CGFloat = 0
     @Published var isPinned = false
     @Published var floatingSize: CGSize? = nil
+    @Published var dockedHeight: CGFloat? = nil
     @Published var hasManualFloatingHeight = false
     @Published var isNotchSnapTargeted = false
     @Published var isRightEdgeDocked = false
@@ -190,7 +197,13 @@ struct NotebookView: View {
     var onWindowDragEnd: ((NSEvent) -> Void)? = nil
 
     private var activeSize: CGSize {
-        drawerState.floatingSize ?? layout.expandedSize
+        if drawerState.isPinned {
+            return drawerState.floatingSize ?? layout.expandedSize
+        }
+        if let dockedHeight = drawerState.dockedHeight {
+            return CGSize(width: layout.expandedSize.width, height: dockedHeight)
+        }
+        return layout.expandedSize
     }
 
     var body: some View {
@@ -199,12 +212,15 @@ struct NotebookView: View {
         // closure can otherwise retain the previous docked layout.
         let targetSize = activeSize
         let isPinned = drawerState.isPinned
+        let revealProgress = drawerState.revealProgress
         let isNotchSnapTargeted = drawerState.isNotchSnapTargeted
         let isRightEdgeDocked = drawerState.isRightEdgeDocked
         let isRightEdgeDockTargeted = drawerState.isRightEdgeDockTargeted
         let highlightedNoteID = drawerState.highlightedNoteID
         GeometryReader { proxy in
-            let live = isPinned && proxy.size.width > 1 && proxy.size.height > 1
+            let live = (isPinned || (revealProgress >= 0.999 && abs(proxy.size.width - targetSize.width) <= 1))
+                && proxy.size.width > 1
+                && proxy.size.height > 1
             drawerView(
                 size: live ? proxy.size : targetSize,
                 isPinned: isPinned,

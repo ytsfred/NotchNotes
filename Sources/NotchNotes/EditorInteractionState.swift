@@ -57,6 +57,7 @@ final class EditorInteractionState: ObservableObject {
     @Published private(set) var isDraggingSelection = false
     var onSelectionChange: ((NSRange) -> Void)?
     var onEditorSnapshotChange: (((text: String, selectedRange: NSRange, hasMarkedText: Bool)) -> Void)?
+    var onEditorContentChanged: ((_ hasMarkedText: Bool) -> Void)?
     var onViewportScroll: (() -> Void)?
     var onSlashSessionDidUpdate: (() -> Void)?
     var onEditorFocusLost: (() -> Void)?
@@ -69,6 +70,7 @@ final class EditorInteractionState: ObservableObject {
     private weak var observedClipView: NSClipView?
     nonisolated(unsafe) private var selectionObserver: NSObjectProtocol?
     nonisolated(unsafe) private var textChangeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var markedTextStorageObserver: NSObjectProtocol?
     nonisolated(unsafe) private var clipBoundsObserver: NSObjectProtocol?
     nonisolated(unsafe) private var shortcutObserver: NSObjectProtocol?
     private var didStartInEditor = false
@@ -89,6 +91,9 @@ final class EditorInteractionState: ObservableObject {
         }
         if let textChangeObserver {
             NotificationCenter.default.removeObserver(textChangeObserver)
+        }
+        if let markedTextStorageObserver {
+            NotificationCenter.default.removeObserver(markedTextStorageObserver)
         }
         if let clipBoundsObserver {
             NotificationCenter.default.removeObserver(clipBoundsObserver)
@@ -145,11 +150,33 @@ final class EditorInteractionState: ObservableObject {
         focusAttemptsRemaining = 0
     }
 
+    func attachToEditorIfNeeded(searchingIn rootView: NSView?) {
+        if let textView {
+            observeEditorNotifications(in: textView)
+            return
+        }
+        refreshTextView(searchingIn: rootView)
+    }
+
     func measuredContentHeight(searchingIn rootView: NSView? = nil) -> CGFloat? {
         if let rootView {
             refreshTextView(searchingIn: rootView)
         }
         return textView?.markdownMeasuredContentHeight(minimumHeight: 22)
+    }
+
+    func refreshScrollableGeometry(searchingIn rootView: NSView? = nil) {
+        if let rootView {
+            refreshTextView(searchingIn: rootView)
+        }
+        textView?.markdownRefreshScrollableGeometry()
+    }
+
+    func ensureCaretVisible(bottomPadding: CGFloat, searchingIn rootView: NSView? = nil) {
+        if let rootView {
+            refreshTextView(searchingIn: rootView)
+        }
+        textView?.markdownEnsureCaretVisible(bottomPadding: bottomPadding)
     }
 
     func requestFocus(searchingIn rootView: NSView?) {
@@ -492,6 +519,9 @@ final class EditorInteractionState: ObservableObject {
         if let textChangeObserver {
             NotificationCenter.default.removeObserver(textChangeObserver)
         }
+        if let markedTextStorageObserver {
+            NotificationCenter.default.removeObserver(markedTextStorageObserver)
+        }
 
         observedSelectionTextView = textView
         selectionObserver = NotificationCenter.default.addObserver(
@@ -514,6 +544,9 @@ final class EditorInteractionState: ObservableObject {
                 if !self.isApplyingRestoredSelection,
                    let snapshot = self.currentEditorSnapshot() {
                     self.onEditorSnapshotChange?(snapshot)
+                    if snapshot.hasMarkedText {
+                        self.onEditorContentChanged?(true)
+                    }
                 }
             }
             if Thread.isMainThread {
@@ -533,12 +566,36 @@ final class EditorInteractionState: ObservableObject {
                 self.cancelPendingSelectionRestore()
                 if let snapshot = self.currentEditorSnapshot() {
                     self.onEditorSnapshotChange?(snapshot)
+                    self.onEditorContentChanged?(snapshot.hasMarkedText)
                 }
             }
             if Thread.isMainThread {
                 MainActor.assumeIsolated(handleChange)
             } else {
                 Task { @MainActor in handleChange() }
+            }
+        }
+
+        if let textStorage = textView.textStorage {
+            markedTextStorageObserver = NotificationCenter.default.addObserver(
+                forName: NSTextStorage.didProcessEditingNotification,
+                object: textStorage,
+                queue: nil
+            ) { [weak self, weak textView] notification in
+                guard let storage = notification.object as? NSTextStorage,
+                      storage.editedMask.contains(.editedCharacters) else {
+                    return
+                }
+                let handleMarkedEdit: @MainActor () -> Void = {
+                    guard let self, let textView, !self.isApplyingRestoredSelection else { return }
+                    guard textView.hasMarkedText() else { return }
+                    self.onEditorContentChanged?(true)
+                }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated(handleMarkedEdit)
+                } else {
+                    Task { @MainActor in handleMarkedEdit() }
+                }
             }
         }
     }
@@ -1106,6 +1163,7 @@ final class EditorInteractionState: ObservableObject {
         }
 
         textView = freshTextView
+        observeEditorNotifications(in: freshTextView)
     }
 
     private func resetDragState() {
