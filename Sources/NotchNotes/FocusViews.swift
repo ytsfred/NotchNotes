@@ -94,6 +94,9 @@ struct FocusMenu: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                // AppKit menu buttons impose their own label tint.
+                .opacity(0.01)
+                .overlay { icon.fixedSize().allowsHitTesting(false).accessibilityHidden(true) }
             } else {
                 Button {
                     timer.start(title: subject, noteID: store.activeTabID)
@@ -118,6 +121,7 @@ struct FocusMenu: View {
             }
         }
         .foregroundStyle(timer.active ? timer.color(in: palette) : palette.foreground(0.76))
+        .drawingGroup()
         .padding(.horizontal, 6)
         .frame(height: 26)
         .contentShape(Rectangle())

@@ -1102,6 +1102,7 @@ struct MarkdownShortcutToolbar: View {
                         editorInteractionState.applyMarkdownCommand(command)
                     } label: {
                         MarkdownCommandLabel(command: command)
+                            .drawingGroup()
                             .frame(width: 24, height: 22)
                             .contentShape(Rectangle())
                     }
