@@ -81,7 +81,8 @@ struct ListEnterFixture {
     static func make(
         text: String,
         theme: AppearanceMode = .dark,
-        size: NSSize? = nil
+        size: NSSize? = nil,
+        usePanel: Bool = false
     ) throws -> ListEnterFixture {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ListEnter-\(UUID().uuidString)", isDirectory: true)
@@ -122,7 +123,15 @@ struct ListEnterFixture {
         .frame(width: frameSize.width, height: frameSize.height)
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: frameSize)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let window: NSWindow
+        if usePanel {
+            let panel = NotchPanel()
+            panel.allowsKeyActivation = true
+            panel.setFrame(host.frame, display: false)
+            window = panel
+        } else {
+            window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        }
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))

@@ -1,5 +1,5 @@
 import AppKit
-import MarkdownEngine
+@testable import MarkdownEngine
 import XCTest
 @testable import NotchNotes
 
@@ -78,5 +78,87 @@ final class ListReturnTests: XCTestCase {
         tv.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         XCTAssertFalse(tv.hasMarkedText())
         XCTAssertEqual(tv.string, "- [ ] 好")
+    }
+
+    private func saveAfterShot(_ host: NSView?, name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["NOTCH_RETURN_AFTER_DIR"], let host else { return }
+        let url = URL(fileURLWithPath: dir, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        host.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        try data.write(to: url.appendingPathComponent(name + ".png"))
+    }
+
+    func testSelectionInsideTaskPrefixReturnDoesNotLeaveBulletDot() throws {
+        let f = try ListEnterFixture.make(text: "# 1111\n\n- [ ] 好的好的好的\n- [ ] 大家都觉得电话\n- [ ] 大家觉得基督教", usePanel: true)
+        defer { f.cleanup() }
+        let tv = try XCTUnwrap(f.textView())
+        f.window.makeFirstResponder(tv)
+        let lineStart = (tv.string as NSString).range(of: "- [ ] 大家觉得基督教").location
+
+        // Selection starting inside `[ ]` and covering the rest of the line must not slice `- [ ] ` into `- `.
+        tv.setSelectedRange(NSRange(location: lineStart + 2, length: 11))
+        f.spin(0.05)
+        f.pressReturn(tv)
+        f.spin(0.08)
+        XCTAssertEqual(tv.string, "# 1111\n\n- [ ] 好的好的好的\n- [ ] 大家都觉得电话\n- [ ] \n- [ ] ")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: lineStart + 13, length: 0))
+        var dots = 0
+        tv.textStorage?.enumerateAttribute(.bulletDot, in: NSRange(location: 0, length: (tv.string as NSString).length)) { v, _, _ in
+            if (v as? Bool) == true { dots += 1 }
+        }
+        XCTAssertEqual(dots, 0)
+        try saveAfterShot(f.window.contentView, name: "fixed-prefix-selection-return")
+
+        // Selection contained entirely inside `[ ]` inserts an empty task above without splitting the prefix.
+        let f2 = try ListEnterFixture.make(text: "- [ ] 大家觉得基督教", usePanel: true)
+        defer { f2.cleanup() }
+        let tv2 = try XCTUnwrap(f2.textView())
+        f2.window.makeFirstResponder(tv2)
+        tv2.setSelectedRange(NSRange(location: 2, length: 3))
+        f2.spin(0.05)
+        f2.pressReturn(tv2)
+        f2.spin(0.08)
+        XCTAssertEqual(tv2.string, "- [ ] \n- [ ] 大家觉得基督教")
+        XCTAssertEqual(tv2.selectedRange(), NSRange(location: 6, length: 0))
+    }
+
+    func testTypingAttributesDoNotLeakBulletDotOrKernIntoIMEComposition() throws {
+        let doc = "- [ ] 大家觉得基督教\n\n- 几点几点到家"
+        let f = try ListEnterFixture.make(text: doc, usePanel: true)
+        defer { f.cleanup() }
+        let tv = try XCTUnwrap(f.textView())
+        f.window.makeFirstResponder(tv)
+        let dashLoc = (doc as NSString).range(of: "- 几点").location
+        tv.setSelectedRange(NSRange(location: dashLoc, length: 0))
+        f.spin(0.05)
+        XCTAssertNil(tv.typingAttributes[.bulletDot])
+        XCTAssertNil(tv.typingAttributes[.kern])
+        tv.setMarkedText("dajia", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        f.spin(0.05)
+        let marked = tv.markedRange()
+        XCTAssertGreaterThan(marked.length, 0)
+        var leakedDots = 0
+        tv.textStorage?.enumerateAttribute(.bulletDot, in: marked) { v, _, _ in
+            if (v as? Bool) == true { leakedDots += 1 }
+        }
+        XCTAssertEqual(leakedDots, 0)
+        try saveAfterShot(f.window.contentView, name: "fixed-typing-attr-leak-ime")
+    }
+
+    func testMultiSpaceTaskPrefixDoesNotRenderBulletDot() throws {
+        let f = try ListEnterFixture.make(text: "-  [ ] 大家觉得基督教", usePanel: true)
+        defer { f.cleanup() }
+        let tv = try XCTUnwrap(f.textView())
+        let storage = try XCTUnwrap(tv.textStorage)
+        var dots = 0
+        var boxes = 0
+        let full = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(.bulletDot, in: full) { v, _, _ in if (v as? Bool) == true { dots += 1 } }
+        storage.enumerateAttribute(.taskCheckbox, in: full) { v, _, _ in if v != nil { boxes += 1 } }
+        XCTAssertEqual(dots, 0)
+        XCTAssertEqual(boxes, 1)
     }
 }

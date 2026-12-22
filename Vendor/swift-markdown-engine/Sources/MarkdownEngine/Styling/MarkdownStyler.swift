@@ -443,7 +443,7 @@ extension MarkdownStyler {
     // MARK: Bullet Dots for Unordered Lists
 
     private static let unorderedBulletRegex = try! NSRegularExpression(
-        pattern: #"^([ \t]*)([-*])([ \t]+)(?!\[[ xX]\](?:[ \t]|$))"#,
+        pattern: #"^([ \t]*)([-*])([ \t]++)(?!\[[ xX]\](?:[ \t]|$))"#,
         options: [.anchorsMatchLines]
     )
 

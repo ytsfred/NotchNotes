@@ -404,7 +404,8 @@ struct MarkdownLists {
                 } else {
                     let next = number.flatMap { $0 < Int.max ? $0 + 1 : nil }
                     let following = prefix(indent, next.map(String.init) ?? label)
-                    if affectedCharRange.length == 0 && affectedCharRange.location <= start + contentStart {
+                    if affectedCharRange.location <= start + contentStart
+                        && NSMaxRange(affectedCharRange) <= start + contentStart {
                         let above = prefix(indent, label)
                         let original: String = next.map { indent + String($0) + String(marker.dropFirst(label.count)) }
                             ?? (indent + marker)
@@ -412,6 +413,10 @@ struct MarkdownLists {
                         insertion = above + "\n" + original
                         caret = start + above.utf16.count
                     } else {
+                        if affectedCharRange.location > start && affectedCharRange.location < start + contentStart {
+                            let end = NSMaxRange(affectedCharRange)
+                            edit = NSRange(location: start + contentStart, length: max(0, end - (start + contentStart)))
+                        }
                         insertion = "\n" + following
                         caret = edit.location + insertion.utf16.count
                     }

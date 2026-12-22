@@ -32,6 +32,13 @@ extension NativeTextViewCoordinator {
             configuration: configuration
         )
         var result = newTypingAttributes
+        for key: NSAttributedString.Key in [
+            .bulletDot, .taskCheckbox, .kern, .strikethroughStyle, .strikethroughColor,
+            .inlineCodePill, .blockquoteBar, .horizontalRuleLine, .backgroundColor,
+            .link, .wikiLinkID, .latexImage, .latexBounds, .latexIsBlock, .latexBlockOffsetY
+        ] {
+            result.removeValue(forKey: key)
+        }
         result[.paragraphStyle] = baseParagraphStyle
         result[.font] = activeHeadingFontIfNeeded(in: textView) ?? baseFont
         result[.foregroundColor] = configuration.theme.bodyText
