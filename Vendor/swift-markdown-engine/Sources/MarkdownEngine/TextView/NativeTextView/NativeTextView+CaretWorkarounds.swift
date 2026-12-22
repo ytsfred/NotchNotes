@@ -89,6 +89,10 @@ extension NativeTextView {
         }
         var desiredY: CGFloat?
         tlm.enumerateTextLayoutFragments(from: trailingLoc, options: [.ensuresLayout]) { fragment in
+            if let extraLine = fragment.textLineFragments.last, extraLine.characterRange.length == 0 {
+                desiredY = fragment.layoutFragmentFrame.origin.y + extraLine.typographicBounds.minY + self.textContainerInset.height
+                return false
+            }
             // Use the LAST text line (length > 0) so multi-line wrapped paragraphs aren't pulled to the first line.
             let lastTextLine = fragment.textLineFragments.last { $0.characterRange.length > 0 }
                 ?? fragment.textLineFragments.last
@@ -96,7 +100,7 @@ extension NativeTextView {
             let lineMaxY = fragment.layoutFragmentFrame.origin.y + line.typographicBounds.maxY
             let style = ts.attribute(.paragraphStyle, at: ns.length - 1, effectiveRange: nil) as? NSParagraphStyle
             // Layout-fragment Y is textContainer-relative; the indicator frame is textView-relative — add the textContainerInset offset so the snap stays correct when an embedder configures non-zero text insets.
-            desiredY = lineMaxY + (style?.paragraphSpacing ?? 0) + self.textContainerInset.height
+            desiredY = lineMaxY + (style?.paragraphSpacing ?? 0) + (style?.lineSpacing ?? 0) + self.textContainerInset.height
             return false
         }
         guard let desiredY, abs(indicator.frame.origin.y - desiredY) >= 0.5 else { return }

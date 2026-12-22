@@ -299,10 +299,9 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         ts.enumerateAttribute(.bulletDot, in: fragRange, options: []) { [weak self] value, attrRange, _ in
             guard let self, (value as? Bool) == true else { return }
             guard let pos = drawPosition(forDocumentCharAt: attrRange.location, point: point) else { return }
-            let baselineOffset = (ts.attribute(.baselineOffset, at: attrRange.location, effectiveRange: nil) as? CGFloat) ?? 0
             let dotSize = NoteMetrics.dot
             let dotX = pos.x + (NoteMetrics.circle - dotSize) / 2
-            let centerY = pos.baselineY - baselineOffset - NSFont.systemFont(ofSize: NoteMetrics.body).capHeight / 2
+            let centerY = pos.baselineY - NSFont.systemFont(ofSize: NoteMetrics.body).capHeight / 2
             let dotRect = CGRect(x: dotX, y: centerY - dotSize / 2, width: dotSize, height: dotSize)
             theme.mutedText.setFill()
             NSBezierPath(ovalIn: dotRect).fill()
@@ -460,10 +459,9 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             guard let pos = drawPosition(forDocumentCharAt: attrRange.location, point: point) else { return }
 
             guard let style = ts.attribute(.paragraphStyle, at: attrRange.location, effectiveRange: nil) as? NSParagraphStyle else { return }
-            let baselineOffset = (ts.attribute(.baselineOffset, at: attrRange.location, effectiveRange: nil) as? CGFloat) ?? 0
             let size = NoteMetrics.circle
             let boxX = point.x + style.headIndent - NoteMetrics.column
-            let centerY = pos.baselineY - baselineOffset - NSFont.systemFont(ofSize: NoteMetrics.body).capHeight / 2
+            let centerY = pos.baselineY - NSFont.systemFont(ofSize: NoteMetrics.body).capHeight / 2
             let boxY = centerY - size / 2
 
             let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
@@ -535,8 +533,9 @@ final class MarkdownLayoutManagerDelegate: NSObject, NSTextLayoutManagerDelegate
             let lineHeight = layoutBridgeDefaultLineHeight(for: baseFont, using: textView.layoutBridge)
             para.minimumLineHeight = NoteMetrics.blank
             para.maximumLineHeight = NoteMetrics.blank
+            para.lineSpacing = 0
             para.paragraphSpacing = ceil(lineHeight * textView.configuration.paragraph.spacingFactor)
-            para.paragraphSpacingBefore = 0
+            para.paragraphSpacingBefore = NoteMetrics.lineSpacing
             fragment.stExtraLineFragmentAttributes = NSDictionary(dictionary: [
                 NSAttributedString.Key.font: baseFont,
                 NSAttributedString.Key.foregroundColor: textView.configuration.theme.bodyText,

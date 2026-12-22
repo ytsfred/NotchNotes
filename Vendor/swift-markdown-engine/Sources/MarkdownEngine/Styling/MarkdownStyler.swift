@@ -317,10 +317,7 @@ extension MarkdownStyler {
             para.maximumLineHeight = max(para.maximumLineHeight, baseLineHeight)
             para.paragraphSpacing = max(para.paragraphSpacing, imageBounds.height + imageGap + paragraphSpacing)
 
-            attrs.append((paraRange, [
-                .paragraphStyle: para,
-                .baselineOffset: CGFloat(0)
-            ]))
+            attrs.append((paraRange, [.paragraphStyle: para]))
             attrs.append((token.range, [
                 .latexImage: image,
                 .latexBounds: NSValue(rect: imageBounds),
@@ -377,9 +374,12 @@ extension MarkdownStyler {
                     : 0
 
                 let quotePara = NSMutableParagraphStyle()
-                quotePara.minimumLineHeight = ctx.baseDefaultLineHeight + ctx.configuration.paragraph.lineHeightExtraSpacing
-                quotePara.lineSpacing = 0
-                quotePara.paragraphSpacing = ctx.baseParagraphSpacing
+                quotePara.minimumLineHeight = max(
+                    NoteMetrics.line,
+                    ctx.baseDefaultLineHeight + ctx.configuration.paragraph.lineHeightExtraSpacing
+                )
+                quotePara.lineSpacing = NoteMetrics.lineSpacing
+                quotePara.paragraphSpacing = max(ctx.baseParagraphSpacing, NoteMetrics.paragraphSpacing)
                 quotePara.paragraphSpacingBefore = 2
                 quotePara.lineBreakMode = .byWordWrapping
                 quotePara.firstLineHeadIndent = firstLineIndent
@@ -387,8 +387,7 @@ extension MarkdownStyler {
 
                 attrs.append((paraRange, [
                     .paragraphStyle: quotePara,
-                    .blockquoteBar: true,
-                    .baselineOffset: CGFloat(0)
+                    .blockquoteBar: true
                 ]))
                 attrs.append((match.range, [.foregroundColor: softQuoteColor]))
                 if isActiveLine {
@@ -423,11 +422,8 @@ extension MarkdownStyler {
                 let isActiveLine = isCaretInParagraph(ctx.caretLocation, paragraphRange: paraRange, text: ctx.nsText)
                 let rulePara = NSMutableParagraphStyle()
                 rulePara.minimumLineHeight = ctx.baseDefaultLineHeight
-                rulePara.paragraphSpacing = ctx.baseParagraphSpacing
-                attrs.append((hrMatch.range, [
-                    .paragraphStyle: rulePara,
-                    .baselineOffset: CGFloat(0)
-                ]))
+                rulePara.paragraphSpacing = max(ctx.baseParagraphSpacing, NoteMetrics.paragraphSpacing)
+                attrs.append((hrMatch.range, [.paragraphStyle: rulePara]))
                 if isActiveLine {
                     attrs.append((hrMatch.range, [
                         .foregroundColor: ctx.configuration.theme.mutedText,

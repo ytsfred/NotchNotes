@@ -23,18 +23,16 @@ extension MarkdownStyler {
             let fontSize = ctx.baseFont.pointSize * multiplier
             let headingFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
             let paraRange = ctx.nsText.paragraphRange(for: token.range)
-            let headingLineHeight = max(NoteMetrics.line, ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: ctx.layoutBridge)))
-            let headingMetrics = NoteMetrics.lineMetrics(forTargetHeight: headingLineHeight, font: headingFont)
+            let naturalLineHeight = ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: ctx.layoutBridge))
+            let headingLineHeight = max(NoteMetrics.line, naturalLineHeight + (fontSize > NoteMetrics.body ? 2 : 0))
             let headingPara = NSMutableParagraphStyle()
-            headingPara.minimumLineHeight = headingMetrics.paragraphLineHeight
-            headingPara.maximumLineHeight = headingMetrics.paragraphLineHeight
+            headingPara.minimumLineHeight = headingLineHeight
+            headingPara.maximumLineHeight = headingLineHeight
+            headingPara.lineSpacing = NoteMetrics.lineSpacing
             let beforeEm = ctx.configuration.headings.topSpacingEm(for: level)
             headingPara.paragraphSpacingBefore = headingFont.pointSize * beforeEm
-            headingPara.paragraphSpacing = ctx.baseParagraphSpacing
-            attrs.append((paraRange, [
-                .paragraphStyle: headingPara,
-                .baselineOffset: headingMetrics.baselineOffset
-            ]))
+            headingPara.paragraphSpacing = max(ctx.baseParagraphSpacing, NoteMetrics.paragraphSpacing)
+            attrs.append((paraRange, [.paragraphStyle: headingPara]))
 
             if ctx.caretLocation == NSNotFound, token.contentRange.location > token.range.location {
                 let prefix = NSRange(location: token.range.location, length: token.contentRange.location - token.range.location)

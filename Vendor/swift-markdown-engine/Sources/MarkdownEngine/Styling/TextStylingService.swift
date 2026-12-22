@@ -37,7 +37,7 @@ struct TextStylingService {
         paragraph.lineSpacing = 0
         let baseParagraphSpacing = ceil(defaultLineHeight * configuration.paragraph.spacingFactor)
         paragraph.paragraphSpacing = baseParagraphSpacing
-        paragraph.paragraphSpacingBefore = 0
+        paragraph.paragraphSpacingBefore = NoteMetrics.lineSpacing
         paragraph.lineBreakMode = .byWordWrapping
         return (baseFont, paragraph)
     }

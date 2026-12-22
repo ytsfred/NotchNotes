@@ -91,8 +91,11 @@ struct MarkdownLists {
         func applyListMatches(_ matches: [NSTextCheckingResult]) {
             for match in matches {
                 let ps = NSMutableParagraphStyle()
-                ps.minimumLineHeight = NoteMetrics.paragraphLineHeight
-                ps.maximumLineHeight = NoteMetrics.paragraphLineHeight
+                ps.minimumLineHeight = NoteMetrics.line
+                ps.maximumLineHeight = NoteMetrics.line
+                ps.lineSpacing = NoteMetrics.lineSpacing
+                ps.paragraphSpacing = NoteMetrics.paragraphSpacing
+                ps.paragraphSpacingBefore = 0
                 let wsRange = match.range(at: 1)
                 let markerRange = match.range(at: 2)
                 let ws = nsText.substring(with: wsRange)
@@ -136,8 +139,11 @@ struct MarkdownLists {
         }
 
         let body = NSMutableParagraphStyle()
-        body.minimumLineHeight = NoteMetrics.paragraphLineHeight
-        body.maximumLineHeight = NoteMetrics.paragraphLineHeight
+        body.minimumLineHeight = NoteMetrics.line
+        body.maximumLineHeight = NoteMetrics.line
+        body.lineSpacing = NoteMetrics.lineSpacing
+        body.paragraphSpacing = NoteMetrics.paragraphSpacing
+        body.paragraphSpacingBefore = 0
         let scanRanges = scopedRanges ?? [fullRange]
         for scanRange in scanRanges where scanRange.location != NSNotFound && scanRange.length > 0 {
             let safeRange = NSIntersectionRange(scanRange, fullRange)
@@ -146,10 +152,7 @@ struct MarkdownLists {
             while location < NSMaxRange(safeRange) {
                 let line = nsText.lineRange(for: NSRange(location: location, length: 0))
                 if line.length > 1 || nsText.character(at: location) != 10 {
-                    attributesList.append((line, [
-                        .paragraphStyle: body,
-                        .baselineOffset: NoteMetrics.lineBaselineOffset
-                    ]))
+                    attributesList.append((line, [.paragraphStyle: body]))
                 }
                 location = NSMaxRange(line)
             }
