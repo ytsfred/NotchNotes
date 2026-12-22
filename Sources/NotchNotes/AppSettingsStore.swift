@@ -204,6 +204,16 @@ final class AppSettingsStore: ObservableObject {
             defaults.set(language.rawValue, forKey: Self.languageKey)
         }
     }
+    @Published var appearanceMode: AppearanceMode {
+        didSet {
+            defaults.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
+            refreshTheme()
+        }
+    }
+    /// The theme drawn right now: the chosen appearance, or the system's when following it.
+    @Published private(set) var theme: NotchTheme
+    private var systemAppearanceIsDark: Bool
+    private var systemAppearanceObservation: NSKeyValueObservation?
     @Published private(set) var isKeepingAwake = false
     @Published private(set) var isUsingExternalKeepAwake = false
     @Published private(set) var isChangingKeepAwake = false
@@ -226,6 +236,7 @@ final class AppSettingsStore: ObservableObject {
     private static let customDrawerWidthKey = "notchNotes.customDrawerWidth"
     private static let customDrawerHeightKey = "notchNotes.customDrawerHeight"
     private static let languageKey = "notchNotes.language"
+    private static let appearanceModeKey = "notchNotes.appearanceMode"
     private static let interruptedByRevocationKey = "notchNotes.interruptedByBackgroundPermission"
     var hasRevocationNotice: Bool { defaults.bool(forKey: Self.interruptedByRevocationKey) }
     // The system can deliver the quit requested for this process after access
@@ -251,6 +262,44 @@ final class AppSettingsStore: ObservableObject {
 
     var strings: AppStrings {
         AppStrings(language: language)
+    }
+
+    func systemAppearanceDidChange(isDark: Bool) {
+        guard systemAppearanceIsDark != isDark else { return }
+        systemAppearanceIsDark = isDark
+        refreshTheme()
+    }
+
+    /// Follows the system light/dark switch. Panels force their own appearance,
+    /// so the application's effective appearance is the system one.
+    func startObservingSystemAppearance() {
+        guard systemAppearanceObservation == nil, let app = NSApp else { return }
+        systemAppearanceDidChange(isDark: Self.isDark(app.effectiveAppearance))
+        systemAppearanceObservation = app.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, change in
+            guard let appearance = change.newValue else { return }
+            let isDark = Self.isDark(appearance)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.systemAppearanceDidChange(isDark: isDark) }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.systemAppearanceDidChange(isDark: isDark)
+                }
+            }
+        }
+    }
+
+    private func refreshTheme() {
+        let next = NotchTheme.resolve(mode: appearanceMode, systemIsDark: systemAppearanceIsDark)
+        if theme != next { theme = next }
+    }
+
+    private static func currentSystemAppearanceIsDark() -> Bool {
+        guard let app = NSApp else { return true }
+        return isDark(app.effectiveAppearance)
+    }
+
+    nonisolated private static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
     var displaySelection: DisplaySelection {
@@ -301,7 +350,8 @@ final class AppSettingsStore: ObservableObject {
         launchAtLoginController: (any LaunchAtLoginControlling)? = nil,
         preferredLanguages: [String] = Bundle.main.bundleURL.pathExtension == "app"
             ? Locale.preferredLanguages
-            : ["en"]
+            : ["en"],
+        systemAppearanceIsDark: Bool? = nil
     ) {
         self.lidDisplay = lidDisplay
         self.defaults = defaults
@@ -331,6 +381,12 @@ final class AppSettingsStore: ObservableObject {
         language = defaults.string(forKey: Self.languageKey)
             .flatMap(AppLanguage.init(rawValue:))
             ?? AppLanguage.defaultLanguage(forPreferredLanguages: preferredLanguages)
+        let initialAppearance = defaults.string(forKey: Self.appearanceModeKey)
+            .flatMap(AppearanceMode.init(rawValue:)) ?? .system
+        let systemIsDark = systemAppearanceIsDark ?? Self.currentSystemAppearanceIsDark()
+        appearanceMode = initialAppearance
+        self.systemAppearanceIsDark = systemIsDark
+        theme = NotchTheme.resolve(mode: initialAppearance, systemIsDark: systemIsDark)
 
         let needsOwnedStateRecovery = defaults.bool(forKey: Self.ownsSleepDisabledKey)
         needsLegacySleepRecovery = needsOwnedStateRecovery

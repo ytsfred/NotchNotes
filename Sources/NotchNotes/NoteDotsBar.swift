@@ -27,13 +27,8 @@ enum NoteDotsStyle {
     static let plusTrailingInset: CGFloat = 8
     static let tooltipGap: CGFloat = 1
 
-    static let ink = Color(red: 0.937, green: 0.914, blue: 0.867)          // #EFE9DD
-    static let capsuleColor = Color(red: 0.937, green: 0.890, blue: 0.804) // #EFE3CD
-    static let dotOpacity: Double = 0.28
-    static let dotHoverOpacity: Double = 0.69
-    static let trackOpacity: Double = 0.07
-    static let tooltipFill = Color(red: 0.184, green: 0.165, blue: 0.133)   // #2F2A22
-    static let tooltipStroke = Color(red: 0.271, green: 0.247, blue: 0.204) // #453F34
+    // Colors: dotFill, dotHoverFill, capsuleFill, dotTrackFill and tooltip*
+    // in NotchVisualPalette (NotchTheme.swift).
 
     static let switchAnimation = Animation.timingCurve(0.3, 0.8, 0.3, 1, duration: 0.28)
     static let hoverAnimation = Animation.easeOut(duration: 0.18)
@@ -191,6 +186,7 @@ struct NoteDotsTopBar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.notchPalette) private var palette
     @State private var isPressed = false
 
     private var centerY: CGFloat { topInset + NoteDotsStyle.barHeight / 2 }
@@ -233,7 +229,7 @@ struct NoteDotsTopBar: View {
             .frame(width: width, height: topInset + NoteDotsStyle.barHeight)
 
             Capsule(style: .continuous)
-                .fill(NoteDotsStyle.ink.opacity(NoteDotsStyle.trackOpacity))
+                .fill(palette.dotTrackFill)
                 .frame(width: layout.trackFrame.width, height: layout.trackFrame.height)
                 .position(x: layout.trackFrame.midX, y: layout.trackFrame.midY)
                 .opacity(barHovered || isPressed ? 1 : 0)
@@ -280,9 +276,9 @@ struct NoteDotsTopBar: View {
         let size = dot.visibleSize(hovered: barHovered)
         let fill: Color
         if dot.isCurrent {
-            fill = (isPressed || isWindowDragging || isSnapTargeted) ? NotchVisualPalette.accent : NoteDotsStyle.capsuleColor
+            fill = (isPressed || isWindowDragging || isSnapTargeted) ? palette.accent : palette.capsuleFill
         } else {
-            fill = NoteDotsStyle.ink.opacity(hoveredIndex == dot.index ? NoteDotsStyle.dotHoverOpacity : NoteDotsStyle.dotOpacity)
+            fill = hoveredIndex == dot.index ? palette.dotHoverFill : palette.dotFill
         }
         let title = titles.indices.contains(dot.index) ? titles[dot.index] : ""
         return Capsule(style: .continuous)
@@ -308,13 +304,13 @@ struct NoteDotsTopBar: View {
             .font(.system(size: 12))
             .lineLimit(1)
             .truncationMode(.tail)
-            .foregroundStyle(NoteDotsStyle.ink)
+            .foregroundStyle(palette.tooltipText)
             .padding(.horizontal, 9)
             .padding(.vertical, 2)
             .frame(maxWidth: max(width - 48, 80))
             .fixedSize(horizontal: true, vertical: false)
-            .background(NoteDotsStyle.tooltipFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(NoteDotsStyle.tooltipStroke))
+            .background(palette.tooltipFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(palette.tooltipStroke))
     }
 }
 

@@ -9,6 +9,7 @@ struct FileShelfView: View {
     @ObservedObject var workspaceState: NotebookWorkspaceState
     let size: CGSize
     var language: AppLanguage = .english
+    @Environment(\.notchPalette) private var palette
     @StateObject private var previewController = FileShelfPreviewController()
     @State private var selection = FileShelfSelection()
     @State private var itemFrames: [UUID: CGRect] = [:]
@@ -54,10 +55,10 @@ struct FileShelfView: View {
                selectionRect.width >= 3,
                selectionRect.height >= 3 {
                 Rectangle()
-                    .fill(Color.white.opacity(0.055))
+                    .fill(palette.ink.opacity(0.055))
                     .overlay {
                         Rectangle()
-                            .stroke(Color.white.opacity(0.34), lineWidth: 1)
+                            .stroke(palette.ink.opacity(0.34), lineWidth: 1)
                     }
                     .frame(width: selectionRect.width, height: selectionRect.height)
                     .offset(x: selectionRect.minX, y: selectionRect.minY)
@@ -69,12 +70,12 @@ struct FileShelfView: View {
         .contentShape(Rectangle())
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.white.opacity(workspaceState.isShelfDropTargeted ? 0.055 : 0.025))
+                .fill(palette.ink.opacity(workspaceState.isShelfDropTargeted ? 0.055 : 0.025))
         )
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(
-                    .white.opacity(workspaceState.isShelfDropTargeted ? 0.16 : 0),
+                    palette.ink.opacity(workspaceState.isShelfDropTargeted ? 0.16 : 0),
                     lineWidth: 1
                 )
         }
@@ -127,7 +128,7 @@ struct FileShelfView: View {
             Text(strings.releaseToAdd)
                 .font(.system(size: 10, weight: .semibold))
         }
-        .foregroundStyle(Color.white.opacity(0.58))
+        .foregroundStyle(palette.foreground(0.58))
     }
 
     private var shelfItems: some View {
@@ -316,6 +317,7 @@ private struct FileShelfChip: View {
     let onSelectAll: () -> Void
     let onPreview: () -> Void
     let onDeleteSelected: () -> Void
+    @Environment(\.notchPalette) private var palette
     @State private var isHovering = false
     @State private var thumbnail: NSImage?
 
@@ -388,7 +390,7 @@ private struct FileShelfChip: View {
                 Text(displayName)
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(
-                        .white.opacity(
+                        palette.foreground(
                             isAvailable ? (isSelected ? 0.92 : 0.66) : 0.34
                         )
                     )
@@ -415,14 +417,14 @@ private struct FileShelfChip: View {
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(
-                    .white.opacity(
+                    palette.ink.opacity(
                         isSelected ? 0.12 : (isHovering ? 0.065 : 0)
                     )
                 )
         )
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(.white.opacity(isSelected ? 0.20 : 0), lineWidth: 1)
+                .stroke(palette.ink.opacity(isSelected ? 0.20 : 0), lineWidth: 1)
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .animation(.easeOut(duration: 0.13), value: isHovering)
@@ -465,7 +467,7 @@ private struct FileShelfChip: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(.white.opacity(0.12), lineWidth: 0.5)
+                        .stroke(palette.ink.opacity(0.12), lineWidth: 0.5)
                 }
         } else {
             Image(nsImage: fileIcon)

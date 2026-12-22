@@ -3,70 +3,27 @@ import MarkdownEngine
 import NotchNotesCore
 import SwiftUI
 
-struct NotchVisualPalette {
-    static let accent = Color(red: 0.898, green: 0.643, blue: 0.302)            // #E5A44D
-    static let accentSoft = Color(red: 0.953, green: 0.769, blue: 0.490)        // #F3C47D
-    static let notchBlack = Color(red: 0.024, green: 0.024, blue: 0.024)        // #060606
-    static let surfaceTop = Color(red: 0.106, green: 0.098, blue: 0.086)        // #1B1916
-    static let surfaceBottom = Color(red: 0.125, green: 0.114, blue: 0.102)     // #201D1A
-    static let floatingTop = Color(red: 0.133, green: 0.122, blue: 0.110).opacity(0.97)
-    static let floatingBottom = Color(red: 0.114, green: 0.102, blue: 0.094).opacity(0.97)
-    static let footerSurface = Color(red: 0.102, green: 0.094, blue: 0.086)     // #1A1816
-    static let rimTint = Color(red: 1.0, green: 0.94, blue: 0.86)
-    static let dividerColor = rimTint.opacity(0.075)
-}
-
 @MainActor
 private enum WarmInkEditorConfigCache {
     private struct Key: Hashable {
         let language: AppLanguage
+        let theme: NotchTheme
         let maxImageWidth: Int
         let imageStoreID: ObjectIdentifier
     }
 
     private static var cache: [Key: MarkdownEditorConfiguration] = [:]
 
-    private static let editorTheme: MarkdownEditorTheme = {
-        let amber = NSColor(calibratedRed: 0.898, green: 0.643, blue: 0.302, alpha: 1.0)     // #E5A44D
-        let warmCoral = NSColor(calibratedRed: 0.941, green: 0.702, blue: 0.494, alpha: 1.0) // #F0B37E
-        let ivory = NSColor(calibratedRed: 0.914, green: 0.890, blue: 0.847, alpha: 1.0)     // #E9E3D8
-        let warmRim = NSColor(calibratedRed: 1.0, green: 0.94, blue: 0.86, alpha: 1.0)
-        return MarkdownEditorTheme(
-            bodyText: ivory,
-            mutedText: ivory.withAlphaComponent(0.52),
-            disabledText: ivory.withAlphaComponent(0.34),
-            headingMarker: amber.withAlphaComponent(0.48),
-            link: amber,
-            incompleteLink: amber.withAlphaComponent(0.72),
-            findMatchHighlight: amber.withAlphaComponent(0.35),
-            findCurrentMatchHighlight: amber,
-            latexLightModeText: ivory,
-            latexDarkModeText: ivory,
-            strikethroughColor: ivory.withAlphaComponent(0.42),
-            blockquoteAccent: amber,
-            blockquoteBackground: amber.withAlphaComponent(0.08),
-            horizontalRuleColor: amber.withAlphaComponent(0.22),
-            bulletColor: amber.withAlphaComponent(0.92),
-            inlineCodeText: warmCoral,
-            inlineCodeBackground: warmRim.withAlphaComponent(0.075),
-            highlightBackground: amber.withAlphaComponent(0.24),
-            highlightText: NSColor(calibratedRed: 0.992, green: 0.902, blue: 0.722, alpha: 1.0),
-            checkboxFill: NSColor(calibratedRed: 0.851, green: 0.584, blue: 0.231, alpha: 1.0),
-            checkboxCheckmark: NSColor(calibratedRed: 0.102, green: 0.086, blue: 0.071, alpha: 1.0),
-            checkboxBorder: ivory.withAlphaComponent(0.30),
-            codeBlockBorder: warmRim.withAlphaComponent(0.075),
-            isCircularCheckbox: true
-        )
-    }()
-
     static func configuration(
         language: AppLanguage,
+        theme: NotchTheme,
         editorWidth: CGFloat,
         imageStore: LocalImageStore
     ) -> MarkdownEditorConfiguration {
         let clampedWidth = max(240, Int((editorWidth - 36).rounded()))
         let key = Key(
             language: language,
+            theme: theme,
             maxImageWidth: clampedWidth,
             imageStoreID: ObjectIdentifier(imageStore)
         )
@@ -76,10 +33,10 @@ private enum WarmInkEditorConfigCache {
 
         let services = MarkdownEditorServices(
             images: imageStore,
-            syntaxHighlighter: ObsidianSyntaxHighlighter.warmInk
+            syntaxHighlighter: theme.syntaxHighlighter
         )
         let config = MarkdownEditorConfiguration(
-            theme: editorTheme,
+            theme: theme.editorTheme,
             services: services,
             locale: language == .chinese ? .chinese : .english,
             lists: ListStyle(indentPerLevel: 18, extraLineHeight: 3),
@@ -110,6 +67,8 @@ private enum WarmInkEditorConfigCache {
 }
 
 private struct FloatingResizeCornerGrip: View {
+    @Environment(\.notchPalette) private var palette
+
     var body: some View {
         Path { path in
             path.move(to: CGPoint(x: 9, y: 2))
@@ -117,7 +76,7 @@ private struct FloatingResizeCornerGrip: View {
             path.move(to: CGPoint(x: 9, y: 6))
             path.addLine(to: CGPoint(x: 6, y: 9))
         }
-        .stroke(.white.opacity(0.24), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+        .stroke(palette.ink.opacity(0.24), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
         .frame(width: 10, height: 10)
     }
 }
@@ -268,11 +227,12 @@ struct NotebookView: View {
                     && !workspaceState.isDraggingShelfItem
             }
         }
-        .environment(\.colorScheme, .dark)
+        .notchTheme(settingsStore.theme)
         .environment(\.locale, settingsStore.language.locale)
     }
 
-    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+    /// NotebookView sets the environment palette, so it reads the theme directly.
+    private var palette: NotchVisualPalette { settingsStore.theme.palette }
 
     private func drawerView(
         size: CGSize,
@@ -318,15 +278,7 @@ struct NotebookView: View {
                     endPoint: .bottom
                 )
             } else {
-                LinearGradient(
-                    stops: [
-                        .init(color: palette.notchBlack, location: 0.0),
-                        .init(color: palette.surfaceTop, location: 0.11),
-                        .init(color: palette.surfaceBottom, location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                DockedPanelBackground(palette: palette, notchHeight: layout.compactSize.height)
             }
         }
         .mask {
@@ -348,11 +300,7 @@ struct NotebookView: View {
                         palette.accent.opacity(0.28),
                         palette.rimTint.opacity(0.08)
                     ]
-                    : [
-                        palette.rimTint.opacity(isPinned ? 0.18 : 0.11),
-                        palette.rimTint.opacity(isPinned ? 0.09 : 0.06),
-                        palette.rimTint.opacity(0.05)
-                    ],
+                    : palette.rimColors(pinned: isPinned),
                 startPoint: isEdgeTargeted ? .trailing : .top,
                 endPoint: isEdgeTargeted ? .leading : .bottom
             )
@@ -594,6 +542,7 @@ private struct SettingsMenu: View {
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var workspaceState: NotebookWorkspaceState
     let currentExpandedSize: NSSize
+    @Environment(\.notchPalette) private var palette
     @State private var isHovering = false
     @State private var cliAlertTitle = ""
     @State private var cliAlertMessage: String?
@@ -732,6 +681,26 @@ private struct SettingsMenu: View {
             }
 
             Menu {
+                ForEach(AppearanceMode.allCases) { mode in
+                    Button {
+                        settingsStore.appearanceMode = mode
+                    } label: {
+                        Label(
+                            strings.appearanceModeTitle(mode),
+                            systemImage: settingsStore.appearanceMode == mode
+                                ? "checkmark"
+                                : mode.systemImage
+                        )
+                    }
+                }
+            } label: {
+                Label(
+                    strings.appearanceHeader(strings.appearanceModeTitle(settingsStore.appearanceMode)),
+                    systemImage: "circle.lefthalf.filled"
+                )
+            }
+
+            Menu {
                 ForEach(AppLanguage.allCases) { option in
                     Button {
                         settingsStore.language = option
@@ -783,16 +752,16 @@ private struct SettingsMenu: View {
         } label: {
             Image(systemName: "gearshape")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(isHovering ? 0.88 : 0.76))
+                .foregroundStyle(palette.foreground(isHovering ? 0.88 : 0.76))
                 .frame(width: 28, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(.white.opacity(isHovering ? 0.085 : 0.055))
+                        .fill(palette.ink.opacity(isHovering ? 0.085 : 0.055))
                 )
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .tint(.white.opacity(0.76))
+        .tint(palette.foreground(0.76))
         .onHover { isHovering = $0 }
         .pointingHandCursor()
         .help(strings.settings)
@@ -982,6 +951,7 @@ private struct CoffeeSteamBurst: View {
 }
 
 private struct CoffeeSteamTrail: View {
+    @Environment(\.notchPalette) private var palette
     let delay: Double
     let bend: CGFloat
     let drift: CGFloat
@@ -994,7 +964,7 @@ private struct CoffeeSteamTrail: View {
         CoffeeSteamCurve(bend: bend)
             .trim(from: max(0, progress - 0.52), to: progress)
             .stroke(
-                .white.opacity(0.94),
+                palette.foreground(0.94),
                 style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round)
             )
             .frame(width: 4.5, height: height)
@@ -1061,7 +1031,7 @@ struct MarkdownEditorPanel: View {
     private let toolbarHeight: CGFloat = NotebookContentLayoutMetrics.markdownToolbarHeight
     private let separatorHeight: CGFloat = NotebookContentLayoutMetrics.markdownSeparatorHeight
 
-    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+    @Environment(\.notchPalette) private var palette
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1071,6 +1041,7 @@ struct MarkdownEditorPanel: View {
                 editorInteractionState: editorInteractionState,
                 slashSession: slashSession,
                 language: settingsStore.language,
+                theme: settingsStore.theme,
                 focusTimer: drawerState.focusTimer,
                 editorSize: CGSize(width: size.width, height: editorHeight)
             )
@@ -1117,7 +1088,7 @@ struct MarkdownShortcutToolbar: View {
         return settingsStore.language == .chinese ? "\(count) 字" : "\(count)"
     }
 
-    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+    @Environment(\.notchPalette) private var palette
 
     private var showsFormattingButtons: Bool {
         drawerSize.width >= (drawerState.isPinned ? 520 : 420)
@@ -1140,7 +1111,7 @@ struct MarkdownShortcutToolbar: View {
             } else if let characterCountLabel {
                 Text(characterCountLabel)
                     .font(.system(size: 11, weight: .regular).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.32))
+                    .foregroundStyle(palette.foreground(0.32))
                     .padding(.leading, 4)
             }
 
@@ -1149,7 +1120,7 @@ struct MarkdownShortcutToolbar: View {
             if showsFormattingButtons, drawerSize.width >= (drawerState.isPinned ? 575 : 465), let characterCountLabel {
                 Text(characterCountLabel)
                     .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.28))
+                    .foregroundStyle(palette.foreground(0.28))
                     .padding(.trailing, 6)
             }
 
@@ -1161,8 +1132,8 @@ struct MarkdownShortcutToolbar: View {
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(
                             drawerState.hasManualFloatingHeight
-                                ? palette.accentSoft
-                                : .white.opacity(0.46)
+                                ? palette.accentText
+                                : palette.foreground(0.46)
                         )
                         .frame(width: 24, height: 22)
                         .background(
@@ -1330,10 +1301,10 @@ private extension NotebookView {
             }
             .padding(6)
             .frame(height: height)
-            .background(Color(red: 0.19, green: 0.18, blue: 0.17))
+            .background(palette.popoverFill)
             .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.rimTint.opacity(0.12)))
-            .shadow(color: .black.opacity(0.40), radius: 14, y: 6)
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.popoverStroke))
+            .shadow(color: palette.popoverShadow, radius: 14, y: 6)
             .padding(.horizontal, 12)
         }
         .frame(width: size.width, height: size.height - top)
@@ -1350,7 +1321,7 @@ private extension NotebookView {
             HStack(spacing: 10) {
                 Image(systemName: pinned ? "pin.fill" : "doc.text")
                     .frame(width: 16)
-                    .foregroundStyle(pinned || selected ? palette.accentSoft : palette.rimTint.opacity(0.56))
+                    .foregroundStyle(pinned || selected ? palette.accentText : palette.listIcon)
                 Text(title).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
                 if selected {
@@ -1358,14 +1329,15 @@ private extension NotebookView {
                 }
                 if index < 9 {
                     Text("⌘\(index + 1)").font(.system(size: 12).monospacedDigit())
-                        .opacity(selected ? 1 : 0.58)
+                        .foregroundStyle(selected ? palette.accentText : palette.listSecondaryText)
+                        .opacity(selected ? 1 : palette.listSecondaryOpacity)
                 }
             }
             .font(.system(size: 13, weight: selected ? .medium : .regular))
             .padding(.horizontal, 10)
             .frame(height: height)
-            .foregroundStyle(selected ? palette.accentSoft : palette.rimTint.opacity(0.90))
-            .background(selected ? palette.accent.opacity(0.15) : palette.rimTint.opacity(highlighted ? 0.09 : 0),
+            .foregroundStyle(selected ? palette.accentText : palette.listText)
+            .background(selected ? palette.listSelectedBackground : palette.listHoverBackground.opacity(highlighted ? 1 : 0),
                         in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
@@ -1387,7 +1359,7 @@ struct CompactNotchView: View {
     @ObservedObject var drawerState: DrawerState
     @State private var isHoveringActivationArea = false
 
-    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+    private var palette: NotchVisualPalette { settingsStore.theme.palette }
 
     var body: some View {
         GeometryReader { proxy in
@@ -1437,7 +1409,7 @@ struct CompactNotchView: View {
             shape
                 .fill(
                     LinearGradient(
-                        colors: [palette.notchBlack, Color(red: 0.11, green: 0.095, blue: 0.08)],
+                        stops: palette.snapHintStops(notchFraction: snapHintNotchFraction(height: height)),
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -1448,7 +1420,7 @@ struct CompactNotchView: View {
                             LinearGradient(
                                 colors: [
                                     palette.accent.opacity(0.35),
-                                    palette.accentSoft.opacity(0.88)
+                                    palette.accentText.opacity(0.88)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -1467,14 +1439,14 @@ struct CompactNotchView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(palette.accentSoft.opacity(0.95))
+                        .foregroundStyle(palette.accentText.opacity(0.95))
                     Capsule(style: .continuous)
-                        .fill(palette.accentSoft.opacity(0.92))
+                        .fill(palette.accentText.opacity(0.92))
                         .frame(width: 34, height: 2.5)
                         .shadow(color: palette.accent.opacity(0.7), radius: 4)
                     Image(systemName: "chevron.up")
                         .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(palette.accentSoft.opacity(0.95))
+                        .foregroundStyle(palette.accentText.opacity(0.95))
                 }
                 .padding(.bottom, 5)
             }
@@ -1485,14 +1457,20 @@ struct CompactNotchView: View {
     private var activationSize: NSSize {
         NSSize(width: layout.notchSize.width, height: layout.notchSize.height)
     }
+
+    private func snapHintNotchFraction(height: CGFloat) -> CGFloat {
+        let hintHeight = max(height - 4, activationSize.height + 10)
+        return layout.compactSize.height / max(hintHeight, 1)
+    }
 }
 
 struct EdgeDockHandleView: View {
     @ObservedObject var focusTimer: FocusTimer
     @ObservedObject var drawerState: DrawerState
+    @ObservedObject var settingsStore: AppSettingsStore
     @State private var isHovering = false
 
-    private var palette: NotchVisualPalette.Type { NotchVisualPalette.self }
+    private var palette: NotchVisualPalette { settingsStore.theme.palette }
 
     private var shape: UnevenRoundedRectangle {
         UnevenRoundedRectangle(
@@ -1533,7 +1511,7 @@ struct EdgeDockHandleView: View {
         .shadow(
             color: drawerState.isRightEdgeDockTargeted
                 ? palette.accent.opacity(0.45)
-                : .black.opacity(0.32),
+                : palette.handleShadow,
             radius: drawerState.isRightEdgeDockTargeted ? 8 : 5,
             x: -2,
             y: 1
@@ -1546,17 +1524,17 @@ struct EdgeDockHandleView: View {
 
     private var borderColor: Color {
         if drawerState.isRightEdgeDockTargeted {
-            return palette.accentSoft.opacity(0.88)
+            return palette.accentText.opacity(0.88)
         }
         if focusTimer.active {
-            return focusTimer.color.opacity(isHovering ? 0.60 : 0.36)
+            return focusTimer.color(in: palette).opacity(isHovering ? 0.60 : 0.36)
         }
-        return isHovering ? palette.accentSoft.opacity(0.42) : palette.rimTint.opacity(0.18)
+        return isHovering ? palette.accentText.opacity(0.42) : palette.rimTint.opacity(0.18)
     }
 
     private var idleLineContent: some View {
         Capsule(style: .continuous)
-            .fill(isHovering ? palette.accentSoft.opacity(0.88) : palette.rimTint.opacity(0.48))
+            .fill(isHovering ? palette.accentText.opacity(0.88) : palette.rimTint.opacity(0.48))
             .frame(width: 2.5, height: 28)
     }
 
@@ -1564,10 +1542,10 @@ struct EdgeDockHandleView: View {
         HStack(spacing: 4) {
             ZStack {
                 Circle()
-                    .stroke(focusTimer.color.opacity(0.25), lineWidth: 1.75)
+                    .stroke(focusTimer.color(in: palette).opacity(0.25), lineWidth: 1.75)
                 Circle()
                     .trim(from: 0, to: focusTimer.progress)
-                    .stroke(focusTimer.color, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                    .stroke(focusTimer.color(in: palette), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 if focusTimer.paused {
                     Image(systemName: "pause.fill")
@@ -1581,7 +1559,7 @@ struct EdgeDockHandleView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .foregroundStyle(focusTimer.color)
+        .foregroundStyle(focusTimer.color(in: palette))
         .padding(.leading, 6)
         .padding(.trailing, 5)
     }
@@ -1590,14 +1568,14 @@ struct EdgeDockHandleView: View {
         VStack(spacing: 5) {
             Image(systemName: "chevron.left")
                 .font(.system(size: 7.5, weight: .bold))
-                .foregroundStyle(palette.accentSoft.opacity(0.95))
+                .foregroundStyle(palette.accentText.opacity(0.95))
             Capsule(style: .continuous)
-                .fill(palette.accentSoft.opacity(0.92))
+                .fill(palette.accentText.opacity(0.92))
                 .frame(width: 2.5, height: 34)
                 .shadow(color: palette.accent.opacity(0.7), radius: 4)
             Image(systemName: "chevron.left")
                 .font(.system(size: 7.5, weight: .bold))
-                .foregroundStyle(palette.accentSoft.opacity(0.95))
+                .foregroundStyle(palette.accentText.opacity(0.95))
         }
     }
 }
@@ -1608,9 +1586,14 @@ struct MarkdownNoteEditor: View {
     let editorInteractionState: EditorInteractionState
     @ObservedObject var slashSession: SlashCommandSession
     var language: AppLanguage = .english
+    var theme: NotchTheme = .dark
     @State private var hoveredTask: (title: String, y: CGFloat)?
     let focusTimer: FocusTimer
     let editorSize: CGSize
+    @Environment(\.notchPalette) private var palette
+    /// The theme the text view is drawn with. It trails `theme` while an input
+    /// method is composing, because restyling would cancel the composition.
+    @State private var editorTheme: NotchTheme?
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
 
@@ -1641,7 +1624,7 @@ struct MarkdownNoteEditor: View {
             if store.text.isEmpty {
                 Text(AppStrings(language: language).startTypingPlaceholder)
                     .font(.system(size: 14.5))
-                    .foregroundStyle(.white.opacity(0.22))
+                    .foregroundStyle(palette.placeholderText)
                     .padding(.horizontal, 19)
                     .padding(.vertical, 14)
                     .allowsHitTesting(false)
@@ -1654,9 +1637,9 @@ struct MarkdownNoteEditor: View {
                 } label: {
                     Image(systemName: "play.fill")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(NotchVisualPalette.accentSoft)
+                        .foregroundStyle(palette.accentText)
                         .frame(width: 21, height: 21)
-                        .background(.black.opacity(0.82), in: Circle())
+                        .background(palette.playButtonFill, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help(AppStrings(language: language).startFocus + " · " + AppStrings(language: language).minutes(FocusTimer.focusMinutes))
@@ -1676,7 +1659,26 @@ struct MarkdownNoteEditor: View {
         .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in
             if hoveredTask != nil { hoveredTask = nil }
         }
-        .onChange(of: store.text) { _, _ in hoveredTask = nil }
+        .onChange(of: store.text) { _, _ in
+            hoveredTask = nil
+            if editorTheme != theme { syncEditorTheme() }
+        }
+        .onAppear { syncEditorTheme() }
+        .onChange(of: theme) { _, _ in syncEditorTheme() }
+        .onChange(of: slashSession.isComposingMarkedText) { _, _ in
+            // A cancelled composition leaves the text unchanged; check once the editor settles.
+            DispatchQueue.main.async { syncEditorTheme() }
+        }
+    }
+
+    /// Restyling rebuilds the text view from `store.text`, so only do it when the
+    /// two agree: not while an input method is composing, and not while a typed
+    /// change is still on its way to the store.
+    private func syncEditorTheme() {
+        guard editorTheme != theme,
+              editorInteractionState.isSettled(withStorageText: store.text) else { return }
+        editorTheme = theme
+        editorInteractionState.setSelectionBackground(theme.editorSelectionBackground)
     }
 
     private func handleCommandSelector(_ selector: Selector) -> Bool {
@@ -1707,6 +1709,7 @@ struct MarkdownNoteEditor: View {
     private var configuration: MarkdownEditorConfiguration {
         WarmInkEditorConfigCache.configuration(
             language: language,
+            theme: editorTheme ?? theme,
             editorWidth: editorSize.width,
             imageStore: imageStore
         )
@@ -1836,6 +1839,7 @@ private struct RoundedHoverButtonBody: View {
     let pressedForegroundOpacity: CGFloat
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.notchPalette) private var palette
     @State private var isHovering = false
 
     init(
@@ -1863,14 +1867,14 @@ private struct RoundedHoverButtonBody: View {
     var body: some View {
         configuration.label
             .font(font)
-            .foregroundStyle(.white.opacity(currentForegroundOpacity))
+            .foregroundStyle(palette.foreground(currentForegroundOpacity))
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(.white.opacity(currentBackgroundOpacity))
+                    .fill(palette.ink.opacity(currentBackgroundOpacity))
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(.white.opacity(strokeOpacity), lineWidth: 1)
+                    .stroke(palette.ink.opacity(strokeOpacity), lineWidth: 1)
             }
             .animation(.easeOut(duration: 0.10), value: isHovering)
             .animation(.easeOut(duration: 0.08), value: configuration.isPressed)

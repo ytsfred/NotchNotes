@@ -72,6 +72,7 @@ struct NoteDotsRenderSnapshots {
             launchAtLoginController: RenderLaunchAtLoginStub()
         )
         settings.language = .chinese
+        settings.appearanceMode = .dark
         return Fixture(
             store: store,
             settings: settings,

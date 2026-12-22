@@ -362,6 +362,21 @@ struct AppStrings: Sendable {
         }
     }
 
+    func appearanceHeader(_ title: String) -> String {
+        localized(zh: "外观 · \(title)", en: "Appearance · \(title)", ko: "화면 모드 · \(title)")
+    }
+
+    func appearanceModeTitle(_ mode: AppearanceMode) -> String {
+        switch mode {
+        case .system:
+            return localized(zh: "跟随系统", en: "Match System", ko: "시스템 설정 따르기")
+        case .light:
+            return localized(zh: "浅色", en: "Light", ko: "라이트")
+        case .dark:
+            return localized(zh: "深色", en: "Dark", ko: "다크")
+        }
+    }
+
     var languageHeader: String {
         localized(
             zh: "语言 · \(language.nativeDisplayName)",

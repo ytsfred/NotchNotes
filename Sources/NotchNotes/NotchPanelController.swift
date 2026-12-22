@@ -638,6 +638,7 @@ final class NotchPanelController: NSObject {
         focusTimer.store = store
         if startsEventMonitoring {
             focusOverlay = FocusOverlayController(timer: focusTimer) { [settingsStore] in settingsStore.strings }
+            settingsStore.startObservingSystemAppearance()
         }
         focusTimer.$active.removeDuplicates().dropFirst().sink { [weak self] active in
             guard let self else { return }
@@ -2222,7 +2223,7 @@ final class NotchPanelController: NSObject {
     }
 
     private func configureEdgeHandlePanel() {
-        edgeHandlePanel.appearance = NSAppearance(named: .darkAqua)
+        edgeHandlePanel.appearance = NSAppearance(named: settingsStore.theme.appearanceName)
         edgeHandlePanel.isOpaque = false
         edgeHandlePanel.backgroundColor = .clear
         edgeHandlePanel.hasShadow = false
@@ -2246,7 +2247,7 @@ final class NotchPanelController: NSObject {
     }
 
     private func rebuildEdgeHandleContent() {
-        let view = EdgeDockHandleView(focusTimer: focusTimer, drawerState: drawerState)
+        let view = EdgeDockHandleView(focusTimer: focusTimer, drawerState: drawerState, settingsStore: settingsStore)
         if let edgeHandleHostingView {
             edgeHandleHostingView.rootView = view
         } else {
@@ -2262,7 +2263,8 @@ final class NotchPanelController: NSObject {
     }
 
     private func configurePanel(_ panel: NotchPanel) {
-        panel.appearance = NSAppearance(named: .darkAqua)
+        // The notch strip stays black in both themes; the drawer follows the theme.
+        panel.appearance = NSAppearance(named: panel === hotPanel ? .darkAqua : settingsStore.theme.appearanceName)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -2739,6 +2741,14 @@ final class NotchPanelController: NSObject {
             }
             .store(in: &settingsCancellables)
 
+        settingsStore.$theme
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] theme in
+                self?.applyTheme(theme)
+            }
+            .store(in: &settingsCancellables)
+
         settingsStore.$selectedDisplayID
             .dropFirst()
             .sink { [weak self] selectedDisplayID in
@@ -2752,6 +2762,14 @@ final class NotchPanelController: NSObject {
                 self?.applyDrawerSizeChange(sizePreference: preference)
             }
             .store(in: &settingsCancellables)
+    }
+
+    /// Live switch: SwiftUI content redraws from the settings store; AppKit
+    /// panels (menus, alerts, scrollers) need their appearance swapped too.
+    private func applyTheme(_ theme: NotchTheme) {
+        let appearance = NSAppearance(named: theme.appearanceName)
+        drawerPanel.appearance = appearance
+        edgeHandlePanel.appearance = appearance
     }
 
     private func observeActiveApplications() {

@@ -102,6 +102,8 @@ public struct MarkdownEditorTheme: Sendable {
     public var codeBlockBorder: NSColor
     /// When true, task checkboxes render as circles instead of rounded squares.
     public var isCircularCheckbox: Bool
+    /// Color for URLs (TextKit 2 link rendering). `nil` keeps the system link color.
+    public var urlLinkColor: NSColor?
 
     // MARK: Init
 
@@ -129,7 +131,8 @@ public struct MarkdownEditorTheme: Sendable {
         checkboxCheckmark: NSColor = .white,
         checkboxBorder: NSColor = NSColor(white: 1.0, alpha: 0.28),
         codeBlockBorder: NSColor = NSColor(white: 1.0, alpha: 0.07),
-        isCircularCheckbox: Bool = false
+        isCircularCheckbox: Bool = false,
+        urlLinkColor: NSColor? = nil
     ) {
         self.bodyText = bodyText
         self.mutedText = mutedText
@@ -155,6 +158,7 @@ public struct MarkdownEditorTheme: Sendable {
         self.checkboxBorder = checkboxBorder
         self.codeBlockBorder = codeBlockBorder
         self.isCircularCheckbox = isCircularCheckbox
+        self.urlLinkColor = urlLinkColor
     }
 
     /// System-native palette built from `NSColor` dynamic system colors.

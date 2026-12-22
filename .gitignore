@@ -8,3 +8,4 @@ dist.noindex/
 .swiftpm/
 *.xcuserdatad
 .build-dots/
+.build-light/

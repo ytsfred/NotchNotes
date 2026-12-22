@@ -2,19 +2,10 @@ import AppKit
 import Foundation
 import MarkdownEngine
 
-/// Lightweight, zero-dependency syntax highlighter tuned for the Warm Ink theme.
+/// Lightweight, zero-dependency syntax highlighter tuned for the Warm Ink and paper themes.
 /// Avoids SwiftPM resource-bundle lookup failures inside standalone `.app` packages.
 final class ObsidianSyntaxHighlighter: SyntaxHighlighter, @unchecked Sendable {
-    static let warmInk = ObsidianSyntaxHighlighter(
-        codeBackground: NSColor(calibratedRed: 0.094, green: 0.086, blue: 0.078, alpha: 0.94), // #181614
-        baseTextColor: NSColor(calibratedRed: 0.843, green: 0.812, blue: 0.761, alpha: 1.0),   // #D7CFC2
-        keywordColor: NSColor(calibratedRed: 0.886, green: 0.553, blue: 0.431, alpha: 1.0),    // #E28D6E
-        functionColor: NSColor(calibratedRed: 0.898, green: 0.643, blue: 0.302, alpha: 1.0),   // #E5A44D
-        stringColor: NSColor(calibratedRed: 0.655, green: 0.753, blue: 0.502, alpha: 1.0),     // #A7C080
-        numberColor: NSColor(calibratedRed: 0.941, green: 0.702, blue: 0.494, alpha: 1.0),     // #F0B37E
-        typeColor: NSColor(calibratedRed: 0.953, green: 0.769, blue: 0.490, alpha: 1.0),       // #F3C47D
-        commentColor: NSColor(calibratedRed: 0.525, green: 0.494, blue: 0.451, alpha: 1.0)     // #867E73
-    )
+    // Instances live with the other theme colors in NotchTheme.swift.
 
     private let codeBackground: NSColor
     private let baseTextColor: NSColor
@@ -46,7 +37,7 @@ final class ObsidianSyntaxHighlighter: SyntaxHighlighter, @unchecked Sendable {
         pattern: #"(//[^\n]*|#[^\n]*|/\*[\s\S]*?\*/)"#
     )
 
-    private init(
+    init(
         codeBackground: NSColor,
         baseTextColor: NSColor,
         keywordColor: NSColor,
@@ -65,6 +56,12 @@ final class ObsidianSyntaxHighlighter: SyntaxHighlighter, @unchecked Sendable {
         self.typeColor = typeColor
         self.commentColor = commentColor
         cache.countLimit = 128
+    }
+
+    /// Token colors, for contrast checks.
+    var tokenColors: [(String, NSColor)] {
+        [("base", baseTextColor), ("keyword", keywordColor), ("function", functionColor),
+         ("string", stringColor), ("number", numberColor), ("type", typeColor), ("comment", commentColor)]
     }
 
     var appearanceDidChangeNotification: Notification.Name? { nil }

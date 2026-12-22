@@ -62,6 +62,9 @@ final class EditorInteractionState: ObservableObject {
     var onEditorFocusLost: (() -> Void)?
 
     private weak var textView: NSTextView?
+    private var selectionBackground: NSColor?
+    private var defaultSelectedTextAttributes: [NSAttributedString.Key: Any]?
+    private var didApplySelectionBackground = false
     private weak var observedSelectionTextView: NSTextView?
     private weak var observedClipView: NSClipView?
     nonisolated(unsafe) private var selectionObserver: NSObjectProtocol?
@@ -100,11 +103,41 @@ final class EditorInteractionState: ObservableObject {
             self.textView = textView
             observeEditorNotifications(in: textView)
             applyPendingSelectionRestore()
+            applySelectionBackground(to: textView)
         }
 
         if pendingFocus {
             focusEditor()
         }
+    }
+
+    /// Selection fill for the current theme. `nil` keeps the system color (the dark look).
+    func setSelectionBackground(_ color: NSColor?) {
+        guard selectionBackground != color else { return }
+        selectionBackground = color
+        if let textView { applySelectionBackground(to: textView) }
+    }
+
+    private func applySelectionBackground(to textView: NSTextView) {
+        if defaultSelectedTextAttributes == nil {
+            defaultSelectedTextAttributes = textView.selectedTextAttributes
+        }
+        guard selectionBackground != nil || didApplySelectionBackground else { return }
+        var attributes = defaultSelectedTextAttributes ?? [:]
+        if let selectionBackground {
+            attributes[.backgroundColor] = selectionBackground
+            // Keep each run's own color (syntax colors) inside the selection.
+            attributes.removeValue(forKey: .foregroundColor)
+        }
+        textView.selectedTextAttributes = attributes
+        didApplySelectionBackground = selectionBackground != nil
+    }
+
+    /// True when the text view shows exactly `text` and no input method is composing.
+    func isSettled(withStorageText text: String) -> Bool {
+        guard let textView else { return true }
+        return !textView.hasMarkedText()
+            && textView.string == WikiLinkService.makeDisplayState(from: text).display
     }
 
     func cancelPendingFocus() {

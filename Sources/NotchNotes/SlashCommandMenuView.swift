@@ -7,17 +7,20 @@ struct SlashCommandMenuView: View {
     private let language: AppLanguage
     private let usesSystemWindowShadow: Bool
     private let explicitHeight: CGFloat?
+    private let theme: NotchTheme
     let onSelect: (SlashCommandItem) -> Void
 
     init(
         session: SlashCommandSession,
         language: AppLanguage = .english,
+        theme: NotchTheme = .dark,
         usesSystemWindowShadow: Bool = false,
         explicitHeight: CGFloat? = nil,
         onSelect: @escaping (SlashCommandItem) -> Void
     ) {
         self.session = session
         self.language = language
+        self.theme = theme
         self.usesSystemWindowShadow = usesSystemWindowShadow
         self.explicitHeight = explicitHeight
         self.onSelect = onSelect
@@ -31,6 +34,7 @@ struct SlashCommandMenuView: View {
             explicitHeight: explicitHeight,
             onSelect: onSelect
         )
+        .notchTheme(theme)
     }
 }
 
@@ -70,6 +74,7 @@ private struct SlashCommandMenuPanel: View {
     let onHoverIndex: ((Int) -> Void)?
     let onSelect: (SlashCommandItem) -> Void
 
+    @Environment(\.notchPalette) private var palette
     @State private var hoveredItemID: String?
 
     var body: some View {
@@ -115,15 +120,14 @@ private struct SlashCommandMenuPanel: View {
         )
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(red: 0.095, green: 0.098, blue: 0.112).opacity(0.98))
+                .fill(palette.menuFill)
         )
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(.white.opacity(0.10), lineWidth: 1)
+                .stroke(palette.menuStroke, lineWidth: 1)
         }
         .modifier(SlashMenuShadowModifier(isEnabled: !usesSystemWindowShadow))
-        .environment(\.colorScheme, .dark)
     }
 
     private func scrollToIndex(_ index: Int, using proxy: ScrollViewProxy, animated: Bool) {
@@ -147,6 +151,7 @@ private struct SlashCommandRowView: View {
     let onHoverChange: (Bool) -> Void
     let onSelect: () -> Void
 
+    @Environment(\.notchPalette) private var palette
     @State private var isCursorPushed = false
 
     private var strings: AppStrings {
@@ -158,28 +163,28 @@ private struct SlashCommandRowView: View {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(.white.opacity(iconBackgroundOpacity))
+                        .fill(palette.ink.opacity(iconBackgroundOpacity))
                         .overlay {
                             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(.white.opacity(iconBorderOpacity), lineWidth: 0.5)
+                                .stroke(palette.ink.opacity(iconBorderOpacity), lineWidth: 0.5)
                         }
 
                     Image(systemName: item.iconName)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(isSelected ? 0.96 : 0.76))
+                        .foregroundStyle(palette.foreground(isSelected ? 0.96 : 0.76))
                 }
                 .frame(width: 20, height: 20)
 
                 Text(strings.slashItemTitle(item))
                     .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(.white.opacity(titleOpacity))
+                    .foregroundStyle(palette.foreground(titleOpacity))
                     .lineLimit(1)
 
                 Spacer(minLength: 6)
 
                 Text(item.syntaxHint)
                     .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(hintOpacity))
+                    .foregroundStyle(palette.foreground(hintOpacity))
                     .lineLimit(1)
             }
             .padding(.leading, 6)
@@ -187,7 +192,7 @@ private struct SlashCommandRowView: View {
             .frame(maxWidth: .infinity, minHeight: SlashCommandEngine.rowHeight, maxHeight: SlashCommandEngine.rowHeight)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(.white.opacity(rowBackgroundOpacity))
+                    .fill(palette.ink.opacity(rowBackgroundOpacity))
             )
             .contentShape(Rectangle())
         }
@@ -315,7 +320,7 @@ final class SlashCommandPopupController {
             backing: .buffered,
             defer: false
         )
-        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.appearance = NSAppearance(named: settingsStore.theme.appearanceName)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -330,6 +335,7 @@ final class SlashCommandPopupController {
         let rootView = SlashCommandMenuView(
             session: slashSession,
             language: settingsStore.language,
+            theme: settingsStore.theme,
             usesSystemWindowShadow: true
         ) { _ in }
         let host = FirstMouseHostingView(rootView: rootView)
@@ -353,6 +359,13 @@ final class SlashCommandPopupController {
                 slashSession.$isComposingMarkedText,
                 settingsStore.$language
             )
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.scheduleSync()
+            }
+            .store(in: &cancellables)
+
+        settingsStore.$theme
             .dropFirst()
             .sink { [weak self] _ in
                 self?.scheduleSync()
@@ -441,9 +454,14 @@ final class SlashCommandPopupController {
         )
         lastPlacement = placement
 
+        let theme = settingsStore.theme
+        if panel.appearance?.name != theme.appearanceName {
+            panel.appearance = NSAppearance(named: theme.appearanceName)
+        }
         hostingView.rootView = SlashCommandMenuView(
             session: slashSession,
             language: settingsStore.language,
+            theme: theme,
             usesSystemWindowShadow: true,
             explicitHeight: placement.size.height
         ) { [weak self] item in

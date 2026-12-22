@@ -3,12 +3,15 @@ import Combine
 import SwiftUI
 
 extension FocusTimer {
-    static let focusColor = Color(red: 0.93, green: 0.38, blue: 0.30)
-    static let restColor = Color.mint
+    nonisolated static let focusColor = Color(red: 0.93, green: 0.38, blue: 0.30)
+    nonisolated static let restColor = Color.mint
 
-    var color: Color {
-        if paused { return .white.opacity(0.6) }
-        return resting ? Self.restColor : Self.focusColor
+    /// Timer tint on the black notch.
+    var color: Color { color(in: .dark) }
+
+    /// Timer tint on a panel surface of the given theme.
+    func color(in palette: NotchVisualPalette) -> Color {
+        palette.timerTint(paused: paused, resting: resting)
     }
 
     func label(_ strings: AppStrings) -> String {
@@ -59,6 +62,7 @@ struct FocusMenu: View {
     let settings: AppSettingsStore
     @ObservedObject var store: NoteStore
     let editor: EditorInteractionState
+    @Environment(\.notchPalette) private var palette
 
     private var strings: AppStrings { settings.strings }
     /// The open todo under the cursor, otherwise the note title.
@@ -113,7 +117,7 @@ struct FocusMenu: View {
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
             }
         }
-        .foregroundStyle(timer.active ? timer.color : .white.opacity(0.76))
+        .foregroundStyle(timer.active ? timer.color(in: palette) : palette.foreground(0.76))
         .padding(.horizontal, 6)
         .frame(height: 26)
         .contentShape(Rectangle())

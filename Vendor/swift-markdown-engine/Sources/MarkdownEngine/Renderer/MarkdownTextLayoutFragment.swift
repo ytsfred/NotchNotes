@@ -526,6 +526,19 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
 final class MarkdownLayoutManagerDelegate: NSObject, NSTextLayoutManagerDelegate {
     func textLayoutManager(
         _ textLayoutManager: NSTextLayoutManager,
+        renderingAttributesForLink link: Any,
+        at location: any NSTextLocation,
+        defaultAttributes renderingAttributes: [NSAttributedString.Key: Any]
+    ) -> [NSAttributedString.Key: Any]? {
+        guard let color = (textLayoutManager.textContainer?.textView as? NativeTextView)?
+            .configuration.theme.urlLinkColor else { return renderingAttributes }
+        var attributes = renderingAttributes
+        attributes[.foregroundColor] = color
+        return attributes
+    }
+
+    func textLayoutManager(
+        _ textLayoutManager: NSTextLayoutManager,
         textLayoutFragmentFor location: any NSTextLocation,
         in textElement: NSTextElement
     ) -> NSTextLayoutFragment {
