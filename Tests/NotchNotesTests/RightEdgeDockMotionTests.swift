@@ -1001,6 +1001,41 @@ struct RightEdgeDockMotionTests {
         #expect(!c.hasActiveRightEdgePeelSnapBackAnimationForTesting)
     }
 
+    @Test func revealedRightEdgePreservesDropTargetAcrossExternalMouseDownDragBackAndStillDismissesOutsideClick() throws {
+        let display = makeBuiltInDisplay()
+        let env = try makeController(displays: [display])
+        defer { env.cleanup() }
+        let c = env.controller
+        c.simulatesLiveEdgeAnimationForTesting = true
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+        c.revealEdgeDockedPanel(animated: false, activate: false)
+        #expect(c.rightEdgeMotionPhase == .revealed)
+
+        let outsideFilePoint = NSPoint(x: c.currentDrawerFrame.minX - 120, y: c.currentDrawerFrame.midY)
+        let insideDropPoint = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY)
+        let t = ProcessInfo.processInfo.systemUptime
+
+        // 1. In `.revealed`, pressing mouseDown on a Finder file outside the panel must NOT collapse it,
+        // so dragging back into the panel and releasing keeps it open for file-shelf drop.
+        c.handleGlobalMouseDownForTesting(at: outsideFilePoint, timestamp: t)
+        #expect(c.rightEdgeMotionPhase == .revealed)
+        #expect(c.isRightEdgeRevealed)
+
+        c.handleMouseLocation(insideDropPoint, pressedMouseButtons: 1)
+        c.handleGlobalMouseUpForTesting(at: insideDropPoint, timestamp: t + 0.15)
+        #expect(c.rightEdgeMotionPhase == .revealed)
+        #expect(c.isRightEdgeRevealed)
+
+        // 2. Ordinary outside click (mouseDown outside + mouseUp outside) still explicitly collapses on mouseUp.
+        c.handleGlobalMouseDownForTesting(at: outsideFilePoint, timestamp: t + 0.5)
+        #expect(c.rightEdgeMotionPhase == .revealed)
+        c.handleGlobalMouseUpForTesting(at: outsideFilePoint, timestamp: t + 0.58)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+    }
+
     // MARK: - Helpers
 
     private func makeBuiltInDisplay(scale: CGFloat = 2.0) -> DisplayMetrics {

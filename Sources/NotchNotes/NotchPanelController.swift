@@ -4029,10 +4029,12 @@ final class NotchPanelController: NSObject {
     private func handleGlobalMouseDown(at location: NSPoint, isRightClick: Bool, timestamp: TimeInterval) {
         if drawerState.highlightedNoteID != nil { drawerState.highlightedNoteID = nil }
         if isRightEdgeDocked {
-            // Dismiss immediately on mouseDown when clicking an uncovered underlying app
-            // during early reveal, so holding the button while the panel slides under the
-            // cursor cannot misclassify mouseUp as an inside click.
-            if rightEdgeMotion.isVisibleOnScreen,
+            // Dismiss immediately on mouseDown ONLY while still sliding in (`.revealing`)
+            // when clicking an uncovered underlying app, so holding the button while the
+            // panel slides under the cursor cannot misclassify mouseUp as an inside click.
+            // Once fully `.revealed`, defer outside-click dismissal to mouseUp so dragging
+            // a file from Finder into the file shelf does not collapse the drop target.
+            if rightEdgeMotion.phase == .revealing,
                !isModalPanelActive,
                !isPointInStatusItem(location) {
                 handleRightEdgeOutsideClick(at: location)
