@@ -8,6 +8,11 @@ enum RightEdgeDockPhase: Equatable, Sendable {
     case collapsing
 }
 
+enum RightEdgeCollapseReason: Equatable, Sendable {
+    case hoverLeave
+    case explicit
+}
+
 struct RightEdgeSpringParameters: Equatable, Sendable {
     let mass: Double
     let dampingRatio: Double

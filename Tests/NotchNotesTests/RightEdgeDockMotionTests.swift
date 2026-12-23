@@ -436,6 +436,373 @@ struct RightEdgeDockMotionTests {
         #expect(CATransform3DEqualToTransform(c.currentEdgeSlideLayerTransform, CATransform3DIdentity))
     }
 
+    // MARK: - 5. Review Regression Tests (P1-1 through P1-6 & P2)
+
+    @Test func explicitCollapseSuppressesHoverReopenUntilPointerExitsHandleZone() async throws {
+        let display = makeBuiltInDisplay()
+        var pointer = NSPoint(x: display.frame.maxX - 8, y: display.visibleFrame.midY)
+        let env = try makeController(
+            displays: [display],
+            pointerLocationProvider: { pointer }
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+        c.simulatesLiveEdgeAnimationForTesting = true
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+
+        // 1. Just dropped onto right edge (animated collapse): jiggling mouse 1pt on panel/handle must NOT rebound.
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: true)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+        c.stepRightEdgeMotion(dt: 0.05)
+        pointer = NSPoint(x: display.frame.maxX - 9, y: display.visibleFrame.midY)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+
+        // Finish collapse while pointer is still resting inside the handle hover zone.
+        for _ in 0..<120 {
+            c.stepRightEdgeMotion(dt: 1.0 / 120.0)
+            if c.rightEdgeMotionPhase == .collapsed { break }
+        }
+        #expect(c.rightEdgeMotionPhase == .collapsed)
+
+        // Jiggling 1pt inside handle hover zone right after explicit collapse must NOT reopen even after 180ms.
+        pointer = NSPoint(x: display.frame.maxX - 7, y: display.visibleFrame.midY)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(c.rightEdgeMotionPhase == .collapsed)
+
+        // Move pointer OUTSIDE handle hover zone, then re-enter and dwell 140ms -> now reopens normally.
+        pointer = NSPoint(x: 600, y: 500)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        pointer = NSPoint(x: display.frame.maxX - 8, y: c.currentEdgeHandleHoverFrame.midY)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(c.rightEdgeMotionPhase == .revealing || c.rightEdgeMotionPhase == .revealed)
+        for _ in 0..<120 {
+            c.stepRightEdgeMotion(dt: 1.0 / 120.0)
+            if c.rightEdgeMotionPhase == .revealed { break }
+        }
+        #expect(c.rightEdgeMotionPhase == .revealed)
+
+        // 2. Explicit Esc collapse: jiggling mouse over old panel area during collapsing must NOT rebound.
+        #expect(c.handleDrawerEscape())
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+        c.stepRightEdgeMotion(dt: 0.04)
+        pointer = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+
+        // Finish collapse, then test hover-leave collapse CAN still reverse mid-flight when pointer returns.
+        for _ in 0..<120 {
+            c.stepRightEdgeMotion(dt: 1.0 / 120.0)
+            if c.rightEdgeMotionPhase == .collapsed { break }
+        }
+        pointer = NSPoint(x: 500, y: 500)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        c.revealEdgeDockedPanel(animated: false, activate: false)
+        #expect(c.rightEdgeMotionPhase == .revealed)
+
+        // Hover-leave triggers collapse after 350ms; returning pointer mid-flight MUST reverse cleanly.
+        pointer = NSPoint(x: 300, y: 500)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+        c.stepRightEdgeMotion(dt: 0.05)
+        pointer = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY)
+        c.handleMouseLocation(pointer, pressedMouseButtons: 0)
+        #expect(c.rightEdgeMotionPhase == .revealing)
+    }
+
+    @Test func localClickOnShadowMarginOrUnrevealedAreaDismissesWithoutActivating() throws {
+        let display = makeBuiltInDisplay()
+        let env = try makeController(displays: [display])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+
+        // 1. Passive hover preview: local click delivered to host window inside left 12pt shadow inset
+        // must NOT activate drawerPanel and must dismiss immediately.
+        c.revealEdgeDockedPanel(animated: false, activate: false)
+        #expect(!c.drawerPanel.allowsKeyActivation)
+        let shadowScreenPt = NSPoint(x: c.currentDrawerFrame.minX - 12, y: c.currentDrawerFrame.midY)
+        let shadowWindowPt = c.drawerPanel.convertPoint(fromScreen: shadowScreenPt)
+        let shadowDown = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: shadowWindowPt,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: c.drawerPanel.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        c.drawerPanel.sendEvent(shadowDown)
+        #expect(!c.drawerPanel.allowsKeyActivation)
+        #expect(!c.isRightEdgeRevealed)
+
+        // 2. Early reveal (progress = 0.25): clicking unrevealed left half of target content frame
+        // must be treated as outside click and dismiss without activating.
+        c.simulatesLiveEdgeAnimationForTesting = true
+        c.revealEdgeDockedPanel(animated: true, activate: false)
+        // Step until roughly ~25% revealed.
+        for _ in 0..<4 {
+            c.stepRightEdgeMotion(dt: 1.0 / 60.0)
+        }
+        let visibleRect = c.currentVisibleRightEdgeContentFrame
+        let targetRect = c.currentDrawerFrame
+        #expect(visibleRect.width > 0 && visibleRect.width < targetRect.width * 0.7)
+
+        let uncoveredScreenPt = NSPoint(x: targetRect.minX + 12, y: targetRect.midY)
+        #expect(!visibleRect.contains(uncoveredScreenPt))
+        c.handleRightEdgeOutsideClick(at: uncoveredScreenPt)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+        #expect(!c.drawerPanel.allowsKeyActivation)
+    }
+
+    @Test func createNoteAndExpandWhileRightEdgeDockedRevealEdgePanelWithFocusAndEscape() throws {
+        let display = makeBuiltInDisplay()
+        let env = try makeController(displays: [display])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+        #expect(c.rightEdgeMotionPhase == .collapsed)
+
+        let initialTabCount = c.noteStore.tabs.count
+        c.createNote()
+        #expect(c.noteStore.tabs.count == initialTabCount + 1)
+        #expect(c.isRightEdgeDocked)
+        #expect(c.rightEdgeMotionPhase == .revealed)
+        #expect(c.drawerPanel.allowsKeyActivation)
+        #expect(CATransform3DEqualToTransform(c.currentEdgeSlideLayerTransform, CATransform3DIdentity))
+        #expect(abs(c.currentDrawerFrame.maxX - display.frame.maxX) <= 1)
+
+        // Pressing Esc must cleanly collapse the edge-docked panel.
+        #expect(c.handleDrawerEscape())
+        #expect(c.rightEdgeMotionPhase == .collapsed)
+        #expect(!c.isRightEdgeRevealed)
+
+        // Generic expand() (e.g. "Show Notes" menu item) also reveals right-edge panel instead of notch.
+        c.expand(animated: false, activate: true)
+        #expect(c.isRightEdgeDocked)
+        #expect(c.rightEdgeMotionPhase == .revealed)
+        #expect(c.drawerPanel.allowsKeyActivation)
+    }
+
+    @Test func staleAsyncFullScreenResultNeverHidesMigratedDisplayAndRecoveryTimerOnlyRunsWhileHidden() throws {
+        let displayA = DisplayMetrics(
+            displayID: 801,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let displayB = DisplayMetrics(
+            displayID: 802,
+            frame: NSRect(x: 1512, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: 1512, y: 0, width: 1920, height: 1055),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        var activeDisplays = [displayA, displayB]
+        var simulatedFullScreen = false
+        let env = try makeController(
+            displaysProvider: { activeDisplays },
+            fullScreenChecker: { _ in simulatedFullScreen }
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: displayB.displayID, verticalCenterRatio: 0.5, animated: false)
+        #expect(c.dockedEdgeDisplayID == displayB.displayID)
+        #expect(!c.isFullScreenRecoveryTimerActive)
+
+        // Capture generation & displayB before unplugging displayB and migrating to displayA.
+        let staleGen = c.currentFullScreenCheckGenerationForTesting
+        activeDisplays = [displayA]
+        c.handleScreenParametersChangedForTesting()
+        #expect(c.dockedEdgeDisplayID == displayA.displayID)
+        #expect(c.isEdgeHandleVisible)
+
+        // Stale async result from displayB (or old generation for displayA) must NOT hide displayA's handle.
+        c.applyAsyncFullScreenResult(true, generation: staleGen, displayID: displayB.displayID)
+        c.applyAsyncFullScreenResult(true, generation: staleGen, displayID: displayA.displayID)
+        #expect(!c.isEdgeHandleHiddenForFullScreen)
+        #expect(c.isEdgeHandleVisible)
+        #expect(!c.isFullScreenRecoveryTimerActive)
+
+        // Entering full-screen starts the low-frequency recovery timer; exiting full-screen restores handle & stops timer.
+        simulatedFullScreen = true
+        c.refreshFullScreenStateForEdgeDock()
+        #expect(c.isEdgeHandleHiddenForFullScreen)
+        #expect(c.isFullScreenRecoveryTimerActive)
+
+        simulatedFullScreen = false
+        c.triggerFullScreenRecoveryCheckForTesting()
+        #expect(!c.isEdgeHandleHiddenForFullScreen)
+        #expect(c.isEdgeHandleVisible)
+        #expect(!c.isFullScreenRecoveryTimerActive)
+    }
+
+    @Test func rightEdgeSizeChangeAndDisplaySwitchMaintainFlushGeometryAndNeverSplitState() throws {
+        let leftDisplay = DisplayMetrics(
+            displayID: 901,
+            frame: NSRect(x: -1680, y: 0, width: 1680, height: 1050),
+            visibleFrame: NSRect(x: -1680, y: 0, width: 1680, height: 1025),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let rightDisplay = DisplayMetrics(
+            displayID: 902,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let env = try makeController(displays: [leftDisplay, rightDisplay])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: rightDisplay.displayID, verticalCenterRatio: 0.5, animated: false)
+        c.revealEdgeDockedPanel(animated: false, activate: true)
+
+        // 1. Change preset size via settings while right-edge revealed:
+        // must remain flush to right edge, and floatingSize must equal pure content size (no 32pt/20pt shadow bloat).
+        c.appSettingsStore.drawerSizePreset = .large
+        let largeExpectedWidth = DrawerSizePreset.large.referenceSize!.width // 620
+        #expect(c.isRightEdgeDocked)
+        #expect(abs(c.currentDrawerFrame.width - largeExpectedWidth) <= 1)
+        #expect(abs(c.currentDrawerFrame.maxX - rightDisplay.frame.maxX) <= 1)
+        #expect(abs(c.drawerPanel.frame.maxX - rightDisplay.frame.maxX) <= 1)
+        #expect(abs((c.drawerState.floatingSize?.width ?? 0) - largeExpectedWidth) <= 1)
+        #expect(abs(c.drawerPanel.frame.width - (largeExpectedWidth + NotchGeometry.edgeShadowInset)) <= 1)
+
+        // Spurious windowDidResize on the host window while right-edge docked must NOT pollute floatingSize with shadow insets.
+        c.drawerPanel.windowDidResize(Notification(name: NSWindow.didResizeNotification, object: c.drawerPanel))
+        #expect(abs((c.drawerState.floatingSize?.width ?? 0) - largeExpectedWidth) <= 1)
+
+        // 2. Switching fixed display preference to interior leftDisplay (no outer right edge)
+        // must cleanly exit right-edge dock into top-notch mode without split state.
+        c.appSettingsStore.displaySelection = .fixed(leftDisplay.displayID)
+        #expect(!c.isRightEdgeDocked)
+        #expect(!c.isPinned)
+        #expect(c.isExpanded)
+        #expect(c.currentExpandedDisplayID == leftDisplay.displayID)
+        #expect(abs(c.currentDrawerFrame.midX - leftDisplay.frame.midX) <= 1)
+        #expect(abs(c.currentDrawerFrame.maxY - leftDisplay.frame.maxY) <= 1)
+    }
+
+    @Test func ipcPanelCloseAndToggleReportClosedImmediatelyDuringCollapsingWhileKeepingVisualStateAlive() throws {
+        let display = makeBuiltInDisplay()
+        let env = try makeController(displays: [display])
+        defer { env.cleanup() }
+        let c = env.controller
+        c.simulatesLiveEdgeAnimationForTesting = true
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+
+        // IPC open -> reports true (open).
+        #expect(c.handlePanelCommand(.open) == true)
+        #expect(c.isPanelOpenForIPC == true)
+        for _ in 0..<120 {
+            c.stepRightEdgeMotion(dt: 1.0 / 120.0)
+            if c.rightEdgeMotionPhase == .revealed { break }
+        }
+
+        // IPC close -> enters collapsing, immediately reports false (closed), while visual drawerState.isExpanded stays true until landed.
+        #expect(c.handlePanelCommand(.close) == false)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+        #expect(c.isPanelOpenForIPC == false)
+        #expect(c.drawerState.isExpanded == true)
+
+        for _ in 0..<120 {
+            c.stepRightEdgeMotion(dt: 1.0 / 120.0)
+            if c.rightEdgeMotionPhase == .collapsed { break }
+        }
+        #expect(!c.drawerState.isExpanded)
+
+        // IPC toggle open then toggle close -> immediately reports false while still collapsing.
+        #expect(c.handlePanelCommand(.toggle) == true)
+        for _ in 0..<120 {
+            c.stepRightEdgeMotion(dt: 1.0 / 120.0)
+            if c.rightEdgeMotionPhase == .revealed { break }
+        }
+        #expect(c.handlePanelCommand(.toggle) == false)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+        #expect(c.isPanelOpenForIPC == false)
+        #expect(c.drawerState.isExpanded == true)
+    }
+
+    @Test func highScreenAutoGrowUndockPreservesTopEdgeAndEliminatesThresholdHorizontalJump() async throws {
+        let tallDisplay = DisplayMetrics(
+            displayID: 950,
+            frame: NSRect(x: 0, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 0, y: 0, width: 2560, height: 1415),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: true
+        )
+        let env = try makeController(displays: [tallDisplay])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: tallDisplay.displayID, verticalCenterRatio: 0.55, animated: false)
+        c.revealEdgeDockedPanel(animated: false, activate: true)
+
+        // Grow beyond floatingMaxManualHeight (860pt) on 1440pt tall display (70% cap = 990pt).
+        let manyLines = (1...55).map { "- [ ] 高屏自动长高第 \($0) 行" }.joined(separator: "\n")
+        c.noteStore.updateText(manyLines)
+        try await Task.sleep(for: .milliseconds(120))
+
+        let tallContent = c.currentDrawerFrame
+        #expect(tallContent.height > NotchPanelController.floatingMaxManualHeight)
+        let topBeforeDrag = tallContent.maxY
+
+        // Drag leftward across 23pt -> 24pt threshold: horizontal motion must be continuous (1pt step, no 24pt jump)
+        // and visual top edge (maxY) must remain continuously anchored across undock and subsequent drag move.
+        let grab = NSPoint(x: tallContent.midX, y: tallContent.maxY - 12)
+        c.beginWindowDrag(at: grab)
+
+        c.updateWindowDrag(to: NSPoint(x: grab.x - 23, y: grab.y))
+        #expect(c.isRightEdgeDocked)
+        let visualMinXAt23 = c.currentVisibleRightEdgeContentFrame.minX
+        #expect(abs(visualMinXAt23 - (tallContent.minX - 23)) <= 1)
+
+        c.updateWindowDrag(to: NSPoint(x: grab.x - 24, y: grab.y))
+        #expect(!c.isRightEdgeDocked)
+        #expect(c.isPinned)
+        let frameAt24 = c.drawerPanel.frame
+        #expect(abs(frameAt24.minX - (visualMinXAt23 - 1)) <= 1)
+        #expect(abs(frameAt24.maxY - topBeforeDrag) <= 1)
+
+        // Subsequent drag frame must keep maxY glued 1:1 to cursor (no delayed jump!).
+        c.updateWindowDrag(to: NSPoint(x: grab.x - 34, y: grab.y - 10))
+        let frameAt34 = c.drawerPanel.frame
+        #expect(abs(frameAt34.minX - (frameAt24.minX - 10)) <= 1)
+        #expect(abs(frameAt34.maxY - (topBeforeDrag - 10)) <= 1)
+        c.endWindowDrag(at: NSPoint(x: grab.x - 34, y: grab.y - 10), animated: false)
+    }
+
     // MARK: - Helpers
 
     private func makeBuiltInDisplay(scale: CGFloat = 2.0) -> DisplayMetrics {
