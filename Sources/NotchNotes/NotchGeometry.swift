@@ -45,6 +45,25 @@ struct DisplayMetrics: Equatable, Sendable {
     let measuredNotchSize: NSSize
     let isBuiltIn: Bool
     let isMain: Bool
+    let backingScaleFactor: CGFloat
+
+    init(
+        displayID: CGDirectDisplayID,
+        frame: NSRect,
+        visibleFrame: NSRect,
+        measuredNotchSize: NSSize,
+        isBuiltIn: Bool,
+        isMain: Bool,
+        backingScaleFactor: CGFloat = 2.0
+    ) {
+        self.displayID = displayID
+        self.frame = frame
+        self.visibleFrame = visibleFrame
+        self.measuredNotchSize = measuredNotchSize
+        self.isBuiltIn = isBuiltIn
+        self.isMain = isMain
+        self.backingScaleFactor = max(backingScaleFactor, 1.0)
+    }
 }
 
 extension NSScreen {
@@ -86,7 +105,8 @@ extension NSScreen {
             visibleFrame: visibleFrame,
             measuredNotchSize: measuredNotchSize,
             isBuiltIn: isBuiltInDisplay,
-            isMain: self == NSScreen.main
+            isMain: self == NSScreen.main,
+            backingScaleFactor: backingScaleFactor
         )
     }
 }
@@ -102,6 +122,22 @@ enum NotchGeometry {
     static let edgeHandleTimingSize = NSSize(width: 58, height: 30)
     static let edgeHandlePreviewSize = NSSize(width: 16, height: 92)
     static let edgeHandleHoverMargin: CGFloat = 10
+    static let edgeHandleHoverWidth: CGFloat = 24
+    static let edgeHandleMinHoverHeight: CGFloat = 110
+    static let edgeShadowInset: CGFloat = 32
+    static let edgeShadowVerticalInset: CGFloat = 20
+    static let edgeStayLeftMargin: CGFloat = 16
+    static let edgeStayVerticalMargin: CGFloat = 12
+
+    static func pixelAlignedFloor(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+        let s = max(scale, 1)
+        return floor(value * s) / s
+    }
+
+    static func pixelAlignedRound(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+        let s = max(scale, 1)
+        return (value * s).rounded() / s
+    }
 
     static func containsPoint(
         _ point: NSPoint,
@@ -534,13 +570,44 @@ enum NotchGeometry {
         } else {
             clampedCenterY = display.visibleFrame.midY
         }
-        let originX = floor(display.frame.maxX - size.width)
-        let originY = floor(clampedCenterY - size.height / 2)
+        let originX = pixelAlignedFloor(display.frame.maxX - size.width, scale: display.backingScaleFactor)
+        let originY = pixelAlignedFloor(clampedCenterY - size.height / 2, scale: display.backingScaleFactor)
         return NSRect(
             x: originX,
             y: originY,
             width: ceil(display.frame.maxX) - originX,
             height: ceil(size.height)
+        )
+    }
+
+    /// Widened hover/tracking frame anchored flush to the display's outer right edge
+    /// around the visual edge handle (avoids full-height edge trigger near scrollbars).
+    static func edgeHandleHoverFrame(
+        verticalCenterRatio: CGFloat,
+        visualSize: NSSize,
+        in display: DisplayMetrics
+    ) -> NSRect {
+        let visual = edgeHandleFrame(verticalCenterRatio: verticalCenterRatio, size: visualSize, in: display)
+        let hoverWidth = max(visualSize.width + 8, edgeHandleHoverWidth)
+        let hoverHeight = min(
+            max(visualSize.height + 34, edgeHandleMinHoverHeight),
+            max(display.visibleFrame.height - 16, visualSize.height)
+        )
+        let minCenterY = display.visibleFrame.minY + hoverHeight / 2 + 8
+        let maxCenterY = display.visibleFrame.maxY - hoverHeight / 2 - 8
+        let centerY: CGFloat
+        if minCenterY <= maxCenterY {
+            centerY = min(max(visual.midY, minCenterY), maxCenterY)
+        } else {
+            centerY = display.visibleFrame.midY
+        }
+        let originX = pixelAlignedFloor(display.frame.maxX - hoverWidth, scale: display.backingScaleFactor)
+        let originY = pixelAlignedFloor(centerY - hoverHeight / 2, scale: display.backingScaleFactor)
+        return NSRect(
+            x: originX,
+            y: originY,
+            width: ceil(display.frame.maxX) - originX,
+            height: ceil(hoverHeight)
         )
     }
 
@@ -560,9 +627,38 @@ enum NotchGeometry {
         } else {
             clampedCenterY = display.visibleFrame.midY
         }
-        let originX = revealed ? floor(display.frame.maxX - panelSize.width) : ceil(display.frame.maxX)
-        let originY = floor(clampedCenterY - panelSize.height / 2)
+        let originX = revealed
+            ? pixelAlignedFloor(display.frame.maxX - panelSize.width, scale: display.backingScaleFactor)
+            : ceil(display.frame.maxX)
+        let originY = pixelAlignedFloor(clampedCenterY - panelSize.height / 2, scale: display.backingScaleFactor)
         return NSRect(x: originX, y: originY, width: panelSize.width, height: panelSize.height)
+    }
+
+    /// Fixed right-edge host window frame: anchored flush to `display.frame.maxX`
+    /// with extra transparent shadow padding on the left (`leadingShadowInset`) and
+    /// top/bottom (`verticalShadowInset`) so the GPU content layer can slide smoothly
+    /// behind the right-edge clip without ever calling `NSWindow.setFrame` per frame.
+    static func edgeDockedHostFrame(
+        verticalCenterRatio: CGFloat,
+        panelSize: NSSize,
+        leadingShadowInset: CGFloat = edgeShadowInset,
+        verticalShadowInset: CGFloat = edgeShadowVerticalInset,
+        in display: DisplayMetrics
+    ) -> NSRect {
+        let content = edgeDockedPanelFrame(
+            verticalCenterRatio: verticalCenterRatio,
+            panelSize: panelSize,
+            revealed: true,
+            in: display
+        )
+        let hostOriginX = pixelAlignedFloor(content.minX - leadingShadowInset, scale: display.backingScaleFactor)
+        let hostOriginY = pixelAlignedFloor(content.minY - verticalShadowInset, scale: display.backingScaleFactor)
+        return NSRect(
+            x: hostOriginX,
+            y: hostOriginY,
+            width: ceil(display.frame.maxX) - hostOriginX,
+            height: ceil(content.height + verticalShadowInset * 2)
+        )
     }
 
     static func shouldUndockFromRightEdge(
@@ -584,7 +680,7 @@ enum NotchGeometry {
         let bounds: CGRect
     }
 
-    private static let ignoredFullScreenOwners: Set<String> = [
+    nonisolated private static let ignoredFullScreenOwners: Set<String> = [
         "Window Server",
         "Dock",
         "loginwindow",
@@ -597,7 +693,7 @@ enum NotchGeometry {
 
     /// Determines whether a display (in CoreGraphics top-left display coordinates)
     /// is currently occupied by a full-screen application, video, or presentation.
-    static func isDisplayOccupiedByFullScreenApp(
+    nonisolated static func isDisplayOccupiedByFullScreenApp(
         windows: [WindowLayerSnapshot],
         displayCGBounds screen: CGRect,
         safeAreaTop: CGFloat,

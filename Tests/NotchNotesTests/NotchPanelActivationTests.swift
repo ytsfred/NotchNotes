@@ -709,7 +709,15 @@ struct NotchPanelActivationTests {
     }
 
     @Test func pinnedDrawerDetachesAsDraggableFloatingWindowAndResistsAutoCollapse() async throws {
-        let env = try makeIsolatedController(triggerMode: .hover)
+        let display = DisplayMetrics(
+            displayID: 1001,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let env = try makeIsolatedController(triggerMode: .hover, displays: [display])
         defer { env.cleanup() }
         let controller = env.controller
 
@@ -1044,11 +1052,18 @@ struct NotchPanelActivationTests {
     }
 
     @Test func clickNotchStripWithoutDragStillTogglesInClickMode() throws {
-        let env = try makeIsolatedController(triggerMode: .click)
+        let display = DisplayMetrics(
+            displayID: 1002,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let env = try makeIsolatedController(triggerMode: .click, displays: [display])
         defer { env.cleanup() }
         let c = env.controller
-        let screen = try #require(NotchGeometry.targetScreen())
-        let notchPoint = NSPoint(x: screen.frame.midX, y: screen.frame.maxY - 10)
+        let notchPoint = NSPoint(x: display.frame.midX, y: display.frame.maxY - 10)
         let t = ProcessInfo.processInfo.systemUptime
 
         #expect(c.handleTriggerClick(at: notchPoint, timestamp: t))
@@ -1139,27 +1154,30 @@ struct NotchPanelActivationTests {
         c.dockFloatingWindowToRightEdge(displayID: 401, verticalCenterRatio: 0.5, animated: false)
         #expect(c.isRightEdgeDocked && !c.isRightEdgeRevealed && c.isEdgeHandleVisible)
 
-        // Hover near right-edge handle -> automatically slides out without clicking.
+        // Hover near right-edge handle -> automatically slides out after 140ms anti-accidental dwell.
         let handleCenter = NSPoint(x: c.currentEdgeHandleFrame.midX, y: c.currentEdgeHandleFrame.midY)
         simulatedPointer = handleCenter
         c.handleMouseLocation(handleCenter, pressedMouseButtons: 0)
+        #expect(!c.isRightEdgeRevealed)
+        try await Task.sleep(for: .milliseconds(180))
         #expect(c.isRightEdgeRevealed)
         #expect(c.isExpanded)
         #expect(!c.isEdgeHandleVisible)
         #expect(abs(c.currentDrawerFrame.maxX - display.frame.maxX) <= 1)
 
-        // Move pointer far away -> automatically slides back after grace delay.
+        // Move pointer far away -> automatically slides back after 350ms grace delay.
         simulatedPointer = NSPoint(x: 400, y: 500)
         c.handleMouseLocation(simulatedPointer, pressedMouseButtons: 0)
-        try await Task.sleep(for: .milliseconds(340))
+        try await Task.sleep(for: .milliseconds(420))
         #expect(c.isRightEdgeDocked)
         #expect(!c.isRightEdgeRevealed)
         #expect(!c.isExpanded)
         #expect(c.isEdgeHandleVisible)
 
-        // Hover again to slide out.
+        // Hover again to slide out after 140ms dwell.
         simulatedPointer = handleCenter
         c.handleMouseLocation(handleCenter, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(180))
         #expect(c.isRightEdgeRevealed)
 
         // Drag vertically along the right edge -> repositions vertical ratio without undocking.
@@ -1180,7 +1198,7 @@ struct NotchPanelActivationTests {
         #expect(!c.isRightEdgeDocked && c.isPinned && c.isExpanded)
     }
 
-    @Test func rightEdgeHandleShowsPomodoroCountdownSurvivesSpacesAndHidesInFullScreen() throws {
+    @Test func rightEdgeHandleShowsPomodoroCountdownSurvivesSpacesAndHidesInFullScreen() async throws {
         let display = DisplayMetrics(
             displayID: 501,
             frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
@@ -1190,8 +1208,10 @@ struct NotchPanelActivationTests {
             isMain: true
         )
         var simulatedFullScreen = false
+        var simulatedPointer = NSPoint(x: 700, y: 500)
         let env = try makeIsolatedController(
             triggerMode: .hover,
+            pointerLocationProvider: { simulatedPointer },
             displays: [display],
             fullScreenChecker: { _ in simulatedFullScreen }
         )
@@ -1223,7 +1243,9 @@ struct NotchPanelActivationTests {
         #expect(c.isEdgeHandleHiddenForFullScreen)
         #expect(!c.isEdgeHandleVisible)
         let handlePoint = NSPoint(x: c.currentEdgeHandleFrame.midX, y: c.currentEdgeHandleFrame.midY)
+        simulatedPointer = handlePoint
         c.handleMouseLocation(handlePoint, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(180))
         #expect(!c.isRightEdgeRevealed)
 
         // Exiting full-screen automatically restores the handle and hover reveal.
@@ -1232,6 +1254,7 @@ struct NotchPanelActivationTests {
         #expect(!c.isEdgeHandleHiddenForFullScreen)
         #expect(c.isEdgeHandleVisible)
         c.handleMouseLocation(handlePoint, pressedMouseButtons: 0)
+        try await Task.sleep(for: .milliseconds(180))
         #expect(c.isRightEdgeRevealed)
 
         // ⇧⌘P (togglePinned) cleanly undocks back to the notch.

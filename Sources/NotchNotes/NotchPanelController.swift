@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import QuartzCore
 import SwiftUI
 
 @MainActor
@@ -325,6 +326,277 @@ class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
+/// Fixed-frame right-edge slide host container.
+///
+/// The outer view clips strictly to its bounds (flush with `display.frame.maxX`),
+/// while `slideContentView` carries the SwiftUI panel and a precomputed GPU shadow
+/// path and translates horizontally via `CALayer.transform` with zero per-frame
+/// `NSWindow.setFrame` calls.
+@MainActor
+final class EdgeSlideContainerView: NSView {
+    let slideContentView: NSView
+    let hostingView: FirstMouseHostingView<NotebookView>
+    private(set) var leadingShadowInset: CGFloat = 0
+    private(set) var verticalShadowInset: CGFloat = 0
+    private(set) var currentTranslationX: CGFloat = 0
+    private var isEdgeShadowEnabled = false
+    private var isDarkTheme = true
+
+    init(hostingView: FirstMouseHostingView<NotebookView>) {
+        self.hostingView = hostingView
+        self.slideContentView = NSView(frame: .zero)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        translatesAutoresizingMaskIntoConstraints = true
+        autoresizingMask = [.width, .height]
+
+        slideContentView.wantsLayer = true
+        slideContentView.layer?.masksToBounds = false
+        slideContentView.layer?.backgroundColor = NSColor.clear.cgColor
+
+        hostingView.sizingOptions = []
+        hostingView.translatesAutoresizingMaskIntoConstraints = true
+        hostingView.autoresizingMask = []
+        hostingView.wantsLayer = true
+        hostingView.layer?.masksToBounds = true
+
+        slideContentView.addSubview(hostingView)
+        addSubview(slideContentView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    var currentLayerTransform: CATransform3D {
+        slideContentView.layer?.transform ?? CATransform3DIdentity
+    }
+
+    func configureEdgeInsets(leading: CGFloat, vertical: CGFloat) {
+        guard leadingShadowInset != leading || verticalShadowInset != vertical else { return }
+        leadingShadowInset = leading
+        verticalShadowInset = vertical
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    func applyEdgeShadow(enabled: Bool, isDark: Bool) {
+        isEdgeShadowEnabled = enabled
+        isDarkTheme = isDark
+        guard let layer = slideContentView.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if enabled {
+            layer.shadowColor = isDark
+                ? NSColor.black.cgColor
+                : NSColor(hex: 0x2A2216).cgColor
+            layer.shadowOpacity = isDark ? 0.36 : 0.16
+            layer.shadowRadius = isDark ? 14 : 12
+            layer.shadowOffset = CGSize(width: -4, height: -2)
+            updateShadowPath()
+        } else {
+            layer.shadowOpacity = 0
+            layer.shadowRadius = 0
+            layer.shadowPath = nil
+        }
+        CATransaction.commit()
+    }
+
+    func setTranslationX(_ tx: CGFloat) {
+        let resolved = abs(tx) <= 0.001 ? 0 : tx
+        currentTranslationX = resolved
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if resolved == 0 {
+            slideContentView.layer?.transform = CATransform3DIdentity
+        } else {
+            slideContentView.layer?.transform = CATransform3DMakeTranslation(resolved, 0, 0)
+        }
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        let contentFrame = NSRect(
+            x: leadingShadowInset,
+            y: verticalShadowInset,
+            width: max(0, bounds.width - leadingShadowInset),
+            height: max(0, bounds.height - verticalShadowInset * 2)
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let savedTransform = slideContentView.layer?.transform ?? CATransform3DIdentity
+        slideContentView.layer?.transform = CATransform3DIdentity
+        slideContentView.frame = contentFrame
+        hostingView.frame = NSRect(origin: .zero, size: contentFrame.size)
+        slideContentView.layer?.transform = savedTransform
+        updateShadowPath()
+        CATransaction.commit()
+    }
+
+    private func updateShadowPath() {
+        guard let layer = slideContentView.layer, isEdgeShadowEnabled else { return }
+        let rect = slideContentView.bounds
+        guard rect.width > 1, rect.height > 1 else {
+            layer.shadowPath = nil
+            return
+        }
+        // Match NotebookView's edgeDockedShape: left corners 18pt, right edge flush 0pt.
+        let r = min(18, rect.height / 2, rect.width / 2)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        path.addArc(
+            tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+            tangent2End: CGPoint(x: rect.minX, y: rect.minY + r),
+            radius: r
+        )
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
+        path.addArc(
+            tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+            tangent2End: CGPoint(x: rect.minX + r, y: rect.maxY),
+            radius: r
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.closeSubpath()
+        layer.shadowPath = path
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        let activeRect = NSRect(
+            x: leadingShadowInset + currentTranslationX,
+            y: verticalShadowInset,
+            width: max(0, bounds.width - leadingShadowInset),
+            height: max(0, bounds.height - verticalShadowInset * 2)
+        )
+        guard activeRect.contains(local) else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+}
+
+struct EdgeDockHandleHostView: View {
+    @ObservedObject var focusTimer: FocusTimer
+    @ObservedObject var drawerState: DrawerState
+    @ObservedObject var settingsStore: AppSettingsStore
+
+    private var visualSize: NSSize {
+        if drawerState.isRightEdgeDockTargeted {
+            return NotchGeometry.edgeHandlePreviewSize
+        }
+        return focusTimer.active
+            ? NotchGeometry.edgeHandleTimingSize
+            : NotchGeometry.edgeHandleIdleSize
+    }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Color.clear
+            EdgeDockHandleView(
+                focusTimer: focusTimer,
+                drawerState: drawerState,
+                settingsStore: settingsStore
+            )
+            .frame(width: visualSize.width, height: visualSize.height)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+}
+
+/// Native `NSTrackingArea`-backed container for the widened right-edge handle hot zone.
+/// Clips rightward retreat shifts cleanly at the display's right edge while waking
+/// the controller only on true WindowServer enter/exit events.
+@MainActor
+final class EdgeHandleTrackingContainerView: NSView {
+    let hostingView: TransparentHitHostingView<EdgeDockHandleHostView>
+    var onHoverChanged: ((Bool) -> Void)?
+    private var trackingArea: NSTrackingArea?
+
+    init(hostingView: TransparentHitHostingView<EdgeDockHandleHostView>) {
+        self.hostingView = hostingView
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        translatesAutoresizingMaskIntoConstraints = true
+        autoresizingMask = [.width, .height]
+
+        hostingView.sizingOptions = []
+        hostingView.translatesAutoresizingMaskIntoConstraints = true
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.wantsLayer = true
+        hostingView.layer?.masksToBounds = false
+        addSubview(hostingView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setHorizontalShift(_ dx: CGFloat) {
+        let resolved = abs(dx) <= 0.001 ? 0 : dx
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if resolved == 0 {
+            hostingView.layer?.transform = CATransform3DIdentity
+        } else {
+            hostingView.layer?.transform = CATransform3DMakeTranslation(resolved, 0, 0)
+        }
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let saved = hostingView.layer?.transform ?? CATransform3DIdentity
+        hostingView.layer?.transform = CATransform3DIdentity
+        hostingView.frame = bounds
+        hostingView.layer?.transform = saved
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        return super.hitTest(point) ?? self
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+}
+
 @MainActor
 class TransparentHitHostingView<Content: View>: FirstMouseHostingView<Content> {
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -475,14 +747,23 @@ final class NotchPanelController: NSObject {
     private var presentationGeneration = 0
     private var ipcServer: NotchNotesIPCServer?
     private var hostingView: NSHostingView<NotebookView>?
+    private var edgeSlideContainerView: EdgeSlideContainerView?
     private var hotHostingView: CompactFileDropHostingView<CompactNotchView>?
-    private var edgeHandleHostingView: FirstMouseHostingView<EdgeDockHandleView>?
+    private var edgeHandleContainerView: EdgeHandleTrackingContainerView?
     private var lastBuiltDrawerLayout: NotchLayout?
     private var lastBuiltHotLayout: NotchLayout?
     private var mousePollingTimer: Timer?
     private var globalMouseDownMonitor: Any?
     private var globalMouseDragMonitor: Any?
     private var globalMouseUpMonitor: Any?
+    private var edgeGlobalMouseMovedMonitor: Any?
+    private var edgeLocalMouseMovedMonitor: Any?
+    private var edgeDisplayLink: CADisplayLink?
+    private var lastEdgeDisplayLinkTimestamp: CFTimeInterval?
+    private var rightEdgeMotion = RightEdgeDockMotion()
+    private var isPointerInsideEdgeHandleTrackingArea = false
+    private var cachedDisplays: [DisplayMetrics]?
+    private var fullScreenCheckGeneration = 0
     private(set) var isExpanded = false
     private var activeExpandedDisplayID: CGDirectDisplayID?
     private var activeHotDisplayID: CGDirectDisplayID?
@@ -524,8 +805,8 @@ final class NotchPanelController: NSObject {
     private(set) var dockedEdgeDisplayID: CGDirectDisplayID?
     private(set) var dockedEdgeVerticalCenterRatio: CGFloat = 0.5
     private(set) var isEdgeHandleHiddenForFullScreen = false
+    private var edgeHoverEnterTask: DispatchWorkItem?
     private var edgeCollapseTask: DispatchWorkItem?
-    private var lastFullScreenCheckAt: TimeInterval = 0
 
     static let floatingMinWidth: CGFloat = 420
     static let floatingDefaultWidth: CGFloat = 420
@@ -544,6 +825,7 @@ final class NotchPanelController: NSObject {
     private let pointerLocationProvider: () -> NSPoint
     private let displaysProvider: () -> [DisplayMetrics]
     private let fullScreenChecker: (CGDirectDisplayID) -> Bool
+    private let usesCustomFullScreenChecker: Bool
     /// Screen frame of the menu bar status item. Current macOS hosts the menu bar
     /// outside the app process, so clicks on our own status item also reach the
     /// global mouse monitors; they must not count as clicks outside the drawer.
@@ -570,7 +852,38 @@ final class NotchPanelController: NSObject {
     }
 
     var currentDrawerFrame: NSRect {
-        drawerPanel.frame
+        if isRightEdgeDocked {
+            return currentRightEdgeContentFrame
+        }
+        return drawerPanel.frame
+    }
+
+    var currentRightEdgeContentFrame: NSRect {
+        let host = drawerPanel.frame
+        let leading = edgeSlideContainerView?.leadingShadowInset ?? 0
+        let vertical = edgeSlideContainerView?.verticalShadowInset ?? 0
+        return NSRect(
+            x: host.minX + leading,
+            y: host.minY + vertical,
+            width: max(0, host.width - leading),
+            height: max(0, host.height - vertical * 2)
+        )
+    }
+
+    var currentEdgeSlideLayerTransform: CATransform3D {
+        edgeSlideContainerView?.currentLayerTransform ?? CATransform3DIdentity
+    }
+
+    var currentEdgeSlideTranslationX: CGFloat {
+        edgeSlideContainerView?.currentTranslationX ?? 0
+    }
+
+    var rightEdgeMotionPhase: RightEdgeDockPhase {
+        rightEdgeMotion.phase
+    }
+
+    var isMousePollingTimerActive: Bool {
+        mousePollingTimer != nil
     }
 
     var currentHotFrame: NSRect {
@@ -606,15 +919,38 @@ final class NotchPanelController: NSObject {
     }
 
     var isRightEdgeRevealed: Bool {
-        isRightEdgeDocked && drawerState.isRightEdgeRevealed
+        isRightEdgeDocked && (rightEdgeMotion.phase == .revealing || rightEdgeMotion.phase == .revealed)
     }
 
-    var currentEdgeHandleFrame: NSRect {
+    var currentEdgeHandleHoverFrame: NSRect {
         edgeHandlePanel.frame
     }
 
+    var currentEdgeHandleFrame: NSRect {
+        if isRightEdgeDocked, let display = resolvedDockedEdgeDisplay() {
+            let size = focusTimer.active
+                ? NotchGeometry.edgeHandleTimingSize
+                : NotchGeometry.edgeHandleIdleSize
+            return NotchGeometry.edgeHandleFrame(
+                verticalCenterRatio: dockedEdgeVerticalCenterRatio,
+                size: size,
+                in: display
+            )
+        }
+        if let targetID = rightEdgeDockTargetDisplayID,
+           let display = currentDisplays().first(where: { $0.displayID == targetID }) {
+            let ratio = NotchGeometry.edgeDockedVerticalCenterRatio(for: currentDrawerFrame, in: display)
+            return NotchGeometry.edgeHandleFrame(
+                verticalCenterRatio: ratio,
+                size: NotchGeometry.edgeHandlePreviewSize,
+                in: display
+            )
+        }
+        return edgeHandlePanel.frame
+    }
+
     var isEdgeHandleVisible: Bool {
-        isRightEdgeDocked && !isRightEdgeRevealed && !isEdgeHandleHiddenForFullScreen
+        isRightEdgeDocked && !isEdgeHandleHiddenForFullScreen && rightEdgeMotion.shouldShowHandleWindow
     }
 
     var edgeHandlePanelForTesting: NotchPanel {
@@ -643,6 +979,7 @@ final class NotchPanelController: NSObject {
         self.startsEventMonitoring = startsEventMonitoring
         self.pointerLocationProvider = pointerLocationProvider
         self.displaysProvider = displaysProvider
+        self.usesCustomFullScreenChecker = fullScreenChecker != nil
         self.fullScreenChecker = fullScreenChecker ?? Self.defaultFullScreenCheck(for:)
         hotPanel = NotchPanel(previous: nil)
         drawerPanel = NotchPanel(previous: nil)
@@ -1014,13 +1351,17 @@ final class NotchPanelController: NSObject {
         isTrackingBackgroundMove = false
 
         if isRightEdgeDocked, let dockedID = dockedEdgeDisplayID {
+            cancelEdgeHoverEnter()
             cancelEdgeCollapse()
+            stopEdgeDisplayLink()
+            rightEdgeMotion.snapRevealed()
+            applyRightEdgeVisualState()
             drawerPanel.allowsKeyActivation = true
             if startsEventMonitoring {
                 drawerPanel.makeKeyAndOrderFront(nil)
             }
             drawerPanel.isDraggingFloatingWindow = true
-            let frame = drawerPanel.frame
+            let frame = currentDrawerFrame
             dragSession = WindowDragSession(
                 origin: .rightEdgeRevealed(displayID: dockedID),
                 startPointer: pointer,
@@ -1067,11 +1408,12 @@ final class NotchPanelController: NSObject {
         if case let .rightEdgeRevealed(dockedID) = session.origin, !session.isDetached {
             let displays = currentDisplays()
             let dockedDisplay = displays.first(where: { $0.displayID == dockedID })
+            let contentSize = currentDrawerFrame.size
             let candidateOrigin = NSPoint(
                 x: pointer.x - session.dragAnchorOffset.x,
                 y: pointer.y - session.dragAnchorOffset.y
             )
-            let candidateFrame = NSRect(origin: candidateOrigin, size: drawerPanel.frame.size)
+            let candidateFrame = NSRect(origin: candidateOrigin, size: contentSize)
             let shouldUndock: Bool
             if let dockedDisplay {
                 shouldUndock = NotchGeometry.shouldUndockFromRightEdge(
@@ -1087,23 +1429,21 @@ final class NotchPanelController: NSObject {
             if !shouldUndock, let dockedDisplay {
                 let ratio = NotchGeometry.edgeDockedVerticalCenterRatio(for: candidateFrame, in: dockedDisplay)
                 dockedEdgeVerticalCenterRatio = ratio
-                let clampedFrame = NotchGeometry.edgeDockedPanelFrame(
+                let hostFrame = NotchGeometry.edgeDockedHostFrame(
                     verticalCenterRatio: ratio,
-                    panelSize: drawerPanel.frame.size,
-                    revealed: true,
+                    panelSize: contentSize,
                     in: dockedDisplay
                 )
-                drawerPanel.setFrameOrigin(clampedFrame.origin)
+                drawerPanel.setFrameOrigin(hostFrame.origin)
                 dragSession = session
                 slashPopupController.sync()
                 return
             }
 
-            // Pulled outward from the right edge -> undock smoothly into a floating window!
-            undockFromRightEdgeDuringDrag()
+            // Pulled outward from the right edge -> undock smoothly into a floating window with zero position jump.
+            undockFromRightEdgeDuringDrag(targetContentFrame: candidateFrame)
             session.isDetached = true
             dragSession = session
-            drawerPanel.setFrameOrigin(candidateOrigin)
             updateDragDockHints(pointer: pointer, floatingFrame: drawerPanel.frame)
             slashPopupController.sync()
             return
@@ -1281,11 +1621,13 @@ final class NotchPanelController: NSObject {
             drawerState.isRightEdgeDockTargeted = true
         }
         let ratio = NotchGeometry.edgeDockedVerticalCenterRatio(for: floatingFrame, in: target)
-        let previewFrame = NotchGeometry.edgeHandleFrame(
+        let previewFrame = NotchGeometry.edgeHandleHoverFrame(
             verticalCenterRatio: ratio,
-            size: NotchGeometry.edgeHandlePreviewSize,
+            visualSize: NotchGeometry.edgeHandlePreviewSize,
             in: target
         )
+        edgeHandlePanel.alphaValue = 1
+        edgeHandleContainerView?.setHorizontalShift(0)
         edgeHandlePanel.placeAtNotch(previewFrame)
         if startsEventMonitoring {
             edgeHandlePanel.orderFrontRegardless()
@@ -1301,6 +1643,95 @@ final class NotchPanelController: NSObject {
         }
     }
 
+    private func configureRightEdgeDockedPanelAttributes(for display: DisplayMetrics) {
+        let maxAutoHeight = max(
+            Self.floatingMaxManualHeight,
+            floor(display.visibleFrame.height * Self.autoGrowScreenHeightFraction)
+        )
+        let maxHost = NSSize(
+            width: Self.floatingMaxWidth + NotchGeometry.edgeShadowInset,
+            height: maxAutoHeight + NotchGeometry.edgeShadowVerticalInset * 2
+        )
+        let minHost = NSSize(
+            width: Self.floatingMinWidth + NotchGeometry.edgeShadowInset,
+            height: Self.floatingMinHeight + NotchGeometry.edgeShadowVerticalInset * 2
+        )
+        drawerPanel.pinnedMinSize = minHost
+        drawerPanel.pinnedMaxSize = maxHost
+        drawerPanel.isPinnedFloating = true
+        drawerPanel.isDraggingFloatingWindow = false
+        drawerPanel.allowsOffscreenPlacement = true
+        drawerPanel.styleMask.remove(.resizable)
+        drawerPanel.minSize = minHost
+        drawerPanel.contentMinSize = minHost
+        drawerPanel.maxSize = maxHost
+        drawerPanel.contentMaxSize = maxHost
+        drawerPanel.isMovable = false
+        drawerPanel.isMovableByWindowBackground = false
+        drawerPanel.hasShadow = false
+        drawerPanel.level = .floating
+        drawerPanel.collectionBehavior = [
+            .canJoinAllApplications,
+            .transient,
+            .ignoresCycle,
+            .canJoinAllSpaces
+        ]
+        edgeSlideContainerView?.configureEdgeInsets(
+            leading: NotchGeometry.edgeShadowInset,
+            vertical: NotchGeometry.edgeShadowVerticalInset
+        )
+        edgeSlideContainerView?.applyEdgeShadow(
+            enabled: true,
+            isDark: settingsStore.theme == .dark
+        )
+    }
+
+    private func restoreFreeFloatingPanelAttributes() {
+        let minFloating = NSSize(width: Self.floatingMinWidth, height: Self.floatingMinHeight)
+        let maxFloating = NSSize(width: Self.floatingMaxWidth, height: Self.floatingMaxManualHeight)
+        drawerPanel.pinnedMinSize = minFloating
+        drawerPanel.pinnedMaxSize = maxFloating
+        drawerPanel.isPinnedFloating = true
+        drawerPanel.allowsOffscreenPlacement = false
+        drawerPanel.styleMask.insert(.resizable)
+        drawerPanel.minSize = minFloating
+        drawerPanel.contentMinSize = minFloating
+        drawerPanel.maxSize = maxFloating
+        drawerPanel.contentMaxSize = maxFloating
+        drawerPanel.isMovable = true
+        drawerPanel.isMovableByWindowBackground = true
+        drawerPanel.hasShadow = true
+        drawerPanel.level = .floating
+        drawerPanel.collectionBehavior = [
+            .canJoinAllApplications,
+            .fullScreenAuxiliary,
+            .transient,
+            .ignoresCycle,
+            .canJoinAllSpaces
+        ]
+        edgeSlideContainerView?.configureEdgeInsets(leading: 0, vertical: 0)
+        edgeSlideContainerView?.applyEdgeShadow(enabled: false, isDark: settingsStore.theme == .dark)
+        edgeSlideContainerView?.setTranslationX(0)
+    }
+
+    private func applyFixedEdgeHostFrame(_ hostFrame: NSRect) {
+        let wasProgrammatic = drawerPanel.isProgrammaticResize
+        drawerPanel.isProgrammaticResize = true
+        drawerPanel.setFrame(hostFrame, display: true)
+        drawerPanel.isProgrammaticResize = wasProgrammatic
+    }
+
+    private func cancelPendingDrawerWindowAnimations() {
+        // Cancel any lingering NSAnimationContext alpha/frame animation (e.g. from drag-snap)
+        // by overriding immediately with a zero-duration non-animated commit.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            drawerPanel.animator().alphaValue = 1
+        }
+        drawerPanel.alphaValue = 1
+    }
+
     func dockFloatingWindowToRightEdge(
         displayID: CGDirectDisplayID,
         verticalCenterRatio: CGFloat = 0.5,
@@ -1313,19 +1744,15 @@ final class NotchPanelController: NSObject {
         }
 
         cancelCollapse()
+        cancelEdgeHoverEnter()
         cancelEdgeCollapse()
+        stopEdgeDisplayLink()
         clearNotchSnapHint()
         clearRightEdgeDockHint()
         dragSession = nil
         isTrackingBackgroundMove = false
-        drawerPanel.isDraggingFloatingWindow = false
-        drawerPanel.allowsOffscreenPlacement = true
-        drawerPanel.collectionBehavior = [
-            .canJoinAllApplications,
-            .transient,
-            .ignoresCycle,
-            .canJoinAllSpaces
-        ]
+        cancelPendingDrawerWindowAnimations()
+
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
@@ -1338,69 +1765,109 @@ final class NotchPanelController: NSObject {
             returnFocusToPreviousApp()
         }
 
+        let currentContentSize = currentDrawerFrame.size
+        let panelSize = NSSize(
+            width: max(currentContentSize.width >= Self.floatingMinWidth ? currentContentSize.width : floatingWidth, Self.floatingMinWidth),
+            height: max(currentContentSize.height, Self.floatingMinHeight)
+        )
+
         dockedEdgeDisplayID = targetDisplay.displayID
         dockedEdgeVerticalCenterRatio = min(max(verticalCenterRatio, 0.08), 0.92)
         activeExpandedDisplayID = targetDisplay.displayID
         hotPanel.orderOut(nil)
 
-        let panelSize = drawerPanel.frame.size.width >= Self.floatingMinWidth
-            ? drawerPanel.frame.size
-            : NSSize(width: floatingWidth, height: Self.floatingMinHeight)
-        let hiddenFrame = NotchGeometry.edgeDockedPanelFrame(
+        configureRightEdgeDockedPanelAttributes(for: targetDisplay)
+
+        let hostFrame = NotchGeometry.edgeDockedHostFrame(
             verticalCenterRatio: dockedEdgeVerticalCenterRatio,
             panelSize: panelSize,
-            revealed: false,
             in: targetDisplay
         )
+        applyFixedEdgeHostFrame(hostFrame)
 
-        isExpanded = false
         drawerPanel.allowsKeyActivation = false
         drawerPanel.makeFirstResponder(nil)
-        withAnimation(animated ? .easeInOut(duration: 0.16) : nil) {
-            drawerState.isPinned = true
-            drawerState.isRightEdgeDocked = true
-            drawerState.isRightEdgeRevealed = false
-            drawerState.isExpanded = false
-            drawerState.revealProgress = 1
-            drawerState.floatingSize = panelSize
-        }
+        drawerState.isPinned = true
+        drawerState.isRightEdgeDocked = true
+        drawerState.floatingSize = panelSize
+        drawerState.revealProgress = 1
+        hostingView?.layoutSubtreeIfNeeded()
 
-        isEdgeHandleHiddenForFullScreen = fullScreenChecker(targetDisplay.displayID)
+        refreshFullScreenStateForEdgeDock()
 
         if animated && startsEventMonitoring {
-            presentationGeneration += 1
-            let generation = presentationGeneration
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                drawerPanel.animator().setFrame(hiddenFrame, display: true)
-                drawerPanel.animator().alphaValue = 0
-            } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.presentationGeneration == generation,
-                          self.isRightEdgeDocked, !self.isRightEdgeRevealed else { return }
-                    self.drawerPanel.orderOut(nil)
-                    self.drawerPanel.alphaValue = 1
-                    self.syncEdgeHandlePanel()
-                }
-            }
+            isExpanded = true
+            drawerState.isExpanded = true
+            drawerState.isRightEdgeRevealed = true
+            rightEdgeMotion.snapRevealed()
+            rightEdgeMotion.beginCollapse()
+            applyRightEdgeVisualState()
+            drawerPanel.orderFrontRegardless()
+            startEdgeDisplayLinkIfNeeded()
+            syncEdgeMouseMovedMonitoring()
+            syncMousePollingState()
         } else {
-            applyProgrammaticFloatingFrame(hiddenFrame, animated: false)
+            rightEdgeMotion.snapCollapsed()
+            isExpanded = false
+            drawerState.isExpanded = false
+            drawerState.isRightEdgeRevealed = false
+            applyRightEdgeVisualState()
             drawerPanel.orderOut(nil)
             syncEdgeHandlePanel()
+            syncEdgeMouseMovedMonitoring()
+            syncMousePollingState()
         }
     }
 
     func revealEdgeDockedPanel(animated: Bool = true, activate: Bool = false) {
         guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen else { return }
+        cancelEdgeHoverEnter()
         cancelEdgeCollapse()
         guard let display = resolvedDockedEdgeDisplay() else { return }
 
-        if isRightEdgeRevealed {
+        switch rightEdgeMotion.phase {
+        case .revealed:
             if activate {
                 activateEditor()
             }
             return
+
+        case .revealing:
+            if activate {
+                activateEditor()
+            }
+            startEdgeDisplayLinkIfNeeded()
+            syncEdgeMouseMovedMonitoring()
+            return
+
+        case .collapsing:
+            // Seamless mid-flight reversal: keep exact current progress & velocity without teleporting.
+            isExpanded = true
+            drawerState.isExpanded = true
+            drawerState.isRightEdgeRevealed = true
+            rightEdgeMotion.beginReveal()
+            if activate {
+                activateEditor()
+            } else {
+                drawerPanel.allowsKeyActivation = false
+                if startsEventMonitoring {
+                    drawerPanel.orderFrontRegardless()
+                }
+            }
+            if !animated || !startsEventMonitoring {
+                rightEdgeMotion.snapRevealed()
+                stopEdgeDisplayLink()
+                applyRightEdgeVisualState()
+            } else {
+                applyRightEdgeVisualState()
+                startEdgeDisplayLinkIfNeeded()
+            }
+            syncEdgeMouseMovedMonitoring()
+            slashPopupController.sync()
+            return
+
+        case .collapsed:
+            break
         }
 
         let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
@@ -1411,45 +1878,44 @@ final class NotchPanelController: NSObject {
             targetHeight = desiredFloatingHeight(forWidth: targetWidth, on: display)
         }
         let targetSize = NSSize(width: targetWidth, height: targetHeight)
-        let hiddenFrame = NotchGeometry.edgeDockedPanelFrame(
+
+        configureRightEdgeDockedPanelAttributes(for: display)
+        cancelPendingDrawerWindowAnimations()
+
+        let hostFrame = NotchGeometry.edgeDockedHostFrame(
             verticalCenterRatio: dockedEdgeVerticalCenterRatio,
             panelSize: targetSize,
-            revealed: false,
-            in: display
-        )
-        let revealedFrame = NotchGeometry.edgeDockedPanelFrame(
-            verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-            panelSize: targetSize,
-            revealed: true,
             in: display
         )
 
         presentationGeneration += 1
         activeExpandedDisplayID = display.displayID
         isExpanded = true
-        drawerPanel.allowsOffscreenPlacement = true
-        drawerPanel.alphaValue = 1
-        withAnimation(animated ? .spring(response: 0.22, dampingFraction: 0.88) : nil) {
-            drawerState.isPinned = true
-            drawerState.isRightEdgeDocked = true
-            drawerState.isRightEdgeRevealed = true
-            drawerState.isExpanded = true
-            drawerState.revealProgress = 1
-            drawerState.floatingSize = targetSize
-        }
+        drawerState.isPinned = true
+        drawerState.isRightEdgeDocked = true
+        drawerState.isRightEdgeRevealed = true
+        drawerState.isExpanded = true
+        drawerState.revealProgress = 1
+        drawerState.floatingSize = targetSize
 
-        edgeHandlePanel.orderOut(nil)
+        applyFixedEdgeHostFrame(hostFrame)
+        hostingView?.layoutSubtreeIfNeeded()
+        editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+
         if animated && startsEventMonitoring {
-            applyProgrammaticFloatingFrame(hiddenFrame, animated: false)
+            rightEdgeMotion.beginReveal()
+            // Position content layer fully clipped off-screen BEFORE ordering front to prevent any 1-frame flash.
+            applyRightEdgeVisualState()
             if activate {
                 activateEditor()
             } else {
                 drawerPanel.allowsKeyActivation = false
                 drawerPanel.orderFrontRegardless()
             }
-            applyProgrammaticFloatingFrame(revealedFrame, animated: true)
+            startEdgeDisplayLinkIfNeeded()
         } else {
-            applyProgrammaticFloatingFrame(revealedFrame, animated: false)
+            rightEdgeMotion.snapRevealed()
+            applyRightEdgeVisualState()
             if activate {
                 activateEditor()
             } else {
@@ -1459,85 +1925,188 @@ final class NotchPanelController: NSObject {
                 }
             }
         }
+        syncEdgeMouseMovedMonitoring()
+        syncMousePollingState()
         slashPopupController.sync()
     }
 
     func hideEdgeDockedPanel(animated: Bool = true, returnFocus: Bool = false) {
-        guard isRightEdgeDocked, isRightEdgeRevealed else { return }
+        guard isRightEdgeDocked, rightEdgeMotion.phase != .collapsed else { return }
+        cancelEdgeHoverEnter()
         cancelEdgeCollapse()
+
+        if rightEdgeMotion.phase == .collapsing && animated && startsEventMonitoring {
+            return
+        }
+
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
-        if let range = editorInteractionState.currentSelectionRange() {
-            store.updateSelection(for: store.activeTabID, range: range)
-        }
-        store.flush(waitForDisk: false)
         cancelPendingActivation()
         if returnFocus, startsEventMonitoring, NSApp.isActive {
             returnFocusToPreviousApp()
         }
+        drawerPanel.allowsKeyActivation = false
+        drawerPanel.makeFirstResponder(nil)
 
+        if animated && startsEventMonitoring {
+            // Keep `drawerState.isExpanded` intact while sliding away so header chrome never flashes out at t=0.
+            rightEdgeMotion.beginCollapse()
+            applyRightEdgeVisualState()
+            startEdgeDisplayLinkIfNeeded()
+            syncEdgeMouseMovedMonitoring()
+        } else {
+            rightEdgeMotion.snapCollapsed()
+            stopEdgeDisplayLink()
+            finishEdgeCollapse()
+        }
+    }
+
+    /// Starts a live animated collapse phase without immediately snapping, for deterministic frame-stepping tests.
+    func beginRightEdgeMotionCollapseForTesting() {
+        guard isRightEdgeDocked, rightEdgeMotion.phase != .collapsed else { return }
+        cancelEdgeHoverEnter()
+        cancelEdgeCollapse()
+        drawerPanel.allowsKeyActivation = false
+        rightEdgeMotion.beginCollapse()
+        applyRightEdgeVisualState()
+    }
+
+    func stepRightEdgeMotion(dt: TimeInterval) {
+        guard isRightEdgeDocked, rightEdgeMotion.isAnimating else { return }
+        let settled = rightEdgeMotion.step(dt: dt)
+        applyRightEdgeVisualState()
+        if settled {
+            stopEdgeDisplayLink()
+            if rightEdgeMotion.phase == .collapsed {
+                finishEdgeCollapse()
+            } else {
+                // Ensure exact identity transform on arrival.
+                edgeSlideContainerView?.setTranslationX(0)
+                syncEdgeMouseMovedMonitoring()
+                slashPopupController.sync()
+            }
+        }
+    }
+
+    private func finishEdgeCollapse() {
+        if let range = editorInteractionState.currentSelectionRange() {
+            store.updateSelection(for: store.activeTabID, range: range)
+        }
+        store.flush(waitForDisk: false)
         isExpanded = false
         drawerPanel.allowsKeyActivation = false
         drawerPanel.makeFirstResponder(nil)
         drawerState.isRightEdgeRevealed = false
         drawerState.isExpanded = false
+        applyRightEdgeVisualState()
+        drawerPanel.orderOut(nil)
+        syncEdgeHandlePanel()
+        syncEdgeMouseMovedMonitoring()
+        syncMousePollingState()
+    }
 
-        let panelSize = drawerPanel.frame.size
-        let display = resolvedDockedEdgeDisplay()
-        let hiddenFrame = display.map {
-            NotchGeometry.edgeDockedPanelFrame(
-                verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-                panelSize: panelSize,
-                revealed: false,
-                in: $0
-            )
+    private func applyRightEdgeVisualState() {
+        guard isRightEdgeDocked else { return }
+        let scale = resolvedDockedEdgeDisplay()?.backingScaleFactor ?? 2.0
+        let travelDistance = drawerPanel.frame.width
+        let rawTx = rightEdgeMotion.drawerTranslationX(travelDistance: travelDistance)
+        let tx = rightEdgeMotion.phase == .revealed
+            ? 0
+            : NotchGeometry.pixelAlignedRound(rawTx, scale: scale)
+        edgeSlideContainerView?.setTranslationX(tx)
+
+        // Continuous edge handle transition coupled to `progress ∈ [0, 0.25]`.
+        if isEdgeHandleHiddenForFullScreen {
+            isPointerInsideEdgeHandleTrackingArea = false
+            edgeHandlePanel.alphaValue = 0
+            edgeHandlePanel.orderOut(nil)
+            return
         }
-
-        if animated && startsEventMonitoring, let hiddenFrame {
-            presentationGeneration += 1
-            let generation = presentationGeneration
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16
-                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                drawerPanel.animator().setFrame(hiddenFrame, display: true)
-            } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.presentationGeneration == generation,
-                          self.isRightEdgeDocked, !self.isRightEdgeRevealed else { return }
-                    self.drawerPanel.orderOut(nil)
-                    self.syncEdgeHandlePanel()
+        if rightEdgeMotion.shouldShowHandleWindow {
+            if let display = resolvedDockedEdgeDisplay() {
+                let visualSize = focusTimer.active
+                    ? NotchGeometry.edgeHandleTimingSize
+                    : NotchGeometry.edgeHandleIdleSize
+                let hoverFrame = NotchGeometry.edgeHandleHoverFrame(
+                    verticalCenterRatio: dockedEdgeVerticalCenterRatio,
+                    visualSize: visualSize,
+                    in: display
+                )
+                if edgeHandlePanel.frame != hoverFrame {
+                    edgeHandlePanel.placeAtNotch(hoverFrame)
+                }
+            }
+            edgeHandlePanel.alphaValue = rightEdgeMotion.handleAlpha
+            edgeHandleContainerView?.setHorizontalShift(
+                NotchGeometry.pixelAlignedRound(rightEdgeMotion.handleHorizontalShift, scale: scale)
+            )
+            if startsEventMonitoring && !edgeHandlePanel.isVisible {
+                if drawerPanel.isVisible && drawerPanel.windowNumber > 0 {
+                    edgeHandlePanel.order(.below, relativeTo: drawerPanel.windowNumber)
+                } else {
+                    edgeHandlePanel.orderFrontRegardless()
                 }
             }
         } else {
-            if let hiddenFrame {
-                applyProgrammaticFloatingFrame(hiddenFrame, animated: false)
+            isPointerInsideEdgeHandleTrackingArea = false
+            edgeHandlePanel.alphaValue = 0
+            edgeHandleContainerView?.setHorizontalShift(RightEdgeDockMotion.handleRetractOffset)
+            if edgeHandlePanel.isVisible {
+                edgeHandlePanel.orderOut(nil)
             }
-            drawerPanel.orderOut(nil)
-            syncEdgeHandlePanel()
         }
     }
 
-    private func undockFromRightEdgeDuringDrag() {
+    private func startEdgeDisplayLinkIfNeeded() {
+        guard startsEventMonitoring, isRightEdgeDocked, rightEdgeMotion.isAnimating else { return }
+        guard edgeDisplayLink == nil else { return }
+        lastEdgeDisplayLinkTimestamp = nil
+        let link = drawerPanel.displayLink(target: self, selector: #selector(edgeDisplayLinkTick(_:)))
+        link.add(to: .main, forMode: .common)
+        edgeDisplayLink = link
+    }
+
+    private func stopEdgeDisplayLink() {
+        edgeDisplayLink?.invalidate()
+        edgeDisplayLink = nil
+        lastEdgeDisplayLinkTimestamp = nil
+    }
+
+    @objc private func edgeDisplayLinkTick(_ link: CADisplayLink) {
+        let dt: TimeInterval
+        if let last = lastEdgeDisplayLinkTimestamp {
+            dt = link.timestamp - last
+        } else {
+            let estimated = link.targetTimestamp - link.timestamp
+            dt = (estimated > 0 && estimated <= RightEdgeDockMotion.maxStepDt) ? estimated : (1.0 / 120.0)
+        }
+        lastEdgeDisplayLinkTimestamp = link.timestamp
+        stepRightEdgeMotion(dt: dt)
+    }
+
+    private func undockFromRightEdgeDuringDrag(targetContentFrame: NSRect? = nil) {
+        cancelEdgeHoverEnter()
         cancelEdgeCollapse()
+        stopEdgeDisplayLink()
+        let resolvedContentFrame = targetContentFrame ?? currentRightEdgeContentFrame
         dockedEdgeDisplayID = nil
         isEdgeHandleHiddenForFullScreen = false
+        isPointerInsideEdgeHandleTrackingArea = false
+        rightEdgeMotion.snapCollapsed()
         edgeHandlePanel.orderOut(nil)
-        drawerPanel.allowsOffscreenPlacement = false
-        drawerPanel.collectionBehavior = [
-            .canJoinAllApplications,
-            .fullScreenAuxiliary,
-            .transient,
-            .ignoresCycle,
-            .canJoinAllSpaces
-        ]
-        withAnimation(.spring(response: 0.20, dampingFraction: 0.86)) {
-            drawerState.isRightEdgeDocked = false
-            drawerState.isRightEdgeRevealed = false
-        }
+        restoreFreeFloatingPanelAttributes()
+        applyProgrammaticFloatingFrame(resolvedContentFrame, animated: false)
+        drawerState.isRightEdgeDocked = false
+        drawerState.isRightEdgeRevealed = false
+        drawerState.isExpanded = true
+        drawerState.floatingSize = resolvedContentFrame.size
+        isExpanded = true
         if focusTimer.active {
             updateTimerPanel(active: true)
         }
+        syncEdgeMouseMovedMonitoring()
+        syncMousePollingState()
     }
 
     private func undockFromRightEdgeToFloating(animated: Bool) {
@@ -1546,25 +2115,34 @@ final class NotchPanelController: NSObject {
         if !isRightEdgeRevealed {
             revealEdgeDockedPanel(animated: false, activate: true)
         }
-        undockFromRightEdgeDuringDrag()
+        var targetFrame = currentRightEdgeContentFrame
         if let display {
-            var nextFrame = drawerPanel.frame
-            nextFrame.origin.x = max(display.visibleFrame.minX + 12, display.frame.maxX - nextFrame.width - 28)
-            applyProgrammaticFloatingFrame(nextFrame, animated: animated && startsEventMonitoring)
+            targetFrame.origin.x = max(display.visibleFrame.minX + 12, display.frame.maxX - targetFrame.width - 28)
         }
+        undockFromRightEdgeDuringDrag(targetContentFrame: currentRightEdgeContentFrame)
+        applyProgrammaticFloatingFrame(targetFrame, animated: animated && startsEventMonitoring)
         slashPopupController.sync()
     }
 
     private func clearEdgeDockState() {
+        cancelEdgeHoverEnter()
         cancelEdgeCollapse()
+        stopEdgeDisplayLink()
         dockedEdgeDisplayID = nil
         isEdgeHandleHiddenForFullScreen = false
+        isPointerInsideEdgeHandleTrackingArea = false
+        rightEdgeMotion.snapCollapsed()
         drawerState.isRightEdgeDocked = false
         drawerState.isRightEdgeRevealed = false
         drawerState.isRightEdgeDockTargeted = false
         rightEdgeDockTargetDisplayID = nil
         drawerPanel.allowsOffscreenPlacement = false
+        edgeSlideContainerView?.configureEdgeInsets(leading: 0, vertical: 0)
+        edgeSlideContainerView?.applyEdgeShadow(enabled: false, isDark: settingsStore.theme == .dark)
+        edgeSlideContainerView?.setTranslationX(0)
         edgeHandlePanel.orderOut(nil)
+        syncEdgeMouseMovedMonitoring()
+        syncMousePollingState()
     }
 
     private func resolvedDockedEdgeDisplay() -> DisplayMetrics? {
@@ -1593,7 +2171,8 @@ final class NotchPanelController: NSObject {
             }
             return
         }
-        guard !isRightEdgeRevealed else {
+        guard rightEdgeMotion.shouldShowHandleWindow else {
+            edgeHandlePanel.alphaValue = 0
             edgeHandlePanel.orderOut(nil)
             return
         }
@@ -1601,15 +2180,19 @@ final class NotchPanelController: NSObject {
             edgeHandlePanel.orderOut(nil)
             return
         }
-        let handleSize = (timing ?? focusTimer.active)
+        let visualSize = (timing ?? focusTimer.active)
             ? NotchGeometry.edgeHandleTimingSize
             : NotchGeometry.edgeHandleIdleSize
-        let frame = NotchGeometry.edgeHandleFrame(
+        let hoverFrame = NotchGeometry.edgeHandleHoverFrame(
             verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-            size: handleSize,
+            visualSize: visualSize,
             in: display
         )
-        edgeHandlePanel.placeAtNotch(frame)
+        edgeHandlePanel.placeAtNotch(hoverFrame)
+        edgeHandlePanel.alphaValue = rightEdgeMotion.handleAlpha
+        edgeHandleContainerView?.setHorizontalShift(
+            NotchGeometry.pixelAlignedRound(rightEdgeMotion.handleHorizontalShift, scale: display.backingScaleFactor)
+        )
         if isEdgeHandleHiddenForFullScreen {
             edgeHandlePanel.orderOut(nil)
         } else if startsEventMonitoring {
@@ -1619,22 +2202,45 @@ final class NotchPanelController: NSObject {
 
     func refreshFullScreenStateForEdgeDock() {
         guard isRightEdgeDocked, let display = resolvedDockedEdgeDisplay() else { return }
-        let fullScreen = fullScreenChecker(display.displayID)
-        updateEdgeDockFullScreenState(isFullScreen: fullScreen)
+        if usesCustomFullScreenChecker || !startsEventMonitoring {
+            let fullScreen = fullScreenChecker(display.displayID)
+            updateEdgeDockFullScreenState(isFullScreen: fullScreen)
+            return
+        }
+        fullScreenCheckGeneration += 1
+        let generation = fullScreenCheckGeneration
+        let displayID = display.displayID
+        let screenBounds = CGDisplayBounds(displayID)
+        let safeTop = NSScreen.screens
+            .first(where: { $0.displayID == displayID })?
+            .safeAreaInsets.top ?? 0
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let occupied = Self.queryFullScreenOccupied(
+                displayCGBounds: screenBounds,
+                safeAreaTop: safeTop,
+                ownPID: ownPID
+            )
+            Task { @MainActor [weak self] in
+                guard let self, self.isRightEdgeDocked, self.fullScreenCheckGeneration == generation else { return }
+                self.updateEdgeDockFullScreenState(isFullScreen: occupied)
+            }
+        }
     }
 
     func updateEdgeDockFullScreenState(isFullScreen: Bool) {
         guard isRightEdgeDocked else { return }
         if isEdgeHandleHiddenForFullScreen == isFullScreen {
-            if !isFullScreen && !isRightEdgeRevealed {
+            if !isFullScreen && rightEdgeMotion.phase == .collapsed {
                 syncEdgeHandlePanel()
             }
             return
         }
         isEdgeHandleHiddenForFullScreen = isFullScreen
         if isFullScreen {
+            cancelEdgeHoverEnter()
             cancelEdgeCollapse()
-            if isRightEdgeRevealed && dragSession == nil {
+            if rightEdgeMotion.isVisibleOnScreen && dragSession == nil {
                 hideEdgeDockedPanel(animated: false, returnFocus: false)
             }
             edgeHandlePanel.orderOut(nil)
@@ -1643,19 +2249,95 @@ final class NotchPanelController: NSObject {
         }
     }
 
+    func handleEdgeHandleClick() {
+        guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen else { return }
+        cancelEdgeHoverEnter()
+        cancelEdgeCollapse()
+        revealEdgeDockedPanel(animated: true, activate: true)
+    }
+
+    func handleRightEdgeOutsideClick(at location: NSPoint) {
+        guard isRightEdgeDocked, rightEdgeMotion.isVisibleOnScreen else { return }
+        guard !workspaceState.isPreviewingShelfItem else { return }
+        guard !isPointInEdgeDockedContentOrSlash(location) else { return }
+        hideEdgeDockedPanel(animated: true, returnFocus: false)
+    }
+
+    private func handleEdgeHandleHoverChanged(_ isHovering: Bool) {
+        isPointerInsideEdgeHandleTrackingArea = isHovering
+        guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen else {
+            cancelEdgeHoverEnter()
+            return
+        }
+        let pressed = NSEvent.pressedMouseButtons
+        if isHovering {
+            if pressed & 1 != 0 {
+                cancelEdgeHoverEnter()
+                return
+            }
+            if rightEdgeMotion.phase == .collapsing {
+                cancelEdgeCollapse()
+                revealEdgeDockedPanel(animated: true, activate: false)
+            } else if rightEdgeMotion.phase == .collapsed {
+                if startsEventMonitoring {
+                    refreshFullScreenStateForEdgeDock()
+                }
+                scheduleEdgeHoverEnter()
+            } else {
+                cancelEdgeCollapse()
+            }
+        } else {
+            if rightEdgeMotion.phase == .collapsed {
+                cancelEdgeHoverEnter()
+            } else if rightEdgeMotion.isVisibleOnScreen {
+                handleEdgeDockPointer(pointerLocationProvider(), pressedMouseButtons: pressed)
+            }
+        }
+    }
+
+    private func scheduleEdgeHoverEnter() {
+        guard edgeHoverEnterTask == nil else { return }
+        guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen, rightEdgeMotion.phase == .collapsed else { return }
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.edgeHoverEnterTask = nil
+            guard self.isRightEdgeDocked,
+                  !self.isEdgeHandleHiddenForFullScreen,
+                  self.rightEdgeMotion.phase == .collapsed else { return }
+            let pressed = self.startsEventMonitoring ? NSEvent.pressedMouseButtons : 0
+            guard pressed & 1 == 0 else { return }
+            let pointer = self.pointerLocationProvider()
+            guard self.isPointerInsideEdgeHandleTrackingArea || self.isPointInEdgeHandleHoverZone(pointer) else {
+                return
+            }
+            self.revealEdgeDockedPanel(animated: true, activate: false)
+        }
+        edgeHoverEnterTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + RightEdgeDockMotion.hoverEnterDelay, execute: task)
+    }
+
+    private func cancelEdgeHoverEnter() {
+        edgeHoverEnterTask?.cancel()
+        edgeHoverEnterTask = nil
+    }
+
     private func scheduleEdgeCollapse() {
         guard edgeCollapseTask == nil else { return }
-        guard isRightEdgeDocked, isRightEdgeRevealed, dragSession == nil else { return }
+        guard isRightEdgeDocked,
+              (rightEdgeMotion.phase == .revealing || rightEdgeMotion.phase == .revealed),
+              dragSession == nil else { return }
         let task = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.edgeCollapseTask = nil
-            guard self.isRightEdgeDocked, self.isRightEdgeRevealed, self.dragSession == nil else { return }
+            guard self.isRightEdgeDocked,
+                  (self.rightEdgeMotion.phase == .revealing || self.rightEdgeMotion.phase == .revealed),
+                  self.dragSession == nil else { return }
             guard !self.shouldKeepEdgeDockedPanelOpen() else { return }
             guard !self.isPointInEdgeDockedStayRegion(self.pointerLocationProvider()) else { return }
-            self.hideEdgeDockedPanel(animated: true, returnFocus: true)
+            self.hideEdgeDockedPanel(animated: true, returnFocus: false)
         }
         edgeCollapseTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: task)
+        DispatchQueue.main.asyncAfter(deadline: .now() + RightEdgeDockMotion.leaveGraceDelay, execute: task)
     }
 
     private func cancelEdgeCollapse() {
@@ -1667,6 +2349,8 @@ final class NotchPanelController: NSObject {
         activeMenuTrackingCount > 0
             || isModalPanelActive
             || dragSession != nil
+            || isDrawerActivated
+            || editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: startsEventMonitoring)
             || editorInteractionState.isDraggingSelection
             || editorInteractionState.hasMarkedText()
             || workspaceState.isDraggingShelfItem
@@ -1677,26 +2361,126 @@ final class NotchPanelController: NSObject {
 
     private func isPointInEdgeHandleHoverZone(_ point: NSPoint) -> Bool {
         guard let display = resolvedDockedEdgeDisplay() else { return false }
-        let handleFrame = edgeHandlePanel.frame
-        let hoverRect = NSRect(
-            x: handleFrame.minX - NotchGeometry.edgeHandleHoverMargin,
-            y: handleFrame.minY - 6,
-            width: max(handleFrame.width + NotchGeometry.edgeHandleHoverMargin, display.frame.maxX - handleFrame.minX + NotchGeometry.edgeHandleHoverMargin) + 4,
-            height: handleFrame.height + 12
+        let visualSize = focusTimer.active
+            ? NotchGeometry.edgeHandleTimingSize
+            : NotchGeometry.edgeHandleIdleSize
+        let hoverRect = NotchGeometry.edgeHandleHoverFrame(
+            verticalCenterRatio: dockedEdgeVerticalCenterRatio,
+            visualSize: visualSize,
+            in: display
         )
-        return NotchGeometry.containsPoint(point, in: hoverRect, inclusiveMaxEdge: true)
+        let expandedRight = NSRect(
+            x: hoverRect.minX,
+            y: hoverRect.minY,
+            width: hoverRect.width + 4,
+            height: hoverRect.height
+        )
+        return NotchGeometry.containsPoint(point, in: expandedRight, inclusiveMaxEdge: true)
     }
 
-    private func isPointInEdgeDockedStayRegion(_ point: NSPoint) -> Bool {
-        let margin: CGFloat = 12
-        if NotchGeometry.containsPoint(point, in: drawerPanel.frame.insetBy(dx: -margin, dy: -margin), inclusiveMaxEdge: true) {
+    /// Exact visible content area (excluding the transparent left shadow inset) + slash menu,
+    /// used for outside-click dismissal.
+    private func isPointInEdgeDockedContentOrSlash(_ point: NSPoint) -> Bool {
+        if NotchGeometry.containsPoint(point, in: currentRightEdgeContentFrame, inclusiveMaxEdge: true) {
             return true
         }
         if let slashFrame = slashPopupController.visibleFrame,
-           NotchGeometry.containsPoint(point, in: slashFrame.insetBy(dx: -margin, dy: -margin), inclusiveMaxEdge: true) {
+           NotchGeometry.containsPoint(point, in: slashFrame, inclusiveMaxEdge: true) {
             return true
         }
         return false
+    }
+
+    /// Expanded stay region with spatial hysteresis: target content frame (+16pt left, ±12pt vertical)
+    /// union widened handle hover zone union slash popup frame.
+    private func isPointInEdgeDockedStayRegion(_ point: NSPoint) -> Bool {
+        let content = currentRightEdgeContentFrame
+        let stayRect = NSRect(
+            x: content.minX - NotchGeometry.edgeStayLeftMargin,
+            y: content.minY - NotchGeometry.edgeStayVerticalMargin,
+            width: content.width + NotchGeometry.edgeStayLeftMargin + 4,
+            height: content.height + NotchGeometry.edgeStayVerticalMargin * 2
+        )
+        if NotchGeometry.containsPoint(point, in: stayRect, inclusiveMaxEdge: true) {
+            return true
+        }
+        if isPointInEdgeHandleHoverZone(point) {
+            return true
+        }
+        if let slashFrame = slashPopupController.visibleFrame,
+           NotchGeometry.containsPoint(point, in: slashFrame.insetBy(dx: -12, dy: -12), inclusiveMaxEdge: true) {
+            return true
+        }
+        return false
+    }
+
+    private func handleEdgeDockPointer(_ point: NSPoint, pressedMouseButtons: Int) {
+        guard !isEdgeHandleHiddenForFullScreen else {
+            cancelEdgeHoverEnter()
+            cancelEdgeCollapse()
+            return
+        }
+
+        switch rightEdgeMotion.phase {
+        case .collapsed:
+            if pressedMouseButtons & 1 == 0, isPointInEdgeHandleHoverZone(point) {
+                scheduleEdgeHoverEnter()
+            } else {
+                cancelEdgeHoverEnter()
+            }
+
+        case .collapsing:
+            if pressedMouseButtons & 1 == 0,
+               (isPointInEdgeHandleHoverZone(point) || isPointInEdgeDockedStayRegion(point)) {
+                cancelEdgeCollapse()
+                revealEdgeDockedPanel(animated: true, activate: false)
+            }
+
+        case .revealing, .revealed:
+            if shouldKeepEdgeDockedPanelOpen() {
+                cancelEdgeCollapse()
+                return
+            }
+            if isPointInEdgeDockedStayRegion(point) {
+                cancelEdgeCollapse()
+            } else {
+                scheduleEdgeCollapse()
+            }
+        }
+    }
+
+    private func syncEdgeMouseMovedMonitoring() {
+        let shouldMonitor = startsEventMonitoring && isRightEdgeDocked && rightEdgeMotion.phase != .collapsed
+        if shouldMonitor {
+            if edgeGlobalMouseMovedMonitor == nil {
+                edgeGlobalMouseMovedMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+                    guard let self, self.isRightEdgeDocked else { return }
+                    self.handleEdgeDockPointer(
+                        self.pointerLocationProvider(),
+                        pressedMouseButtons: NSEvent.pressedMouseButtons
+                    )
+                }
+            }
+            if edgeLocalMouseMovedMonitor == nil {
+                edgeLocalMouseMovedMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+                    guard let self, self.isRightEdgeDocked else { return event }
+                    self.handleEdgeDockPointer(
+                        self.pointerLocationProvider(),
+                        pressedMouseButtons: NSEvent.pressedMouseButtons
+                    )
+                    return event
+                }
+            }
+        } else {
+            if let monitor = edgeGlobalMouseMovedMonitor {
+                NSEvent.removeMonitor(monitor)
+                edgeGlobalMouseMovedMonitor = nil
+            }
+            if let monitor = edgeLocalMouseMovedMonitor {
+                NSEvent.removeMonitor(monitor)
+                edgeLocalMouseMovedMonitor = nil
+            }
+        }
     }
 
     private static func defaultFullScreenCheck(for displayID: CGDirectDisplayID) -> Bool {
@@ -1704,6 +2488,18 @@ final class NotchPanelController: NSObject {
         let safeTop = NSScreen.screens
             .first(where: { $0.displayID == displayID })?
             .safeAreaInsets.top ?? 0
+        return queryFullScreenOccupied(
+            displayCGBounds: screen,
+            safeAreaTop: safeTop,
+            ownPID: ProcessInfo.processInfo.processIdentifier
+        )
+    }
+
+    nonisolated private static func queryFullScreenOccupied(
+        displayCGBounds screen: CGRect,
+        safeAreaTop: CGFloat,
+        ownPID: pid_t
+    ) -> Bool {
         guard let rawList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -1730,8 +2526,8 @@ final class NotchPanelController: NSObject {
         return NotchGeometry.isDisplayOccupiedByFullScreenApp(
             windows: snapshots,
             displayCGBounds: screen,
-            safeAreaTop: safeTop,
-            ownPID: ProcessInfo.processInfo.processIdentifier
+            safeAreaTop: safeAreaTop,
+            ownPID: ownPID
         )
     }
 
@@ -1918,7 +2714,16 @@ final class NotchPanelController: NSObject {
     }
 
     private func currentDisplays() -> [DisplayMetrics] {
-        displaysProvider()
+        if let cachedDisplays {
+            return cachedDisplays
+        }
+        let resolved = displaysProvider()
+        cachedDisplays = resolved
+        return resolved
+    }
+
+    private func refreshCachedDisplays() {
+        cachedDisplays = displaysProvider()
     }
 
     func resetFloatingHeightToAutoFit(animated: Bool = true) {
@@ -1989,7 +2794,7 @@ final class NotchPanelController: NSObject {
     ) {
         guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
 
-        let current = drawerPanel.frame
+        let current = currentDrawerFrame
         let display = resolvedDisplayMetricsForPanel()
         let activeLayout = NotchGeometry.layout(
             screenFrame: display.frame,
@@ -2043,18 +2848,59 @@ final class NotchPanelController: NSObject {
                 && !editorInteractionState.hasMarkedText()
                 && !isRapidRepeat
 
-            if isPinned {
+            if isRightEdgeDocked {
+                let effectiveMaxHostHeight = max(Self.floatingMaxManualHeight, screenCap)
+                    + NotchGeometry.edgeShadowVerticalInset * 2
+                if drawerPanel.pinnedMaxSize.height < effectiveMaxHostHeight {
+                    drawerPanel.pinnedMaxSize.height = effectiveMaxHostHeight
+                    drawerPanel.maxSize.height = effectiveMaxHostHeight
+                    drawerPanel.contentMaxSize.height = effectiveMaxHostHeight
+                }
+                let nextContentOriginY = NotchGeometry.pixelAlignedFloor(
+                    current.maxY - targetHeight,
+                    scale: display.backingScaleFactor
+                )
+                let nextContentFrame = NSRect(
+                    x: NotchGeometry.pixelAlignedFloor(
+                        display.frame.maxX - current.width,
+                        scale: display.backingScaleFactor
+                    ),
+                    y: nextContentOriginY,
+                    width: current.width,
+                    height: targetHeight
+                )
+                let hostOriginX = NotchGeometry.pixelAlignedFloor(
+                    nextContentFrame.minX - NotchGeometry.edgeShadowInset,
+                    scale: display.backingScaleFactor
+                )
+                let hostOriginY = NotchGeometry.pixelAlignedFloor(
+                    nextContentFrame.minY - NotchGeometry.edgeShadowVerticalInset,
+                    scale: display.backingScaleFactor
+                )
+                let nextHostFrame = NSRect(
+                    x: hostOriginX,
+                    y: hostOriginY,
+                    width: ceil(display.frame.maxX) - hostOriginX,
+                    height: ceil(targetHeight + NotchGeometry.edgeShadowVerticalInset * 2)
+                )
+                dockedEdgeVerticalCenterRatio = NotchGeometry.edgeDockedVerticalCenterRatio(
+                    for: nextContentFrame,
+                    in: display
+                )
+                drawerState.floatingSize = nextContentFrame.size
+                applyFixedEdgeHostFrame(nextHostFrame)
+                if rightEdgeMotion.phase == .revealed {
+                    edgeSlideContainerView?.setTranslationX(0)
+                }
+            } else if isPinned {
                 let effectiveMaxHeight = max(Self.floatingMaxManualHeight, screenCap)
                 if drawerPanel.pinnedMaxSize.height < effectiveMaxHeight {
                     drawerPanel.pinnedMaxSize.height = effectiveMaxHeight
                     drawerPanel.maxSize.height = effectiveMaxHeight
                     drawerPanel.contentMaxSize.height = effectiveMaxHeight
                 }
-                let originX = isRightEdgeDocked
-                    ? floor(display.frame.maxX - current.width)
-                    : current.origin.x
                 let nextFrame = NSRect(
-                    x: originX,
+                    x: current.origin.x,
                     y: current.maxY - targetHeight,
                     width: current.width,
                     height: targetHeight
@@ -2475,18 +3321,21 @@ final class NotchPanelController: NSObject {
     }
 
     private func rebuildEdgeHandleContent() {
-        let view = EdgeDockHandleView(focusTimer: focusTimer, drawerState: drawerState, settingsStore: settingsStore)
-        if let edgeHandleHostingView {
-            edgeHandleHostingView.rootView = view
+        let view = EdgeDockHandleHostView(
+            focusTimer: focusTimer,
+            drawerState: drawerState,
+            settingsStore: settingsStore
+        )
+        if let edgeHandleContainerView {
+            edgeHandleContainerView.hostingView.rootView = view
         } else {
-            let host = FirstMouseHostingView(rootView: view)
-            host.sizingOptions = []
-            host.translatesAutoresizingMaskIntoConstraints = true
-            host.autoresizingMask = [.width, .height]
-            host.wantsLayer = true
-            host.layer?.masksToBounds = false
-            edgeHandlePanel.contentView = host
-            edgeHandleHostingView = host
+            let host = TransparentHitHostingView(rootView: view)
+            let container = EdgeHandleTrackingContainerView(hostingView: host)
+            container.onHoverChanged = { [weak self] isHovering in
+                self?.handleEdgeHandleHoverChanged(isHovering)
+            }
+            edgeHandlePanel.contentView = container
+            edgeHandleContainerView = container
         }
     }
 
@@ -2547,12 +3396,9 @@ final class NotchPanelController: NSObject {
         }
 
         let host = FirstMouseHostingView(rootView: view)
-        host.sizingOptions = []
-        host.translatesAutoresizingMaskIntoConstraints = true
-        host.autoresizingMask = [.width, .height]
-        host.wantsLayer = true
-        host.layer?.masksToBounds = true
-        drawerPanel.contentView = host
+        let container = EdgeSlideContainerView(hostingView: host)
+        drawerPanel.contentView = container
+        edgeSlideContainerView = container
         hostingView = host
         return true
     }
@@ -2617,6 +3463,7 @@ final class NotchPanelController: NSObject {
     }
 
     private func startMousePolling() {
+        guard mousePollingTimer == nil else { return }
         let timer = Timer(
             timeInterval: 1.0 / 60.0,
             target: self,
@@ -2627,6 +3474,26 @@ final class NotchPanelController: NSObject {
         timer.tolerance = 0.004
         RunLoop.main.add(timer, forMode: .common)
         mousePollingTimer = timer
+    }
+
+    private func stopMousePolling() {
+        mousePollingTimer?.invalidate()
+        mousePollingTimer = nil
+    }
+
+    /// Runs the 60Hz polling timer only outside right-edge docked mode.
+    /// In right-edge docked mode, idle wakeups drop to 0 via `NSTrackingArea`
+    /// and on-demand `mouseMoved` / `CADisplayLink` monitors.
+    private func syncMousePollingState() {
+        guard startsEventMonitoring else {
+            stopMousePolling()
+            return
+        }
+        if isRightEdgeDocked {
+            stopMousePolling()
+        } else {
+            startMousePolling()
+        }
     }
 
     private func observeScreenChanges() {
@@ -2857,7 +3724,7 @@ final class NotchPanelController: NSObject {
 
         edgeHandlePanel.onMouseEvent = { [weak self] event in
             guard let self, event.type == .leftMouseDown, self.isRightEdgeDocked else { return }
-            self.revealEdgeDockedPanel(animated: true, activate: true)
+            self.handleEdgeHandleClick()
         }
 
         hotPanel.onEscape = { [weak self] in
@@ -2931,11 +3798,7 @@ final class NotchPanelController: NSObject {
             self.finishFileDragRevealIfNeeded()
             guard isCurrentClickSequence, !self.isModalPanelActive, !self.isPointInStatusItem(location) else { return }
             if self.isRightEdgeDocked {
-                if self.isRightEdgeRevealed,
-                   !self.workspaceState.isPreviewingShelfItem,
-                   !self.isPointInEdgeDockedStayRegion(location) {
-                    self.hideEdgeDockedPanel(animated: true, returnFocus: false)
-                }
+                self.handleRightEdgeOutsideClick(at: location)
                 return
             }
             if self.isPinned {
@@ -3025,6 +3888,10 @@ final class NotchPanelController: NSObject {
         let appearance = NSAppearance(named: theme.appearanceName)
         drawerPanel.appearance = appearance
         edgeHandlePanel.appearance = appearance
+        edgeSlideContainerView?.applyEdgeShadow(
+            enabled: isRightEdgeDocked,
+            isDark: theme == .dark
+        )
     }
 
     private func observeActiveApplications() {
@@ -3146,17 +4013,27 @@ final class NotchPanelController: NSObject {
     }
 
     @objc private func screenParametersChanged(_ notification: Notification) {
+        handleScreenParametersChanged()
+    }
+
+    func handleScreenParametersChangedForTesting() {
+        handleScreenParametersChanged()
+    }
+
+    private func handleScreenParametersChanged() {
+        refreshCachedDisplays()
         if isRightEdgeDocked {
+            cancelEdgeHoverEnter()
             cancelEdgeCollapse()
             if let display = resolvedDockedEdgeDisplay() {
-                if isRightEdgeRevealed {
-                    let frame = NotchGeometry.edgeDockedPanelFrame(
+                if rightEdgeMotion.isVisibleOnScreen {
+                    let hostFrame = NotchGeometry.edgeDockedHostFrame(
                         verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-                        panelSize: drawerPanel.frame.size,
-                        revealed: true,
+                        panelSize: currentDrawerFrame.size,
                         in: display
                     )
-                    applyProgrammaticFloatingFrame(frame, animated: false)
+                    applyFixedEdgeHostFrame(hostFrame)
+                    applyRightEdgeVisualState()
                     slashPopupController.sync()
                 } else {
                     refreshFullScreenStateForEdgeDock()
@@ -3286,10 +4163,6 @@ final class NotchPanelController: NSObject {
         } else if isTrackingBackgroundMove && !leftButtonDown {
             finishBackgroundMoveIfNeeded()
         }
-        if isRightEdgeDocked && dragSession == nil && now - lastFullScreenCheckAt >= 0.25 {
-            lastFullScreenCheckAt = now
-            refreshFullScreenStateForEdgeDock()
-        }
         confirmOpeningPresentation(at: now)
         checkFullScreenSource(at: now)
         if settingsStore.triggerMode == .hover, isInTrigger(point), now - lastTriggerProbe >= 0.1 {
@@ -3337,9 +4210,26 @@ final class NotchPanelController: NSObject {
     }
 
     @objc private func applicationDidResignActive(_ notification: Notification) {
+        handleApplicationDidResignActive()
+    }
+
+    func handleApplicationDidResignActiveForTesting() {
+        handleApplicationDidResignActive()
+    }
+
+    private func handleApplicationDidResignActive() {
         drawerState.highlightedNoteID = nil
         cancelPendingActivation()
         slashPopupController.hide()
+        if isRightEdgeDocked {
+            if rightEdgeMotion.isVisibleOnScreen,
+               !isModalPanelActive,
+               activeMenuTrackingCount == 0,
+               dragSession == nil {
+                hideEdgeDockedPanel(animated: true, returnFocus: false)
+            }
+            return
+        }
         if isExpanded {
             handleMouseLocation(NSEvent.mouseLocation)
         }
@@ -3353,25 +4243,7 @@ final class NotchPanelController: NSObject {
 
     func handleMouseLocation(_ point: NSPoint, pressedMouseButtons: Int = NSEvent.pressedMouseButtons) {
         if isRightEdgeDocked {
-            guard !isEdgeHandleHiddenForFullScreen else {
-                cancelEdgeCollapse()
-                return
-            }
-            if !isRightEdgeRevealed {
-                if pressedMouseButtons & 1 == 0, isPointInEdgeHandleHoverZone(point) {
-                    revealEdgeDockedPanel(animated: true, activate: false)
-                }
-                return
-            }
-            if shouldKeepEdgeDockedPanelOpen() {
-                cancelEdgeCollapse()
-                return
-            }
-            if isPointInEdgeDockedStayRegion(point) {
-                cancelEdgeCollapse()
-            } else {
-                scheduleEdgeCollapse()
-            }
+            handleEdgeDockPointer(point, pressedMouseButtons: pressedMouseButtons)
             return
         }
 
@@ -3588,6 +4460,18 @@ final class NotchPanelController: NSObject {
     }
 
     func flush() {
+        cancelEdgeHoverEnter()
+        cancelEdgeCollapse()
+        stopEdgeDisplayLink()
+        stopMousePolling()
+        if let monitor = edgeGlobalMouseMovedMonitor {
+            NSEvent.removeMonitor(monitor)
+            edgeGlobalMouseMovedMonitor = nil
+        }
+        if let monitor = edgeLocalMouseMovedMonitor {
+            NSEvent.removeMonitor(monitor)
+            edgeLocalMouseMovedMonitor = nil
+        }
         ipcServer?.stop()
         ipcServer = nil
         settingsStore.prepareForTermination()
