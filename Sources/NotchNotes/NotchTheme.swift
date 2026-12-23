@@ -58,17 +58,16 @@ enum NotchTheme: String, Sendable {
 // MARK: - Palette
 
 /// Panel colors. The dark values are the original Warm Ink look, unchanged;
-/// the light values follow the "A, black top holding paper" design.
+/// the light values fill the paper sheet seamlessly to the top edge.
 struct NotchVisualPalette: Sendable {
-    let notchBlack: Color
+    /// Top-edge black used to blend into the physical notch on dark theme; nil on light paper.
+    let notchBlack: Color?
     let surfaceTop: Color
     let surfaceBottom: Color
     let floatingTop: Color
     let floatingBottom: Color
     let footerSurface: Color
     let dividerColor: Color
-    /// Light-theme paper starts below the notch-height black strip with these top corners.
-    let paperTopRadius: CGFloat?
 
     /// Accent fills (pressed capsule, dock-target rims, tints).
     let accent: Color
@@ -112,7 +111,7 @@ struct NotchVisualPalette: Sendable {
     private let focusTint: Color
     private let restTint: Color
     private let pausedTint: Color
-    private let snapHintBottom: Color
+    private let snapHintBottom: Color?
 
     /// Text or icon that is drawn as white at `opacity` on the dark panel.
     /// On paper translucent ink is too faint for text, so it maps to a solid
@@ -133,23 +132,14 @@ struct NotchVisualPalette: Sendable {
         return resting ? restTint : focusTint
     }
 
-    /// Fill of the "drop to dock back" hint under the notch. On paper the
-    /// black stops at the notch height and the paper joins it directly.
-    /// On screens without a physical notch, render a seamless surface fill.
-    func snapHintStops(notchFraction: CGFloat, hasPhysicalNotch: Bool = true) -> [Gradient.Stop] {
-        guard hasPhysicalNotch else {
-            return [.init(color: surfaceTop, location: 0), .init(color: surfaceBottom, location: 1)]
-        }
-        guard paperTopRadius != nil else {
+    /// Fill of the "drop to dock back" hint under the notch. Dark on notched
+    /// screens blends from notch black into the hint bottom; light (and any
+    /// screen without a physical notch) fills seamlessly with the surface.
+    func snapHintStops(hasPhysicalNotch: Bool = true) -> [Gradient.Stop] {
+        if hasPhysicalNotch, let notchBlack, let snapHintBottom {
             return [.init(color: notchBlack, location: 0), .init(color: snapHintBottom, location: 1)]
         }
-        let f = min(max(notchFraction, 0), 1)
-        return [
-            .init(color: notchBlack, location: 0),
-            .init(color: notchBlack, location: f),
-            .init(color: surfaceTop, location: f),
-            .init(color: surfaceBottom, location: 1)
-        ]
+        return [.init(color: surfaceTop, location: 0), .init(color: surfaceBottom, location: 1)]
     }
 
     static let dark: NotchVisualPalette = {
@@ -165,7 +155,6 @@ struct NotchVisualPalette: Sendable {
             floatingBottom: Color(red: 0.114, green: 0.102, blue: 0.094).opacity(0.97),
             footerSurface: Color(red: 0.102, green: 0.094, blue: 0.086),// #1A1816
             dividerColor: rimTint.opacity(0.075),
-            paperTopRadius: nil,
             accent: accent,
             accentText: accentSoft,
             ink: .white,
@@ -204,14 +193,13 @@ struct NotchVisualPalette: Sendable {
     static let light: NotchVisualPalette = {
         let p = PaperInk.self
         return NotchVisualPalette(
-            notchBlack: Color(red: 0.024, green: 0.024, blue: 0.024),
+            notchBlack: nil,
             surfaceTop: p.top,
             surfaceBottom: p.bottom,
             floatingTop: p.top,
             floatingBottom: p.bottom,
             footerSurface: p.foot,
             dividerColor: p.line,
-            paperTopRadius: 12,
             accent: p.fill,
             accentText: p.amber,
             ink: p.ink,
@@ -243,7 +231,7 @@ struct NotchVisualPalette: Sendable {
             focusTint: p.focus,
             restTint: p.rest,
             pausedTint: p.dim,
-            snapHintBottom: p.bottom
+            snapHintBottom: nil
         )
     }()
 }
@@ -370,35 +358,27 @@ extension ObsidianSyntaxHighlighter {
 
 // MARK: - Docked background
 
-/// Background of the panel while it hangs from the notch. Dark: the original
-/// black-to-surface gradient. Light: a notch-height black strip, and the paper
-/// sheet below it with rounded top corners, joined without a gradient.
+/// Background of the panel while it hangs from the top edge. Dark on notched
+/// screens uses the black-to-surface gradient; light (and any screen without
+/// a physical notch) fills seamlessly to the top.
 struct DockedPanelBackground: View {
     let palette: NotchVisualPalette
-    let notchHeight: CGFloat
     var hasPhysicalNotch: Bool = true
 
     var body: some View {
-        if !hasPhysicalNotch {
-            LinearGradient(
-                colors: [palette.surfaceTop, palette.surfaceBottom],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        } else if let radius = palette.paperTopRadius {
-            ZStack(alignment: .top) {
-                palette.notchBlack
-                LinearGradient(colors: [palette.surfaceTop, palette.surfaceBottom], startPoint: .top, endPoint: .bottom)
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: radius, topTrailingRadius: radius, style: .continuous))
-                    .padding(.top, notchHeight)
-            }
-        } else {
+        if hasPhysicalNotch, let notchBlack = palette.notchBlack {
             LinearGradient(
                 stops: [
-                    .init(color: palette.notchBlack, location: 0.0),
+                    .init(color: notchBlack, location: 0.0),
                     .init(color: palette.surfaceTop, location: 0.11),
                     .init(color: palette.surfaceBottom, location: 1.0)
                 ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        } else {
+            LinearGradient(
+                colors: [palette.surfaceTop, palette.surfaceBottom],
                 startPoint: .top,
                 endPoint: .bottom
             )

@@ -319,14 +319,237 @@ struct NoNotchTopLayoutTests {
         let darkNoNotchTop = try sampleSRGBColor(in: darkNoNotchRep, point: CGPoint(x: 80, y: 6), viewSize: noNotchLayout.expandedSize)
         #expect(darkNoNotchTop.redComponent > 0.075, "Dark no-notch top should be surfaceTop without black gradient, got r=\(darkNoNotchTop.redComponent)")
 
-        // Notched screen MUST keep black top in both light and dark modes.
+        // Notched screen: light mode now fills warm paper all the way to the top edge (no black strip);
+        // dark mode MUST keep the black-to-surface gradient.
         let lightNotchedRep = try renderNotebookBitmap(layout: notchedLayout, mode: .light)
         let lightNotchedTop = try sampleSRGBColor(in: lightNotchedRep, point: CGPoint(x: 80, y: 6), viewSize: notchedLayout.expandedSize)
-        #expect(lightNotchedTop.redComponent < 0.06, "Light notched top must remain black, got r=\(lightNotchedTop.redComponent)")
+        #expect(lightNotchedTop.redComponent > 0.88, "Light notched top should be warm paper, got r=\(lightNotchedTop.redComponent)")
+        #expect(lightNotchedTop.greenComponent > 0.85)
+        #expect(lightNotchedTop.blueComponent > 0.80)
 
         let darkNotchedRep = try renderNotebookBitmap(layout: notchedLayout, mode: .dark)
         let darkNotchedTop = try sampleSRGBColor(in: darkNotchedRep, point: CGPoint(x: 80, y: 6), viewSize: notchedLayout.expandedSize)
         #expect(darkNotchedTop.redComponent < 0.06, "Dark notched top must remain black gradient, got r=\(darkNotchedTop.redComponent)")
+    }
+
+    private func renderNotebookBitmap(
+        layout: NotchLayout,
+        mode: AppearanceMode,
+        revealProgress: CGFloat
+    ) throws -> NSBitmapImageRep {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NoNotchAnimRender-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suite = "NotchNotesTests.NoNotchAnimRender.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
+        store.updateText("# 测试标题\n正文内容")
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            systemSleepGuard: NoNotchSleepGuardStub(),
+            sleepDisabledState: { false },
+            launchAtLoginController: NoNotchLaunchAtLoginStub(),
+            systemAppearanceIsDark: mode == .dark
+        )
+        settings.language = .chinese
+        settings.appearanceMode = mode
+
+        let drawer = DrawerState()
+        drawer.isExpanded = revealProgress > 0
+        drawer.revealProgress = revealProgress
+
+        let view = NotebookView(
+            store: store,
+            settingsStore: settings,
+            imageStore: LocalImageStore(baseDirectoryURL: dir.appendingPathComponent("images")),
+            fileShelfStore: FileShelfStore(defaults: defaults),
+            workspaceState: NotebookWorkspaceState(),
+            drawerState: drawer,
+            editorInteractionState: EditorInteractionState(),
+            slashSession: SlashCommandSession(),
+            layout: layout
+        )
+        .frame(width: layout.expandedSize.width, height: layout.expandedSize.height)
+
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(origin: .zero, size: layout.expandedSize)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: settings.theme.appearanceName)
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        host.layoutSubtreeIfNeeded()
+
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        window.contentView = nil
+        return rep
+    }
+
+    private func renderCompactNotchBitmap(
+        layout: NotchLayout,
+        size: CGSize,
+        mode: AppearanceMode,
+        snapTargeted: Bool,
+        timerActive: Bool
+    ) throws -> NSBitmapImageRep {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NoNotchCompactRender-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suite = "NotchNotesTests.NoNotchCompactRender.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            systemSleepGuard: NoNotchSleepGuardStub(),
+            sleepDisabledState: { false },
+            launchAtLoginController: NoNotchLaunchAtLoginStub(),
+            systemAppearanceIsDark: mode == .dark
+        )
+        settings.language = .chinese
+        settings.appearanceMode = mode
+
+        let drawer = DrawerState()
+        drawer.isNotchSnapTargeted = snapTargeted
+        if timerActive {
+            drawer.focusTimer.start(title: "专注计时")
+        }
+        defer { drawer.focusTimer.stop() }
+
+        let view = CompactNotchView(
+            focusTimer: drawer.focusTimer,
+            layout: layout,
+            settingsStore: settings,
+            drawerState: drawer
+        )
+        .frame(width: size.width, height: size.height)
+
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: settings.theme.appearanceName)
+        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        host.layoutSubtreeIfNeeded()
+
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        window.contentView = nil
+        return rep
+    }
+
+    @Test func notchedLightExpandedAndSnapHintUseSeamlessPaperWhileTimerStaysBlack() throws {
+        let d = Self.notchedDisplay
+        let notchedLayout = NotchGeometry.layout(
+            screenFrame: d.frame,
+            visibleFrame: d.visibleFrame,
+            measuredNotchSize: d.measuredNotchSize
+        )
+
+        // 1. Expanded light notched panel fills warm paper all the way into both top corners (no black strip, no top rounded cutout).
+        let lightRep = try renderNotebookBitmap(layout: notchedLayout, mode: .light)
+        for samplePoint in [
+            CGPoint(x: 4, y: 4),
+            CGPoint(x: 80, y: 6),
+            CGPoint(x: notchedLayout.expandedSize.width - 80, y: 6),
+            CGPoint(x: notchedLayout.expandedSize.width - 4, y: 4)
+        ] {
+            let color = try sampleSRGBColor(in: lightRep, point: samplePoint, viewSize: notchedLayout.expandedSize)
+            #expect(color.redComponent > 0.88, "Top point \(samplePoint) must be warm paper, got r=\(color.redComponent)")
+            #expect(color.greenComponent > 0.85)
+            #expect(color.blueComponent > 0.80)
+        }
+        // Top inset stays 34pt so dots/buttons/content remain below the physical notch.
+        #expect(notchedLayout.dockedTopInset == 34)
+        #expect(NotebookContentLayoutMetrics(layout: notchedLayout, isFileShelfVisible: false, isPinned: false).toolbarTopPadding == 34)
+
+        // 2. Light snap-back hint on notched display has no black strip at the top edges beside the notch.
+        let hintFrame = NotchGeometry.snapHintFrame(for: notchedLayout, in: d.frame, timing: false)
+        let lightSnapRep = try renderCompactNotchBitmap(
+            layout: notchedLayout,
+            size: hintFrame.size,
+            mode: .light,
+            snapTargeted: true,
+            timerActive: false
+        )
+        let lightSnapTopLeft = try sampleSRGBColor(in: lightSnapRep, point: CGPoint(x: 12, y: 10), viewSize: hintFrame.size)
+        let lightSnapTopRight = try sampleSRGBColor(in: lightSnapRep, point: CGPoint(x: hintFrame.width - 12, y: 10), viewSize: hintFrame.size)
+        #expect(lightSnapTopLeft.redComponent > 0.88, "Light notched snap hint top-left should be warm paper, got r=\(lightSnapTopLeft.redComponent)")
+        #expect(lightSnapTopRight.redComponent > 0.88, "Light notched snap hint top-right should be warm paper, got r=\(lightSnapTopRight.redComponent)")
+
+        // 3. Dark snap-back hint on notched display stays dark.
+        let darkSnapRep = try renderCompactNotchBitmap(
+            layout: notchedLayout,
+            size: hintFrame.size,
+            mode: .dark,
+            snapTargeted: true,
+            timerActive: false
+        )
+        let darkSnapTopLeft = try sampleSRGBColor(in: darkSnapRep, point: CGPoint(x: 12, y: 10), viewSize: hintFrame.size)
+        #expect(darkSnapTopLeft.redComponent < 0.08, "Dark notched snap hint must stay dark, got r=\(darkSnapTopLeft.redComponent)")
+
+        // 4. Collapsed Pomodoro timer bar stays black in light mode.
+        let activation = NotchGeometry.activationFrame(for: notchedLayout, in: d.frame)
+        let timerSize = CGSize(width: activation.width + 2 * FocusTimer.wingWidth, height: activation.height)
+        let lightTimerRep = try renderCompactNotchBitmap(
+            layout: notchedLayout,
+            size: timerSize,
+            mode: .light,
+            snapTargeted: false,
+            timerActive: true
+        )
+        let timerWing = try sampleSRGBColor(in: lightTimerRep, point: CGPoint(x: 12, y: 6), viewSize: timerSize)
+        #expect(timerWing.redComponent < 0.05 && timerWing.greenComponent < 0.05 && timerWing.blueComponent < 0.05,
+                "Collapsed Pomodoro bar must stay black in light mode")
+    }
+
+    @Test func notchedLightAnimationMidFramesAvoidBlackStripAndStayInsideNotchAtZero() throws {
+        let d = Self.notchedDisplay
+        let notchedLayout = NotchGeometry.layout(
+            screenFrame: d.frame,
+            visibleFrame: d.visibleFrame,
+            measuredNotchSize: d.measuredNotchSize
+        )
+        let size = notchedLayout.expandedSize
+        let midX = size.width / 2
+        let notchHalfW = notchedLayout.notchSize.width / 2
+
+        // At revealProgress = 0, nothing leaks outside the 185×32 hardware notch (no white flash).
+        let p00Rep = try renderNotebookBitmap(layout: notchedLayout, mode: .light, revealProgress: 0)
+        let outsideLeft = try sampleSRGBColor(in: p00Rep, point: CGPoint(x: midX - notchHalfW - 4, y: 16), viewSize: size)
+        let outsideRight = try sampleSRGBColor(in: p00Rep, point: CGPoint(x: midX + notchHalfW + 4, y: 16), viewSize: size)
+        let outsideBottom = try sampleSRGBColor(in: p00Rep, point: CGPoint(x: midX, y: notchedLayout.notchSize.height + 4), viewSize: size)
+        #expect(outsideLeft.alphaComponent < 0.02, "p=0 must not leak paper left of notch, alpha=\(outsideLeft.alphaComponent)")
+        #expect(outsideRight.alphaComponent < 0.02, "p=0 must not leak paper right of notch, alpha=\(outsideRight.alphaComponent)")
+        #expect(outsideBottom.alphaComponent < 0.02, "p=0 must not leak paper below notch, alpha=\(outsideBottom.alphaComponent)")
+
+        // During expand/collapse mid-frames, the expanding top wings beside the notch are warm paper, never a black strip.
+        for progress in [CGFloat(0.15), CGFloat(0.35), CGFloat(0.65)] {
+            let rep = try renderNotebookBitmap(layout: notchedLayout, mode: .light, revealProgress: progress)
+            let visibleW = notchedLayout.compactSize.width + (size.width - notchedLayout.compactSize.width) * progress
+            let leftWingX = midX - visibleW / 2 + 8
+            let rightWingX = midX + visibleW / 2 - 8
+            let leftWing = try sampleSRGBColor(in: rep, point: CGPoint(x: leftWingX, y: 10), viewSize: size)
+            let rightWing = try sampleSRGBColor(in: rep, point: CGPoint(x: rightWingX, y: 10), viewSize: size)
+            #expect(leftWing.redComponent > 0.88, "Mid-frame p=\(progress) left top wing should be warm paper, got r=\(leftWing.redComponent)")
+            #expect(rightWing.redComponent > 0.88, "Mid-frame p=\(progress) right top wing should be warm paper, got r=\(rightWing.redComponent)")
+        }
     }
 
     // MARK: - 3. Collapsed Hot Zone & Pomodoro Timer Match Menu Bar Height
@@ -532,14 +755,16 @@ struct NoNotchTopLayoutTests {
         let restoredNotchedTopY = try editorTopOffsetFromPanelTop(in: c.drawerPanel)
         #expect(abs(restoredNotchedTopY - notchedEditorTopY) <= 2)
 
-        // 4. Snap hint stops omit black strip on no-notch screens while preserving it on notched screens.
-        let lightNoNotchStops = NotchVisualPalette.light.snapHintStops(notchFraction: 0.5, hasPhysicalNotch: false)
-        let darkNoNotchStops = NotchVisualPalette.dark.snapHintStops(notchFraction: 0.5, hasPhysicalNotch: false)
+        // 4. Snap hint stops use seamless paper in light mode (notched & no-notch) and keep notch black on dark notched screens.
+        let lightNoNotchStops = NotchVisualPalette.light.snapHintStops(hasPhysicalNotch: false)
+        let darkNoNotchStops = NotchVisualPalette.dark.snapHintStops(hasPhysicalNotch: false)
         #expect(lightNoNotchStops.first?.color == NotchVisualPalette.light.surfaceTop)
         #expect(darkNoNotchStops.first?.color == NotchVisualPalette.dark.surfaceTop)
-        let lightNotchedStops = NotchVisualPalette.light.snapHintStops(notchFraction: 0.5, hasPhysicalNotch: true)
-        let darkNotchedStops = NotchVisualPalette.dark.snapHintStops(notchFraction: 0.5, hasPhysicalNotch: true)
-        #expect(lightNotchedStops.first?.color == NotchVisualPalette.light.notchBlack)
+        let lightNotchedStops = NotchVisualPalette.light.snapHintStops(hasPhysicalNotch: true)
+        let darkNotchedStops = NotchVisualPalette.dark.snapHintStops(hasPhysicalNotch: true)
+        #expect(lightNotchedStops.count == 2)
+        #expect(lightNotchedStops.first?.color == NotchVisualPalette.light.surfaceTop)
+        #expect(lightNotchedStops.last?.color == NotchVisualPalette.light.surfaceBottom)
         #expect(darkNotchedStops.first?.color == NotchVisualPalette.dark.notchBlack)
     }
 

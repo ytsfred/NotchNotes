@@ -296,7 +296,6 @@ struct NotebookView: View {
             } else {
                 DockedPanelBackground(
                     palette: palette,
-                    notchHeight: layout.compactSize.height,
                     hasPhysicalNotch: layout.hasPhysicalNotch
                 )
             }
@@ -1430,7 +1429,6 @@ struct CompactNotchView: View {
                 .fill(
                     LinearGradient(
                         stops: palette.snapHintStops(
-                            notchFraction: snapHintNotchFraction(height: height),
                             hasPhysicalNotch: layout.hasPhysicalNotch
                         ),
                         startPoint: .top,
@@ -1479,11 +1477,6 @@ struct CompactNotchView: View {
 
     private var activationSize: NSSize {
         NSSize(width: layout.notchSize.width, height: layout.notchSize.height)
-    }
-
-    private func snapHintNotchFraction(height: CGFloat) -> CGFloat {
-        let hintHeight = max(height - 4, activationSize.height + 10)
-        return layout.compactSize.height / max(hintHeight, 1)
     }
 }
 
