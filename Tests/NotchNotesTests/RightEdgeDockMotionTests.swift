@@ -803,6 +803,204 @@ struct RightEdgeDockMotionTests {
         c.endWindowDrag(at: NSPoint(x: grab.x - 34, y: grab.y - 10), animated: false)
     }
 
+    // MARK: - 6. Second-Round Review Boundary Tests (P1-①..③ & Narrow Timings ①..②)
+
+    @Test func switchingFromCollapsedRightEdgeToFixedInteriorDisplayRestoresVisibleHotPanel() throws {
+        let leftInterior = DisplayMetrics(
+            displayID: 1101,
+            frame: NSRect(x: -1680, y: 0, width: 1680, height: 1050),
+            visibleFrame: NSRect(x: -1680, y: 0, width: 1680, height: 1025),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let rightOuter = DisplayMetrics(
+            displayID: 1102,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 949),
+            measuredNotchSize: NSSize(width: 210, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let env = try makeController(displays: [leftInterior, rightOuter])
+        defer { env.cleanup() }
+        let c = env.controller
+        c.simulatesLiveEdgeAnimationForTesting = true
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: rightOuter.displayID, verticalCenterRatio: 0.5, animated: false)
+        #expect(c.isRightEdgeDocked)
+        #expect(c.rightEdgeMotionPhase == .collapsed)
+        #expect(!c.hotPanelForTesting.isVisible)
+
+        // Switch display preference while collapsed to fixed leftInterior (no outer right edge):
+        // edge handle must hide and top hotPanel must be ordered visible at leftInterior's top center.
+        c.appSettingsStore.displaySelection = .fixed(leftInterior.displayID)
+        #expect(!c.isRightEdgeDocked)
+        #expect(!c.isEdgeHandleVisible)
+        #expect(!c.edgeHandlePanelForTesting.isVisible)
+        #expect(!c.isExpanded)
+        #expect(c.hotPanelForTesting.isVisible)
+        #expect(c.currentHotDisplayID == leftInterior.displayID)
+        #expect(abs(c.currentHotFrame.midX - leftInterior.frame.midX) <= 1)
+        #expect(abs(c.currentHotFrame.maxY - leftInterior.frame.maxY) <= 1)
+    }
+
+    @Test func unpluggingTallDisplayToShortDisplayWhileRevealedClampsHeightUpdatesActiveIDAndChecksFullScreen() async throws {
+        let shortDisplay = DisplayMetrics(
+            displayID: 1201,
+            frame: NSRect(x: 0, y: 0, width: 1440, height: 745),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 720),
+            measuredNotchSize: .zero,
+            isBuiltIn: true,
+            isMain: true
+        )
+        let tallDisplay = DisplayMetrics(
+            displayID: 1202,
+            frame: NSRect(x: 1440, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 1440, y: 0, width: 2560, height: 1415),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        var activeDisplays = [shortDisplay, tallDisplay]
+        var checkedDisplayIDs: [CGDirectDisplayID] = []
+        var shortDisplayFullScreen = false
+
+        let env = try makeController(
+            displaysProvider: { activeDisplays },
+            fullScreenChecker: { displayID in
+                checkedDisplayIDs.append(displayID)
+                return displayID == shortDisplay.displayID ? shortDisplayFullScreen : false
+            }
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: tallDisplay.displayID, verticalCenterRatio: 0.75, animated: false)
+        c.revealEdgeDockedPanel(animated: false, activate: true)
+
+        // Auto-grow near the 70% tall-display cap (~990pt, well above shortDisplay's 720pt visible height).
+        let manyLines = (1...55).map { "- [ ] 高屏拔屏测试第 \($0) 行" }.joined(separator: "\n")
+        c.noteStore.updateText(manyLines)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(c.currentDrawerFrame.height > 900)
+
+        // Unplug tallDisplay while revealed -> migrates to shortDisplay (visibleFrame height 720pt).
+        checkedDisplayIDs.removeAll()
+        activeDisplays = [shortDisplay]
+        c.handleScreenParametersChangedForTesting()
+
+        #expect(c.dockedEdgeDisplayID == shortDisplay.displayID)
+        #expect(c.currentExpandedDisplayID == shortDisplay.displayID)
+        #expect(c.currentDrawerFrame.height <= shortDisplay.visibleFrame.height - 24 + 1)
+        #expect(c.currentDrawerFrame.maxY <= shortDisplay.visibleFrame.maxY + 1)
+        #expect(c.currentDrawerFrame.minY >= shortDisplay.visibleFrame.minY - 1)
+        #expect(abs(c.currentDrawerFrame.maxX - shortDisplay.frame.maxX) <= 1)
+        #expect(checkedDisplayIDs.contains(shortDisplay.displayID))
+
+        // If migrated display is occupied by a full-screen app, check hides panel and activates recovery timer.
+        shortDisplayFullScreen = true
+        c.handleScreenParametersChangedForTesting()
+        #expect(c.isEdgeHandleHiddenForFullScreen)
+        #expect(!c.isRightEdgeRevealed)
+        #expect(c.isFullScreenRecoveryTimerActive)
+    }
+
+    @Test func globalMouseDownDuringEarlyRevealDismissesImmediatelyEvenIfMouseUpLandsInside() throws {
+        let display = makeBuiltInDisplay()
+        let env = try makeController(displays: [display])
+        defer { env.cleanup() }
+        let c = env.controller
+        c.simulatesLiveEdgeAnimationForTesting = true
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+
+        // Start animated reveal and advance partway (~25% exposed).
+        c.revealEdgeDockedPanel(animated: true, activate: false)
+        for _ in 0..<4 {
+            c.stepRightEdgeMotion(dt: 1.0 / 60.0)
+        }
+        let targetRect = c.currentDrawerFrame
+        let visibleAtDown = c.currentVisibleRightEdgeContentFrame
+        let pressPoint = NSPoint(x: targetRect.minX + 16, y: targetRect.midY)
+        #expect(targetRect.contains(pressPoint))
+        #expect(!visibleAtDown.contains(pressPoint))
+
+        // User presses mouse button down on the uncovered underlying app -> must immediately begin explicit collapse.
+        let t = ProcessInfo.processInfo.systemUptime
+        c.handleGlobalMouseDownForTesting(at: pressPoint, timestamp: t)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+
+        // Even if mouseUp arrives 200ms later at the same point, it remains collapsing/collapsed and never rebounds.
+        c.stepRightEdgeMotion(dt: 0.04)
+        c.handleGlobalMouseUpForTesting(at: pressPoint, timestamp: t + 0.20)
+        #expect(c.rightEdgeMotionPhase == .collapsing)
+    }
+
+    @Test func explicitCloseDuringHoverEnterDwellCancelsPendingRevealAndStaysCollapsed() async throws {
+        let display = makeBuiltInDisplay()
+        var pointer = NSPoint(x: 600, y: 500)
+        let env = try makeController(
+            displays: [display],
+            pointerLocationProvider: { pointer }
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+
+        // Enter hover zone to arm the 140ms dwell timer.
+        let handlePoint = NSPoint(x: display.frame.maxX - 8, y: c.currentEdgeHandleHoverFrame.midY)
+        pointer = handlePoint
+        c.handleMouseLocation(handlePoint, pressedMouseButtons: 0)
+        #expect(c.rightEdgeMotionPhase == .collapsed)
+
+        // Before 140ms elapses, user/CLI issues close -> must cancel pending dwell and stay collapsed past 160ms.
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(c.handlePanelCommand(.close) == false)
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(c.rightEdgeMotionPhase == .collapsed)
+        #expect(!c.isRightEdgeRevealed)
+    }
+
+    @Test func releasingPreThresholdLeftPeelAnimatesSmoothSnapBackAndCancelsOnNextDragOrCollapse() throws {
+        let display = makeBuiltInDisplay()
+        let env = try makeController(displays: [display])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+        c.revealEdgeDockedPanel(animated: false, activate: true)
+
+        let content = c.currentDrawerFrame
+        let grab = NSPoint(x: content.midX, y: content.maxY - 12)
+        c.beginWindowDrag(at: grab)
+        c.updateWindowDrag(to: NSPoint(x: grab.x - 18, y: grab.y))
+        #expect(c.isRightEdgeDocked)
+        #expect(abs(c.currentEdgeSlideTranslationX - (-18)) <= 1)
+
+        // Releasing before 24pt triggers smooth snap-back animation to 0 instead of an abrupt jump.
+        c.endWindowDrag(at: NSPoint(x: grab.x - 18, y: grab.y), animated: true)
+        #expect(c.isRightEdgeDocked)
+        #expect(c.currentEdgeSlideTranslationX == 0)
+        #expect(c.hasActiveRightEdgePeelSnapBackAnimationForTesting)
+
+        // Starting a new drag or collapse cleanly cancels the snap-back animation.
+        c.beginRightEdgeMotionCollapseForTesting()
+        c.stepRightEdgeMotion(dt: 0.02)
+        #expect(!c.hasActiveRightEdgePeelSnapBackAnimationForTesting)
+    }
+
     // MARK: - Helpers
 
     private func makeBuiltInDisplay(scale: CGFloat = 2.0) -> DisplayMetrics {

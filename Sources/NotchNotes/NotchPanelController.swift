@@ -376,8 +376,14 @@ final class EdgeSlideContainerView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private static let peelSnapBackAnimationKey = "edgePeelSnapBack"
+
     var currentLayerTransform: CATransform3D {
         slideContentView.layer?.transform ?? CATransform3DIdentity
+    }
+
+    var hasActivePeelSnapBackAnimation: Bool {
+        slideContentView.layer?.animation(forKey: Self.peelSnapBackAnimationKey) != nil
     }
 
     func configureEdgeInsets(leading: CGFloat, vertical: CGFloat) {
@@ -415,12 +421,35 @@ final class EdgeSlideContainerView: NSView {
         currentTranslationX = resolved
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        slideContentView.layer?.removeAnimation(forKey: Self.peelSnapBackAnimationKey)
         if resolved == 0 {
             slideContentView.layer?.transform = CATransform3DIdentity
         } else {
             slideContentView.layer?.transform = CATransform3DMakeTranslation(resolved, 0, 0)
         }
         CATransaction.commit()
+    }
+
+    func animateSnapBackToZero(duration: TimeInterval = 0.16) {
+        guard abs(currentTranslationX) > 0.5, let layer = slideContentView.layer else {
+            setTranslationX(0)
+            return
+        }
+        let fromTransform = layer.presentation()?.transform ?? CATransform3DMakeTranslation(currentTranslationX, 0, 0)
+        currentTranslationX = 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: Self.peelSnapBackAnimationKey)
+        layer.transform = CATransform3DIdentity
+        CATransaction.commit()
+
+        let anim = CABasicAnimation(keyPath: "transform")
+        anim.fromValue = NSValue(caTransform3D: fromTransform)
+        anim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        anim.duration = duration
+        anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        anim.isRemovedOnCompletion = true
+        layer.add(anim, forKey: Self.peelSnapBackAnimationKey)
     }
 
     override func layout() {
@@ -997,6 +1026,14 @@ final class NotchPanelController: NSObject {
 
     var edgeHandlePanelForTesting: NotchPanel {
         edgeHandlePanel
+    }
+
+    var hotPanelForTesting: NotchPanel {
+        hotPanel
+    }
+
+    var hasActiveRightEdgePeelSnapBackAnimationForTesting: Bool {
+        edgeSlideContainerView?.hasActivePeelSnapBackAnimation ?? false
     }
 
     init(
@@ -1580,7 +1617,11 @@ final class NotchPanelController: NSObject {
             if case let .dockedNotch(pending) = session.origin, let pending {
                 handleTriggerClick(at: pending.point, timestamp: pending.timestamp)
             } else if case .rightEdgeRevealed = session.origin {
-                edgeSlideContainerView?.setTranslationX(0)
+                if animated {
+                    edgeSlideContainerView?.animateSnapBackToZero()
+                } else {
+                    edgeSlideContainerView?.setTranslationX(0)
+                }
             }
             return
         }
@@ -2002,14 +2043,22 @@ final class NotchPanelController: NSObject {
         slashPopupController.sync()
     }
 
+    private func cancelPendingEdgeHoverIntent(suppressIfPointerInZone: Bool) {
+        cancelEdgeHoverEnter()
+        cancelEdgeCollapse()
+        if suppressIfPointerInZone && isPointInEdgeHandleHoverZone(pointerLocationProvider()) {
+            suppressEdgeHoverReopenUntilExit = true
+        }
+    }
+
     func hideEdgeDockedPanel(
         animated: Bool = true,
         returnFocus: Bool = false,
         reason: RightEdgeCollapseReason = .explicit
     ) {
-        guard isRightEdgeDocked, rightEdgeMotion.phase != .collapsed else { return }
-        cancelEdgeHoverEnter()
-        cancelEdgeCollapse()
+        guard isRightEdgeDocked else { return }
+        cancelPendingEdgeHoverIntent(suppressIfPointerInZone: reason == .explicit)
+        guard rightEdgeMotion.phase != .collapsed else { return }
         activeEdgeCollapseReason = reason
         if reason == .explicit {
             suppressEdgeHoverReopenUntilExit = true
@@ -3942,25 +3991,14 @@ final class NotchPanelController: NSObject {
     private func observeGlobalMouseEvents() {
         // AppKit delivers global monitor callbacks on the main thread. Handle the
         // click sequence in delivery order, before another Space change can intervene.
-        globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+        globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self else { return }
             let location = self.screenLocation(for: event)
-            if self.drawerState.highlightedNoteID != nil { self.drawerState.highlightedNoteID = nil }
-            self.beginFileDragTracking(at: location)
-            if !self.isInTrigger(location) {
-                self.lastOutsideDown = event.timestamp
-                self.pendingOpeningClick = nil
-                // Show Desktop translates previously visible windows even after
-                // they are ordered out. Keep the editor, retire its old window.
-                if !self.isPinned,
-                   self.drawerPanel.isVisible && !self.isPointInExpandedStayRegion(location)
-                    && !self.isPointInStatusItem(location) {
-                    self.renewDrawerAfterOutsideClick = true
-                }
-            }
-            if self.settingsStore.triggerMode == .click {
-                self.handleTriggerClick(at: location, timestamp: event.timestamp)
-            }
+            self.handleGlobalMouseDown(
+                at: location,
+                isRightClick: event.type == .rightMouseDown,
+                timestamp: event.timestamp
+            )
         }
 
         globalMouseDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] event in
@@ -3976,34 +4014,77 @@ final class NotchPanelController: NSObject {
         globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
             guard let self else { return }
             let location = self.screenLocation(for: event)
-            if self.dragSession != nil {
-                self.endWindowDrag(at: location)
+            self.handleGlobalMouseUp(at: location, timestamp: event.timestamp)
+        }
+    }
+
+    func handleGlobalMouseDownForTesting(at location: NSPoint, isRightClick: Bool = false, timestamp: TimeInterval) {
+        handleGlobalMouseDown(at: location, isRightClick: isRightClick, timestamp: timestamp)
+    }
+
+    func handleGlobalMouseUpForTesting(at location: NSPoint, timestamp: TimeInterval) {
+        handleGlobalMouseUp(at: location, timestamp: timestamp)
+    }
+
+    private func handleGlobalMouseDown(at location: NSPoint, isRightClick: Bool, timestamp: TimeInterval) {
+        if drawerState.highlightedNoteID != nil { drawerState.highlightedNoteID = nil }
+        if isRightEdgeDocked {
+            // Dismiss immediately on mouseDown when clicking an uncovered underlying app
+            // during early reveal, so holding the button while the panel slides under the
+            // cursor cannot misclassify mouseUp as an inside click.
+            if rightEdgeMotion.isVisibleOnScreen,
+               !isModalPanelActive,
+               !isPointInStatusItem(location) {
+                handleRightEdgeOutsideClick(at: location)
             }
-            self.finishBackgroundMoveIfNeeded()
-            let isCurrentClickSequence = event.timestamp >= self.lastTriggerEvent
-            if isCurrentClickSequence {
-                self.recoverTriggerPress(at: location, release: event.timestamp)
+            return
+        }
+        guard !isRightClick else { return }
+        beginFileDragTracking(at: location)
+        if !isInTrigger(location) {
+            lastOutsideDown = timestamp
+            pendingOpeningClick = nil
+            // Show Desktop translates previously visible windows even after
+            // they are ordered out. Keep the editor, retire its old window.
+            if !isPinned,
+               drawerPanel.isVisible && !isPointInExpandedStayRegion(location)
+                && !isPointInStatusItem(location) {
+                renewDrawerAfterOutsideClick = true
             }
-            self.endFileDragTracking()
-            self.editorInteractionState.noteGlobalMouseUp()
-            self.workspaceState.isDraggingShelfItem = false
-            self.resetFileDropState()
-            self.finishFileDragRevealIfNeeded()
-            guard isCurrentClickSequence, !self.isModalPanelActive, !self.isPointInStatusItem(location) else { return }
-            if self.isRightEdgeDocked {
-                self.handleRightEdgeOutsideClick(at: location)
-                return
-            }
-            if self.isPinned {
-                return
-            }
-            if self.isExpanded,
-               !self.workspaceState.isPreviewingShelfItem,
-               !self.isPointInExpandedStayRegion(location) {
-                self.collapse(animated: true)
-            } else {
-                self.handleMouseLocation(location)
-            }
+        }
+        if settingsStore.triggerMode == .click {
+            handleTriggerClick(at: location, timestamp: timestamp)
+        }
+    }
+
+    private func handleGlobalMouseUp(at location: NSPoint, timestamp: TimeInterval) {
+        if dragSession != nil {
+            endWindowDrag(at: location)
+        }
+        finishBackgroundMoveIfNeeded()
+        let isCurrentClickSequence = timestamp >= lastTriggerEvent
+        if isCurrentClickSequence {
+            recoverTriggerPress(at: location, release: timestamp)
+        }
+        endFileDragTracking()
+        editorInteractionState.noteGlobalMouseUp()
+        workspaceState.isDraggingShelfItem = false
+        resetFileDropState()
+        finishFileDragRevealIfNeeded()
+        guard isCurrentClickSequence, !isModalPanelActive, !isPointInStatusItem(location) else { return }
+        if isRightEdgeDocked {
+            handleRightEdgeOutsideClick(at: location)
+            return
+        }
+        if isPinned {
+            return
+        }
+        if isExpanded,
+           !workspaceState.isPreviewingShelfItem,
+           !isPointInExpandedStayRegion(location) {
+            collapse(animated: true)
+        } else {
+            handleMouseLocation(location)
         }
     }
 
@@ -4158,19 +4239,29 @@ final class NotchPanelController: NSObject {
             }
         }
 
+        let wasRightEdgeDocked = isRightEdgeDocked
         if isRightEdgeDocked {
             if let target = display, NotchGeometry.hasOuterRightEdge(target, in: displays) {
                 dockedEdgeDisplayID = target.displayID
                 activeExpandedDisplayID = target.displayID
                 invalidatePendingFullScreenChecks()
                 configureRightEdgeDockedPanelAttributes(for: target)
-                let contentSize = currentDrawerFrame.size
+                let clampedSize = NotchGeometry.clampedEdgeDockedPanelSize(
+                    currentDrawerFrame.size,
+                    in: target,
+                    minSize: NSSize(width: Self.floatingMinWidth, height: Self.floatingMinHeight)
+                )
+                drawerState.floatingSize = clampedSize
+                if let manualBaseline = manualFloatingBaselineHeight {
+                    manualFloatingBaselineHeight = min(manualBaseline, clampedSize.height)
+                }
                 let hostFrame = NotchGeometry.edgeDockedHostFrame(
                     verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-                    panelSize: contentSize,
+                    panelSize: clampedSize,
                     in: target
                 )
                 applyFixedEdgeHostFrame(hostFrame)
+                hostingView?.layoutSubtreeIfNeeded()
                 refreshFullScreenStateForEdgeDock()
                 applyRightEdgeVisualState()
                 syncEdgeHandlePanel()
@@ -4207,7 +4298,14 @@ final class NotchPanelController: NSObject {
             slashPopupController.sync()
         } else {
             activeHotDisplayID = display?.displayID
+            drawerPanel.orderOut(nil)
             hotPanel.placeAtNotch(hotFrame(for: layout, on: display))
+            if (startsEventMonitoring || (wasRightEdgeDocked && simulatesLiveEdgeAnimationForTesting))
+                && settingsStore.triggerMode != .menuBar {
+                hotPanel.orderFrontRegardless()
+            } else if settingsStore.triggerMode == .menuBar {
+                hotPanel.orderOut(nil)
+            }
             slashPopupController.hide()
         }
     }
@@ -4291,14 +4389,28 @@ final class NotchPanelController: NSObject {
             cancelEdgeHoverEnter()
             cancelEdgeCollapse()
             if let display = resolvedDockedEdgeDisplay() {
+                activeExpandedDisplayID = display.displayID
+                configureRightEdgeDockedPanelAttributes(for: display)
                 if rightEdgeMotion.isVisibleOnScreen {
+                    let clampedSize = NotchGeometry.clampedEdgeDockedPanelSize(
+                        currentDrawerFrame.size,
+                        in: display,
+                        minSize: NSSize(width: Self.floatingMinWidth, height: Self.floatingMinHeight)
+                    )
+                    drawerState.floatingSize = clampedSize
+                    if let manualBaseline = manualFloatingBaselineHeight {
+                        manualFloatingBaselineHeight = min(manualBaseline, clampedSize.height)
+                    }
                     let hostFrame = NotchGeometry.edgeDockedHostFrame(
                         verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-                        panelSize: currentDrawerFrame.size,
+                        panelSize: clampedSize,
                         in: display
                     )
                     applyFixedEdgeHostFrame(hostFrame)
+                    hostingView?.layoutSubtreeIfNeeded()
                     applyRightEdgeVisualState()
+                    refreshFullScreenStateForEdgeDock()
+                    editorInteractionState.requestLayoutRefresh(searchingIn: hostingView)
                     slashPopupController.sync()
                 } else {
                     refreshFullScreenStateForEdgeDock()
@@ -4325,6 +4437,9 @@ final class NotchPanelController: NSObject {
             return
         }
         hotPanel.placeAtNotch(hotFrame(for: layout, on: display))
+        if !isExpanded && startsEventMonitoring && settingsStore.triggerMode != .menuBar {
+            hotPanel.orderFrontRegardless()
+        }
         drawerPanel.placeAtNotch(drawerFrame(for: layout, on: display))
         slashPopupController.sync()
     }
@@ -4742,6 +4857,8 @@ final class NotchPanelController: NSObject {
         }
         ipcServer?.stop()
         ipcServer = nil
+        hotPanel.orderOut(nil)
+        edgeHandlePanel.orderOut(nil)
         settingsStore.prepareForTermination()
         store.flush(waitForDisk: true)
     }
@@ -4840,12 +4957,13 @@ final class NotchPanelController: NSObject {
         let targetID = display?.displayID
         let targetLayout = layout(for: display)
         let targetFrame = hotFrame(for: targetLayout, on: display)
-        guard activeHotDisplayID != targetID || hotPanel.frame != targetFrame else { return }
+        let shouldBeVisible = startsEventMonitoring && settingsStore.triggerMode != .menuBar
+        guard activeHotDisplayID != targetID || hotPanel.frame != targetFrame || (shouldBeVisible && !hotPanel.isVisible) else { return }
 
         activeHotDisplayID = targetID
         rebuildHotContent(layout: targetLayout)
         hotPanel.placeAtNotch(targetFrame)
-        if startsEventMonitoring && settingsStore.triggerMode != .menuBar {
+        if shouldBeVisible {
             hotPanel.orderFrontRegardless()
         }
     }

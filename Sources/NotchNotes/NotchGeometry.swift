@@ -611,6 +611,19 @@ enum NotchGeometry {
         )
     }
 
+    static func clampedEdgeDockedPanelSize(
+        _ panelSize: NSSize,
+        in display: DisplayMetrics,
+        minSize: NSSize = NSSize(width: 420, height: 228)
+    ) -> NSSize {
+        let maxWidth = max(minSize.width, floor(display.visibleFrame.width - 24))
+        let maxHeight = max(minSize.height, floor(display.visibleFrame.height - 24))
+        return NSSize(
+            width: min(max(panelSize.width, minSize.width), maxWidth),
+            height: min(max(panelSize.height, minSize.height), maxHeight)
+        )
+    }
+
     static func edgeDockedPanelFrame(
         verticalCenterRatio: CGFloat,
         panelSize: NSSize,
@@ -625,7 +638,8 @@ enum NotchGeometry {
         if minCenterY <= maxCenterY {
             clampedCenterY = min(max(desiredCenterY, minCenterY), maxCenterY)
         } else {
-            clampedCenterY = display.visibleFrame.midY
+            // Keep the top drag bar within the display's visible top edge even on short displays.
+            clampedCenterY = display.visibleFrame.maxY - 12 - panelSize.height / 2
         }
         let originX = revealed
             ? pixelAlignedFloor(display.frame.maxX - panelSize.width, scale: display.backingScaleFactor)
