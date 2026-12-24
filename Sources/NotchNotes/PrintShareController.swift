@@ -1083,14 +1083,6 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         }
     }
 
-    private func renderCurrentExport() -> PrintPaperExporter.RenderedExport? {
-        guard let snapshot = currentSnapshot else { return nil }
-        return PrintPaperExporter.renderExport(
-            snapshot: snapshot,
-            imageResolver: PrintPaperExporter.imageResolver(imageStore: imageStore)
-        )
-    }
-
     func triggerShareExportForTesting() {
         guard let snapshot = currentSnapshot else { return }
         let token = sessionToken
@@ -1283,7 +1275,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             customSaveService = nil
         }
         guard let snapshot = currentSnapshot,
-              let export = activeShareExport ?? renderCurrentExport() else {
+              let export = activeShareExport else {
             showToast(settingsStore.strings.toastSaveFailed)
             return
         }

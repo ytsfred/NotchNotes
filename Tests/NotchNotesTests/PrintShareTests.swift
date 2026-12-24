@@ -29,6 +29,67 @@ private final class PrintTestLaunchAtLoginStub: LaunchAtLoginControlling {
 @Suite(.serialized)
 @MainActor
 struct PrintShareTests {
+    @Test func cancelledExportStopsBeforeLayout() async {
+        var resolutions = 0
+        let task = Task { @MainActor in
+            await PrintPaperExporter.renderExportAsync(
+                snapshot: PaperSnapshot(markdown: "![[test]]", style: .warm),
+                imageResolver: { _ in resolutions += 1; return nil }
+            )
+        }
+        task.cancel()
+        let export = await task.value
+        #expect(export == nil)
+        #expect(resolutions == 0)
+    }
+
+    @Test func longExportYieldsAndCancelsBetweenBands() async {
+        let markdown = "![[test]]\n" + String(repeating: "- item\n", count: 500)
+        var task: Task<PrintPaperExporter.RenderedExport?, Never>?
+        var resolutions = 0
+        var atCancel = 0
+        task = Task { @MainActor in
+            await PrintPaperExporter.renderExportAsync(
+                snapshot: PaperSnapshot(markdown: markdown, style: .warm),
+                imageResolver: { _ in
+                    resolutions += 1
+                    if resolutions == 1 {
+                        Task { @MainActor in
+                            atCancel = resolutions
+                            task?.cancel()
+                        }
+                    }
+                    return nil
+                }
+            )
+        }
+        let result = await task?.value
+        #expect(atCancel > 0)
+        #expect(resolutions == atCancel)
+        #expect(result == nil)
+    }
+
+    @Test func asyncExportsDoNotOverlap() async {
+        var firstFinished = false
+        var overlapped = false
+        let snapshot = PaperSnapshot(markdown: "![[test]]\n" + String(repeating: "- item\n", count: 200), style: .warm)
+        let first = Task { @MainActor in
+            let result = await PrintPaperExporter.renderExportAsync(snapshot: snapshot)
+            firstFinished = true
+            return result
+        }
+        let second = Task { @MainActor in
+            await PrintPaperExporter.renderExportAsync(snapshot: snapshot, imageResolver: { _ in
+                if !firstFinished { overlapped = true }
+                return nil
+            })
+        }
+        let a = await first.value
+        let b = await second.value
+        #expect(a != nil && b != nil)
+        #expect(!overlapped)
+    }
+
     private func makeTempDir(_ prefix: String = "PrintShareTest") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)

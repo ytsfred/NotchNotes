@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 import MarkdownEngine
 import SwiftUI
 import UniformTypeIdentifiers
@@ -569,33 +570,21 @@ enum PrintPaperExporter {
         scale: CGFloat = exportScale,
         imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
     ) -> PrintExportResult {
-        switch renderTilesOnMainActor(
-            snapshot: snapshot,
-            paperWidth: paperWidth,
-            margin: margin,
-            requestedScale: scale,
-            imageResolver: imageResolver
-        ) {
-        case .exceedsBudget:
-            return .exceedsBudget
-        case .failed:
-            return .renderFailed
-        case let .tiles(tiles, pixelSize, pointSize):
-            guard let export = Self.stitchAndEncodeOpaquePNG(
-                tiles: tiles,
-                pixelWidth: pixelSize.width,
-                pixelHeight: pixelSize.height,
-                pointSize: pointSize,
-                backdropColor: snapshot.style.exportBackdropNSColor
-            ) else {
-                return .renderFailed
-            }
-            return .success(export)
+        guard let plan = makePlan(snapshot: snapshot, paperWidth: paperWidth, margin: margin,
+                                  requestedScale: scale, imageResolver: imageResolver) else { return .exceedsBudget }
+        guard let context = makeCanvas(plan) else { return .renderFailed }
+        for y in stride(from: 0, to: plan.height, by: maxTilePixelHeight) {
+            guard let tile = plan.render(y) else { return .renderFailed }
+            draw(tile, into: context)
         }
+        return encode(context, pointSize: plan.pointSize).map(PrintExportResult.success) ?? .renderFailed
     }
 
-    /// Renders SwiftUI bands on `@MainActor`, then stitches & encodes the final opaque PNG
-    /// on a background worker thread so long notes never stall the UI thread.
+    // Main actor isolation serializes admission. A cancelled job retains its slot
+    // until its last draw/encode has actually returned.
+    private static var exporting = false
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+
     static func renderExportResultAsync(
         snapshot: PaperSnapshot,
         paperWidth: CGFloat = defaultPaperWidth,
@@ -603,34 +592,32 @@ enum PrintPaperExporter {
         scale: CGFloat = exportScale,
         imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
     ) async -> PrintExportResult {
-        let tileOutcome = renderTilesOnMainActor(
-            snapshot: snapshot,
-            paperWidth: paperWidth,
-            margin: margin,
-            requestedScale: scale,
-            imageResolver: imageResolver
-        )
-        switch tileOutcome {
-        case .exceedsBudget:
-            return .exceedsBudget
-        case .failed:
-            return .renderFailed
-        case let .tiles(tiles, pixelSize, pointSize):
-            let backdrop = snapshot.style.exportBackdropNSColor
-            let encoded = await Task.detached(priority: .userInitiated) {
-                Self.stitchAndEncodeOpaquePNG(
-                    tiles: tiles,
-                    pixelWidth: pixelSize.width,
-                    pixelHeight: pixelSize.height,
-                    pointSize: pointSize,
-                    backdropColor: backdrop
-                )
-            }.value
-            if let encoded {
-                return .success(encoded)
-            }
-            return .renderFailed
+        guard !Task.isCancelled else { return .renderFailed }
+        if exporting {
+            await withCheckedContinuation { waiting.append($0) }
         }
+        exporting = true
+        defer {
+            if waiting.isEmpty { exporting = false }
+            else { waiting.removeFirst().resume() }
+        }
+        guard !Task.isCancelled else { return .renderFailed }
+        guard let plan = makePlan(snapshot: snapshot, paperWidth: paperWidth, margin: margin,
+                                  requestedScale: scale, imageResolver: imageResolver) else { return .exceedsBudget }
+        return await assemble(plan)
+    }
+
+    // Stay in the caller's task so cancellation propagates through drawing and PNG output.
+    nonisolated private static func assemble(_ plan: TilePlan) async -> PrintExportResult {
+        guard !Task.isCancelled, let context = makeCanvas(plan) else { return .renderFailed }
+        for y in stride(from: 0, to: plan.height, by: plan.bandHeight) {
+            await Task.yield()
+            guard !Task.isCancelled, let tile = await plan.render(y), !Task.isCancelled else { return .renderFailed }
+            draw(tile, into: context)
+        }
+        guard !Task.isCancelled, let result = encode(context, pointSize: plan.pointSize),
+              !Task.isCancelled else { return .renderFailed }
+        return .success(result)
     }
 
     static func renderExportAsync(
@@ -658,26 +645,29 @@ enum PrintPaperExporter {
         let cgImage: CGImage
     }
 
-    private enum TileRenderOutcome {
-        case tiles([RenderedTile], pixelSize: (width: Int, height: Int), pointSize: CGSize)
-        case exceedsBudget
-        case failed
+    private struct TilePlan: Sendable {
+        let width: Int
+        let height: Int
+        let pointSize: CGSize
+        let bandHeight: Int
+        let backdrop: CGColor
+        let render: @MainActor @Sendable (Int) -> RenderedTile?
     }
 
-    private static func renderTilesOnMainActor(
+    private static func makePlan(
         snapshot: PaperSnapshot,
         paperWidth: CGFloat,
         margin: CGFloat,
         requestedScale: CGFloat,
         imageResolver: @escaping (PaperImageReference) -> NSImage?
-    ) -> TileRenderOutcome {
+    ) -> TilePlan? {
         let paperHeight = measurePaperHeight(snapshot: snapshot, width: paperWidth, imageResolver: imageResolver)
         let totalPointSize = CGSize(
             width: paperWidth + margin * 2,
             height: paperHeight + margin * 2
         )
         guard let resolvedScale = resolvedScale(for: totalPointSize, requestedScale: requestedScale) else {
-            return .exceedsBudget
+            return nil
         }
 
         let totalPixelWidth = max(1, Int(round(totalPointSize.width * resolvedScale)))
@@ -696,50 +686,32 @@ enum PrintPaperExporter {
         .frame(width: totalPointSize.width, height: totalPointSize.height, alignment: .topLeading)
         .environment(\.colorScheme, snapshot.style == .ink ? .dark : .light)
 
-        if totalPixelHeight <= maxTilePixelHeight {
-            let renderer = ImageRenderer(content: fullExportView)
-            renderer.scale = resolvedScale
-            renderer.proposedSize = ProposedViewSize(totalPointSize)
-            renderer.isOpaque = true
-            guard let cgImage = renderer.cgImage else { return .failed }
-            return .tiles(
-                [RenderedTile(topPixelY: 0, pixelHeight: cgImage.height, cgImage: cgImage)],
-                pixelSize: (cgImage.width, cgImage.height),
-                pointSize: totalPointSize
-            )
+        let backdrop = snapshot.style.exportBackdropNSColor.usingColorSpace(.sRGB) ?? .white
+        return TilePlan(width: totalPixelWidth, height: totalPixelHeight, pointSize: totalPointSize,
+                        bandHeight: maxTilePixelHeight, backdrop: backdrop.cgColor) { pixelY in
+            guard !Task.isCancelled else { return nil }
+            return autoreleasepool {
+                let bandPixelHeight = min(maxTilePixelHeight, totalPixelHeight - pixelY)
+                let bandStartPt = CGFloat(pixelY) / resolvedScale
+                let bandHeightPt = CGFloat(bandPixelHeight) / resolvedScale
+
+                let bandView = fullExportView
+                    .offset(y: -bandStartPt)
+                    .frame(width: totalPointSize.width, height: bandHeightPt, alignment: .topLeading)
+                    .clipped()
+
+                let renderer = ImageRenderer(content: bandView)
+                renderer.scale = resolvedScale
+                renderer.proposedSize = ProposedViewSize(width: totalPointSize.width, height: bandHeightPt)
+                renderer.isOpaque = true
+                guard let bandCG = renderer.cgImage else { return nil }
+                return RenderedTile(topPixelY: pixelY, pixelHeight: bandPixelHeight, cgImage: bandCG)
+            }
         }
-
-        var tiles: [RenderedTile] = []
-        var pixelY = 0
-        while pixelY < totalPixelHeight {
-            let bandPixelHeight = min(maxTilePixelHeight, totalPixelHeight - pixelY)
-            let bandStartPt = CGFloat(pixelY) / resolvedScale
-            let bandHeightPt = CGFloat(bandPixelHeight) / resolvedScale
-
-            let bandView = fullExportView
-                .offset(y: -bandStartPt)
-                .frame(width: totalPointSize.width, height: bandHeightPt, alignment: .topLeading)
-                .clipped()
-
-            let renderer = ImageRenderer(content: bandView)
-            renderer.scale = resolvedScale
-            renderer.proposedSize = ProposedViewSize(width: totalPointSize.width, height: bandHeightPt)
-            renderer.isOpaque = true
-            guard let bandCG = renderer.cgImage else { return .failed }
-            tiles.append(RenderedTile(topPixelY: pixelY, pixelHeight: bandPixelHeight, cgImage: bandCG))
-            pixelY += bandPixelHeight
-        }
-
-        return .tiles(tiles, pixelSize: (totalPixelWidth, totalPixelHeight), pointSize: totalPointSize)
     }
 
-    nonisolated private static func stitchAndEncodeOpaquePNG(
-        tiles: [RenderedTile],
-        pixelWidth: Int,
-        pixelHeight: Int,
-        pointSize totalPointSize: CGSize,
-        backdropColor: NSColor
-    ) -> RenderedExport? {
+    nonisolated private static func makeCanvas(_ plan: TilePlan) -> CGContext? {
+        let pixelWidth = plan.width, pixelHeight = plan.height
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -753,27 +725,36 @@ enum PrintPaperExporter {
             return nil
         }
 
-        let backdrop = backdropColor.usingColorSpace(.sRGB) ?? .white
-        ctx.setFillColor(backdrop.cgColor)
+        ctx.setFillColor(plan.backdrop)
         ctx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        return ctx
+    }
 
-        for tile in tiles {
-            let drawHeight = min(tile.pixelHeight, pixelHeight - tile.topPixelY)
-            // CGContext origin is bottom-left; top band (topPixelY == 0) sits at y = pixelHeight - drawHeight.
-            let destRect = CGRect(
-                x: 0,
-                y: pixelHeight - tile.topPixelY - drawHeight,
-                width: pixelWidth,
-                height: drawHeight
-            )
-            ctx.draw(tile.cgImage, in: destRect)
-        }
+    nonisolated private static func draw(_ tile: RenderedTile, into ctx: CGContext) {
+        let rect = CGRect(x: 0, y: ctx.height - tile.topPixelY - tile.pixelHeight,
+                          width: ctx.width, height: tile.pixelHeight)
+        ctx.draw(tile.cgImage, in: rect)
+    }
 
-        guard let opaqueCG = ctx.makeImage() else { return nil }
+    nonisolated private static func encode(_ ctx: CGContext, pointSize totalPointSize: CGSize) -> RenderedExport? {
+        let pixelWidth = ctx.width, pixelHeight = ctx.height
+        guard !Task.isCancelled, let opaqueCG = ctx.makeImage() else { return nil }
+        // A short write tells ImageIO to stop if cancellation arrives during compression.
+        let output = NSMutableData()
+        var callbacks = CGDataConsumerCallbacks(putBytes: { info, buffer, count in
+            guard !Task.isCancelled, let info else { return 0 }
+            Unmanaged<NSMutableData>.fromOpaque(info).takeUnretainedValue().append(buffer, length: count)
+            return count
+        }, releaseConsumer: nil)
+        guard let consumer = CGDataConsumer(info: Unmanaged.passUnretained(output).toOpaque(), cbks: &callbacks),
+              let encoder = CGImageDestinationCreateWithDataConsumer(consumer, UTType.png.identifier as CFString, 1, nil)
+        else { return nil }
+        let dpi = 72 * CGFloat(pixelWidth) / totalPointSize.width
+        CGImageDestinationAddImage(encoder, opaqueCG, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
+        guard !Task.isCancelled, CGImageDestinationFinalize(encoder), !Task.isCancelled else { return nil }
+        let pngData = output as Data
         let rep = NSBitmapImageRep(cgImage: opaqueCG)
         rep.size = totalPointSize
-        guard let pngData = rep.representation(using: .png, properties: [:]) else { return nil }
-
         let nsImage = NSImage(size: totalPointSize)
         nsImage.addRepresentation(rep)
 
