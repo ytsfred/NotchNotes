@@ -1252,11 +1252,15 @@ final class NotchPanelController: NSObject {
             ipcServer = NotchNotesIPCServer.start(
                 store: store,
                 fileShelfStore: fileShelfStore,
-                socketPath: ipcSocketPath
-            ) { [weak self] command in
-                guard let self else { return false }
-                return self.handlePanelCommand(command)
-            }
+                socketPath: ipcSocketPath,
+                onPanelAction: { [weak self] command in
+                    guard let self else { return false }
+                    return self.handlePanelCommand(command)
+                },
+                onBeforeSelectNote: { [weak self] in
+                    self?.prepareForIPCNoteSelection()
+                }
+            )
             store.reloadFromDiskIfClean()
         }
     }
@@ -3709,6 +3713,18 @@ final class NotchPanelController: NSObject {
             }
             self.syncNotchIdleMonitoring()
             self.schedulePointerReevaluation()
+        }
+    }
+
+    private func prepareForIPCNoteSelection() {
+        if drawerState.isShowingGoalPage {
+            drawerState.commitPendingGoalTitleEditIfNeeded()
+            goalStore.flush()
+            drawerState.finishGoalWriteAnimationImmediately()
+            drawerState.highlightedNoteID = nil
+            drawerState.isShowingGoalPage = false
+        } else if let range = editorInteractionState.currentSelectionRange() {
+            store.updateSelection(for: store.activeTabID, range: range)
         }
     }
 

@@ -10,6 +10,7 @@ final class NotchNotesIPCServer {
     private let store: NoteStore
     private let fileShelfStore: FileShelfStore
     private let onPanelAction: @MainActor (PanelCommand) -> Bool
+    private let onBeforeSelectNote: @MainActor () -> Void
     private var runtime: SocketListenerRuntime?
 
     var isRunning: Bool {
@@ -20,7 +21,8 @@ final class NotchNotesIPCServer {
         store: NoteStore,
         fileShelfStore: FileShelfStore,
         socketPath: String? = nil,
-        onPanelAction: @escaping @MainActor (PanelCommand) -> Bool = { _ in false }
+        onPanelAction: @escaping @MainActor (PanelCommand) -> Bool = { _ in false },
+        onBeforeSelectNote: @escaping @MainActor () -> Void = {}
     ) {
         let resolved = IPCSocketSecurity.resolveSocketPath(customSocketPath: socketPath)
         self.socketPath = resolved.path
@@ -28,6 +30,7 @@ final class NotchNotesIPCServer {
         self.store = store
         self.fileShelfStore = fileShelfStore
         self.onPanelAction = onPanelAction
+        self.onBeforeSelectNote = onBeforeSelectNote
     }
 
     private static let logger = Logger(subsystem: "io.github.oiloil.NotchNotes", category: "IPC")
@@ -37,13 +40,15 @@ final class NotchNotesIPCServer {
         store: NoteStore,
         fileShelfStore: FileShelfStore,
         socketPath: String? = nil,
-        onPanelAction: @escaping @MainActor (PanelCommand) -> Bool
+        onPanelAction: @escaping @MainActor (PanelCommand) -> Bool,
+        onBeforeSelectNote: @escaping @MainActor () -> Void = {}
     ) -> NotchNotesIPCServer? {
         let server = NotchNotesIPCServer(
             store: store,
             fileShelfStore: fileShelfStore,
             socketPath: socketPath,
-            onPanelAction: onPanelAction
+            onPanelAction: onPanelAction,
+            onBeforeSelectNote: onBeforeSelectNote
         )
         do {
             return try server.start()
@@ -148,9 +153,13 @@ final class NotchNotesIPCServer {
                 )
 
             case .add:
+                let shouldSelect = request.select ?? false
+                if shouldSelect {
+                    onBeforeSelectNote()
+                }
                 let created = store.addTab(
                     text: request.text ?? "",
-                    select: request.select ?? false
+                    select: shouldSelect
                 )
                 let createdIndex = max(store.tabs.count - 1, 0)
                 await store.flushAsync()
