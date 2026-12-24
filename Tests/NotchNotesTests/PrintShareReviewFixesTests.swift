@@ -279,6 +279,7 @@ struct PrintShareReviewFixesTests {
             displaysProvider: { [display] },
             fullScreenChecker: { _ in false }
         )
+        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         // Pin a paper in dirA and open a preview
@@ -538,6 +539,7 @@ struct PrintShareReviewFixesTests {
             displaysProvider: { activeDisplays },
             fullScreenChecker: { _ in false }
         )
+        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         // Item #9a: Floating + active preview -> Shift+Cmd+P (togglePinned) must dismiss preview

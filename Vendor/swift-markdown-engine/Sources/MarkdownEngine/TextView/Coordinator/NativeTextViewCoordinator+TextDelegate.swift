@@ -33,7 +33,7 @@ extension NativeTextViewCoordinator {
         )
         var result = newTypingAttributes
         for key: NSAttributedString.Key in [
-            .bulletDot, .taskCheckbox, .kern, .baselineOffset, .strikethroughStyle, .strikethroughColor,
+            .bulletDot, .taskCheckbox, .kern, .baselineOffset, .obliqueness, .strikethroughStyle, .strikethroughColor,
             .inlineCodePill, .blockquoteBar, .horizontalRuleLine, .backgroundColor, .codeBlockEdge,
             .link, .wikiLinkID, .latexImage, .latexBounds, .latexIsBlock, .latexBlockOffsetY
         ] {
@@ -64,7 +64,7 @@ extension NativeTextViewCoordinator {
         guard caret >= prefixEnd else { return nil }
         let multiplier = configuration.headings.fontMultiplier(for: level)
         let headingSize = fontSize * multiplier
-        return NSFont.systemFont(ofSize: headingSize, weight: .semibold)
+        return MarkdownStyler.resolvedHeadingFont(fontName: fontName, size: headingSize)
     }
 
     public func textDidChange(_ notification: Notification) {

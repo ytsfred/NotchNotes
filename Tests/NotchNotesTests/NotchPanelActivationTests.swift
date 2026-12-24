@@ -1403,6 +1403,7 @@ struct NotchPanelActivationTests {
             displaysProvider: displays.map { fixed in { fixed } } ?? { NSScreen.screens.compactMap(\.displayMetrics) },
             fullScreenChecker: fullScreenChecker
         )
+        controller.goalStore.markOpenedTodayForTesting()
 
         let cleanup: @MainActor () -> Void = {
             controller.flush()

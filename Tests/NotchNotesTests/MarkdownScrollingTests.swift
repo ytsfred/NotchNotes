@@ -32,6 +32,7 @@ final class MarkdownScrollingTests: XCTestCase {
         - [ ]  文文文文
         """)
         let controller = NotchPanelController(store: store, settingsStore: AppSettingsStore(defaults: defaults), fileShelfStore: FileShelfStore(defaults: defaults), startsIPCServer: false, startsEventMonitoring: false)
+        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.collapse(animated: false); controller.flush() }
         controller.expand(animated: false, activate: false)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))

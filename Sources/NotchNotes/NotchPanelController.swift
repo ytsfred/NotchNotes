@@ -745,7 +745,10 @@ struct FileDragTrackingState {
 @MainActor
 final class NotchPanelController: NSObject {
     private let store: NoteStore
+    let goalStore: GoalStore
     private let settingsStore: AppSettingsStore
+    private let nowProvider: () -> Date
+    private let reduceMotionProvider: () -> Bool
     private let imageStore: LocalImageStore
     private let fileShelfStore: FileShelfStore
     let workspaceState = NotebookWorkspaceState()
@@ -1041,6 +1044,7 @@ final class NotchPanelController: NSObject {
 
     init(
         store: NoteStore,
+        goalStore: GoalStore? = nil,
         settingsStore: AppSettingsStore,
         fileShelfStore: FileShelfStore,
         editorInteractionState: EditorInteractionState = EditorInteractionState(),
@@ -1050,9 +1054,19 @@ final class NotchPanelController: NSObject {
         startsEventMonitoring: Bool = true,
         pointerLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation },
         displaysProvider: @escaping () -> [DisplayMetrics] = { NSScreen.screens.compactMap(\.displayMetrics) },
-        fullScreenChecker: ((CGDirectDisplayID) -> Bool)? = nil
+        fullScreenChecker: ((CGDirectDisplayID) -> Bool)? = nil,
+        calendar: Calendar = .current,
+        nowProvider: @escaping () -> Date = Date.init,
+        reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     ) {
         self.store = store
+        self.nowProvider = nowProvider
+        self.reduceMotionProvider = reduceMotionProvider
+        self.goalStore = goalStore ?? GoalStore(
+            baseDirectoryURL: store.storageDirectoryURL,
+            calendar: calendar,
+            nowProvider: nowProvider
+        )
         self.settingsStore = settingsStore
         self.imageStore = LocalImageStore(baseDirectoryURL: store.storageDirectoryURL)
         self.fileShelfStore = fileShelfStore
@@ -1094,12 +1108,14 @@ final class NotchPanelController: NSObject {
         }
         store.onWillMigrateStorageDirectory = { [weak self] _, destinationDirectory in
             try self?.pinnedPaperStore.prepareMigration(to: destinationDirectory)
+            try self?.goalStore.prepareMigration(to: destinationDirectory)
         }
         store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
             guard let self else { return }
             self.printPreviewController.dismiss(animated: false)
             self.pinnedPaperManager.closeAllWindowsWithoutDeleting()
             self.pinnedPaperStore.rebind(to: switchResult.directoryURL)
+            self.goalStore.rebind(to: switchResult.directoryURL)
             if self.startsEventMonitoring {
                 self.pinnedPaperManager.restoreAll(in: self.currentDisplays())
             }
@@ -1239,6 +1255,7 @@ final class NotchPanelController: NSObject {
         let layout = layout(for: display)
         fullScreenSource = nil
         cancelCollapse()
+        let pendingWriteGen = prepareGoalPageForOpening(animated: animated)
         isExpanded = true
         isRevealedForFileDrag = false
         drawerState.dockedHeight = nil
@@ -1247,7 +1264,9 @@ final class NotchPanelController: NSObject {
         if didRebuildDrawer {
             hostingView?.layoutSubtreeIfNeeded()
         }
-        editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+        if !drawerState.isShowingGoalPage {
+            editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+        }
         if activate {
             activateEditor()
         } else {
@@ -1262,6 +1281,7 @@ final class NotchPanelController: NSObject {
         }
         hotPanel.orderOut(nil)
         setDrawerExpanded(true, animated: animated)
+        scheduleGoalWriteAnimationStart(generation: pendingWriteGen, animated: animated)
         if startsEventMonitoring {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isExpanded, !self.isPinned, self.presentationGeneration == generation else { return }
@@ -1909,6 +1929,8 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
         if isDrawerActivated, startsEventMonitoring, NSApp.isActive {
@@ -2032,6 +2054,8 @@ final class NotchPanelController: NSObject {
             break
         }
 
+        let pendingWriteGen = prepareGoalPageForOpening(animated: animated)
+
         let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
         let targetHeight: CGFloat
         if hasManualFloatingHeight, let existingHeight = drawerState.floatingSize?.height {
@@ -2092,6 +2116,39 @@ final class NotchPanelController: NSObject {
         syncEdgeMouseMovedMonitoring()
         syncMousePollingState()
         slashPopupController.sync()
+        scheduleGoalWriteAnimationStart(generation: pendingWriteGen, animated: animated && shouldAnimateRightEdgeMotion)
+    }
+
+    private func prepareGoalPageForOpening(animated: Bool) -> Int? {
+        let outcome = goalStore.handlePanelOpening(
+            now: nowProvider(),
+            reduceMotion: reduceMotionProvider()
+        )
+        if outcome.isFirstOpenToday {
+            drawerState.isShowingGoalPage = true
+            if outcome.shouldAnimateGoal {
+                return drawerState.prepareGoalWriteAnimation()
+            } else {
+                drawerState.finishGoalWriteAnimationImmediately()
+                return nil
+            }
+        } else {
+            drawerState.finishGoalWriteAnimationImmediately()
+            return nil
+        }
+    }
+
+    private func scheduleGoalWriteAnimationStart(generation: Int?, animated: Bool) {
+        guard let generation else { return }
+        let delay: TimeInterval = (animated && startsEventMonitoring) ? 0.24 : 0.0
+        if delay <= 0 {
+            drawerState.startGoalWriteAnimation(generation: generation)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.isExpanded, self.drawerState.isShowingGoalPage else { return }
+                self.drawerState.startGoalWriteAnimation(generation: generation)
+            }
+        }
     }
 
     private func cancelPendingEdgeHoverIntent(suppressIfPointerInZone: Bool) {
@@ -2177,6 +2234,8 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         store.flush(waitForDisk: false)
         isExpanded = false
         drawerPanel.allowsKeyActivation = false
@@ -2941,6 +3000,8 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
         if isDrawerActivated, startsEventMonitoring, NSApp.isActive {
@@ -3082,13 +3143,17 @@ final class NotchPanelController: NSObject {
 
         let targetWidth = isPinned ? current.width : activeLayout.expandedSize.width
         let chromeHeight = autoGrowChromeHeight(isPinned: isPinned, layout: activeLayout)
-        let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
-        let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: targetWidth)
         let baseContentHeight: CGFloat
-        if let measuredTextHeight, abs(current.width - targetWidth) <= 2 {
-            baseContentHeight = max(measuredTextHeight, 44)
+        if drawerState.isShowingGoalPage {
+            baseContentHeight = estimatedGoalPageContentHeight(containerWidth: targetWidth)
         } else {
-            baseContentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
+            let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
+            let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: targetWidth)
+            if let measuredTextHeight, abs(current.width - targetWidth) <= 2 {
+                baseContentHeight = max(measuredTextHeight, 44)
+            } else {
+                baseContentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
+            }
         }
 
         let desiredEditorHeight = max(
@@ -3237,19 +3302,38 @@ final class NotchPanelController: NSObject {
             sizePreference: settingsStore.drawerSizePreference
         )
         let chromeHeight = autoGrowChromeHeight(isPinned: true, layout: activeLayout)
-        let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
-        let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: width)
         let contentHeight: CGFloat
-        if let measuredTextHeight, abs(drawerPanel.frame.width - width) <= 2 {
-            contentHeight = max(measuredTextHeight, 44)
+        if drawerState.isShowingGoalPage {
+            contentHeight = estimatedGoalPageContentHeight(containerWidth: width)
         } else {
-            contentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
+            let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
+            let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: width)
+            if let measuredTextHeight, abs(drawerPanel.frame.width - width) <= 2 {
+                contentHeight = max(measuredTextHeight, 44)
+            } else {
+                contentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
+            }
         }
 
         let maxAutoHeight = floor(display.visibleFrame.height * Self.autoGrowScreenHeightFraction)
         let baseline = manualFloatingBaselineHeight ?? Self.floatingMinHeight
         let desired = ceil(chromeHeight + contentHeight + Self.autoGrowBottomExtraAboveInset)
         return min(max(desired, baseline), max(baseline, maxAutoHeight))
+    }
+
+    private func estimatedGoalPageContentHeight(containerWidth: CGFloat) -> CGFloat {
+        let headlineHeight: CGFloat = 54
+        guard goalStore.hasGoal else {
+            return headlineHeight + 48
+        }
+        let usableWidth = max(140, containerWidth - 64)
+        let charsPerLine = max(12, Int(usableWidth / 15.0))
+        let rowsHeight = goalStore.todos.reduce(CGFloat(0)) { partial, item in
+            let count = max(1, item.text.count)
+            let lines = max(1, Int(ceil(Double(count) / Double(charsPerLine))))
+            return partial + CGFloat(lines) * 26 + 4
+        }
+        return headlineHeight + max(30, rowsHeight) + 28
     }
 
     private func estimatedTextHeight(for text: String, containerWidth: CGFloat) -> CGFloat {
@@ -3448,6 +3532,8 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
         if returnFocus, isDrawerActivated, startsEventMonitoring, NSApp.isActive {
@@ -3535,6 +3621,7 @@ final class NotchPanelController: NSObject {
     }
 
     func shareCurrentNote(createdAt: Date = Date()) {
+        guard !drawerState.isShowingGoalPage else { return }
         let markdown = store.text
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let targetDisplay = resolveShareDisplay() else { return }
@@ -3545,6 +3632,8 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         store.flush(waitForDisk: false)
 
         let delay: TimeInterval
@@ -3585,6 +3674,10 @@ final class NotchPanelController: NSObject {
 
     @discardableResult
     func handleDrawerEscape() -> Bool {
+        if drawerState.isEditingGoalTitle {
+            drawerState.onCancelGoalTitleEdit?()
+            return true
+        }
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: true)
             return true
@@ -3621,9 +3714,11 @@ final class NotchPanelController: NSObject {
     }
 
     func createNote() {
-        if let range = editorInteractionState.currentSelectionRange() {
+        if !drawerState.isShowingGoalPage, let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.isShowingGoalPage = false
         store.addTab()
         expand(animated: true, activate: true)
     }
@@ -3697,6 +3792,7 @@ final class NotchPanelController: NSObject {
         lastBuiltDrawerLayout = layout
         let view = NotebookView(
             store: store,
+            goalStore: goalStore,
             settingsStore: settingsStore,
             imageStore: imageStore,
             fileShelfStore: fileShelfStore,
@@ -4972,6 +5068,7 @@ final class NotchPanelController: NSObject {
         printPreviewController.dismiss(animated: false)
         pinnedPaperManager.closeAllWindowsWithoutDeleting()
         pinnedPaperStore.flush()
+        goalStore.flush()
         hotPanel.orderOut(nil)
         edgeHandlePanel.orderOut(nil)
         settingsStore.prepareForTermination()
@@ -4983,6 +5080,7 @@ final class NotchPanelController: NSObject {
         guard startsEventMonitoring else { return }
         rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
         drawerPanel.makeKeyAndOrderFront(nil)
+        guard !drawerState.isShowingGoalPage else { return }
         editorInteractionState.restoreSelection(
             store.selectionRange(for: store.activeTabID),
             searchingIn: hostingView

@@ -215,6 +215,14 @@ final class AppSettingsStore: ObservableObject {
             defaults.set(printPaperStyle.rawValue, forKey: Self.printPaperStyleKey)
         }
     }
+    @Published var editorFontStyle: EditorFontStyle {
+        didSet {
+            defaults.set(editorFontStyle.rawValue, forKey: Self.editorFontStyleKey)
+        }
+    }
+    var resolvedEditorFont: ResolvedEditorFont {
+        EditorFontResolver.resolve(style: editorFontStyle)
+    }
     /// The theme drawn right now: the chosen appearance, or the system's when following it.
     @Published private(set) var theme: NotchTheme
     private var systemAppearanceIsDark: Bool
@@ -243,6 +251,7 @@ final class AppSettingsStore: ObservableObject {
     private static let languageKey = "notchNotes.language"
     private static let appearanceModeKey = "notchNotes.appearanceMode"
     private static let printPaperStyleKey = "notchNotes.printPaperStyle"
+    private static let editorFontStyleKey = "notchNotes.editorFontStyle"
     private static let interruptedByRevocationKey = "notchNotes.interruptedByBackgroundPermission"
     var hasRevocationNotice: Bool { defaults.bool(forKey: Self.interruptedByRevocationKey) }
     // The system can deliver the quit requested for this process after access
@@ -391,6 +400,8 @@ final class AppSettingsStore: ObservableObject {
             .flatMap(AppearanceMode.init(rawValue:)) ?? .system
         printPaperStyle = defaults.string(forKey: Self.printPaperStyleKey)
             .flatMap(PaperStyle.init(rawValue:)) ?? .receipt
+        editorFontStyle = defaults.string(forKey: Self.editorFontStyleKey)
+            .flatMap(EditorFontStyle.init(rawValue:)) ?? .handwritten
         let systemIsDark = systemAppearanceIsDark ?? Self.currentSystemAppearanceIsDark()
         appearanceMode = initialAppearance
         self.systemAppearanceIsDark = systemIsDark

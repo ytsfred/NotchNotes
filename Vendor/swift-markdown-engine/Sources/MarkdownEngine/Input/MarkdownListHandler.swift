@@ -88,11 +88,12 @@ struct MarkdownLists {
         guard listsEnabled else { return attributesList }
 
         let indentPerLevel = configuration.lists.indentPerLevel
+        let lineHeight = max(NoteMetrics.line, ceil(defaultLineHeight))
         func applyListMatches(_ matches: [NSTextCheckingResult]) {
             for match in matches {
                 let ps = NSMutableParagraphStyle()
-                ps.minimumLineHeight = NoteMetrics.line
-                ps.maximumLineHeight = NoteMetrics.line
+                ps.minimumLineHeight = lineHeight
+                ps.maximumLineHeight = lineHeight
                 ps.lineSpacing = NoteMetrics.lineSpacing
                 ps.paragraphSpacing = NoteMetrics.paragraphSpacing
                 ps.paragraphSpacingBefore = 0
@@ -109,8 +110,10 @@ struct MarkdownLists {
                 // column width across the invisible prefix, never the body.
                 let marker = nsText.substring(with: markerRange)
                 let task = marker.contains("[")
-                let font = task ? NSFont.systemFont(ofSize: 8) :
-                    NSFont.monospacedDigitSystemFont(ofSize: baseFont.pointSize, weight: .regular)
+                let orderedMarkerFont = MarkdownStyler.isSystemFontName(baseFont.fontName)
+                    ? NSFont.monospacedDigitSystemFont(ofSize: baseFont.pointSize, weight: .regular)
+                    : baseFont
+                let font = task ? NSFont.systemFont(ofSize: 8) : orderedMarkerFont
                 let ordered = !task && marker.contains(".")
                 let useBaseFontForTrailingSpace = ordered || task
                 let width: CGFloat
@@ -139,8 +142,8 @@ struct MarkdownLists {
         }
 
         let body = NSMutableParagraphStyle()
-        body.minimumLineHeight = NoteMetrics.line
-        body.maximumLineHeight = NoteMetrics.line
+        body.minimumLineHeight = lineHeight
+        body.maximumLineHeight = lineHeight
         body.lineSpacing = NoteMetrics.lineSpacing
         body.paragraphSpacing = NoteMetrics.paragraphSpacing
         body.paragraphSpacingBefore = 0

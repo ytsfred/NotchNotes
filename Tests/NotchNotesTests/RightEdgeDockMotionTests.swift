@@ -1093,6 +1093,7 @@ struct RightEdgeDockMotionTests {
             displaysProvider: resolvedDisplaysProvider,
             fullScreenChecker: fullScreenChecker
         )
+        controller.goalStore.markOpenedTodayForTesting()
 
         let cleanup: @MainActor () -> Void = {
             controller.flush()

@@ -173,6 +173,7 @@ struct NoteDotsTopBar: View {
     let titles: [String]
     let ids: [UUID]
     let currentIndex: Int
+    var hasGoalFirstDot: Bool = false
     let width: CGFloat
     /// Blank draggable space above the dots row (the notch strip when docked).
     let topInset: CGFloat
@@ -274,13 +275,22 @@ struct NoteDotsTopBar: View {
 
     private func dotView(_ dot: NoteDotsLayout.Dot, barHovered: Bool, hoveredIndex: Int?) -> some View {
         let size = dot.visibleSize(hovered: barHovered)
+        let isGoalDot = hasGoalFirstDot && dot.index == 0
         let fill: Color
         if dot.isCurrent {
             fill = (isPressed || isWindowDragging || isSnapTargeted) ? palette.accent : palette.capsuleFill
+        } else if isGoalDot {
+            fill = hoveredIndex == dot.index ? palette.goalDotHoverFill : palette.goalDotFill
         } else {
             fill = hoveredIndex == dot.index ? palette.dotHoverFill : palette.dotFill
         }
         let title = titles.indices.contains(dot.index) ? titles[dot.index] : ""
+        let a11yLabel = isGoalDot
+            ? strings.goalDotAccessibility(title, count: ids.count)
+            : strings.noteDotAccessibility(title, position: dot.index + 1, count: ids.count)
+        let a11yHint = dot.isCurrent
+            ? strings.showNoteListHint
+            : (isGoalDot ? strings.switchToGoalHint : strings.switchToThisNoteHint)
         return Capsule(style: .continuous)
             .fill(fill)
             .frame(width: size.width, height: size.height)
@@ -291,8 +301,8 @@ struct NoteDotsTopBar: View {
             .allowsHitTesting(false)
             .accessibilityElement()
             .accessibilityHidden(!dot.isVisible)
-            .accessibilityLabel(strings.noteDotAccessibility(title, position: dot.index + 1, count: ids.count))
-            .accessibilityHint(dot.isCurrent ? strings.showNoteListHint : strings.switchToThisNoteHint)
+            .accessibilityLabel(a11yLabel)
+            .accessibilityHint(a11yHint)
             .accessibilityAddTraits(dot.isCurrent ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction {
                 dot.isCurrent ? actions.toggleList() : actions.select(dot.index)

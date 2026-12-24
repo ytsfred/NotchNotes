@@ -14,6 +14,28 @@ extension MarkdownStyler {
 
     // MARK: Headings
 
+    static func isSystemFontName(_ fontName: String) -> Bool {
+        fontName.isEmpty
+            || fontName.hasPrefix(".")
+            || fontName == "SF Pro"
+            || fontName == NSFont.systemFont(ofSize: NoteMetrics.body).fontName
+    }
+
+    static func resolvedHeadingFont(fontName: String, size: CGFloat) -> NSFont {
+        if !isSystemFontName(fontName), let base = NSFont(name: fontName, size: size) {
+            let bold = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
+            if bold.fontDescriptor.symbolicTraits.contains(.bold) {
+                return bold
+            }
+            let desc = base.fontDescriptor.withSymbolicTraits(.bold)
+            if let descriptorBold = NSFont(descriptor: desc, size: size) {
+                return descriptorBold
+            }
+            return base
+        }
+        return NSFont.systemFont(ofSize: size, weight: .semibold)
+    }
+
     static func styleHeadings(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         let headingTokens = ctx.tokens.filter { $0.kind == .heading }
@@ -21,10 +43,11 @@ extension MarkdownStyler {
             let level = token.markerRanges.first?.length ?? 1
             let multiplier = ctx.configuration.headings.fontMultiplier(for: level)
             let fontSize = ctx.baseFont.pointSize * multiplier
-            let headingFont = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+            let headingFont = resolvedHeadingFont(fontName: ctx.fontName, size: fontSize)
             let paraRange = ctx.nsText.paragraphRange(for: token.range)
             let naturalLineHeight = ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: ctx.layoutBridge))
-            let headingLineHeight = max(NoteMetrics.line, naturalLineHeight + (fontSize > NoteMetrics.body ? 2 : 0))
+            let baseLine = max(NoteMetrics.line, ctx.baseDefaultLineHeight)
+            let headingLineHeight = max(baseLine, naturalLineHeight + (fontSize > ctx.baseFont.pointSize ? 2 : 0))
             let headingPara = NSMutableParagraphStyle()
             headingPara.minimumLineHeight = headingLineHeight
             headingPara.maximumLineHeight = headingLineHeight
@@ -77,9 +100,9 @@ extension MarkdownStyler {
             }
         }
 
-        let regularItalic = italicFont(in: ctx)
-        let regularBold = boldFont(in: ctx)
-        let regularBoldItalic = boldItalicFont(in: ctx)
+        let regularItalic = emphasisAttributes(baseFont: ctx.baseFont, bold: false, italic: true)
+        let regularBold = emphasisAttributes(baseFont: ctx.baseFont, bold: true, italic: false)
+        let regularBoldItalic = emphasisAttributes(baseFont: ctx.baseFont, bold: true, italic: true)
 
         var attrs: [StyledRange] = []
         var i = 0
@@ -89,15 +112,15 @@ extension MarkdownStyler {
             var j = i + 1
             while j < len && traits[j] == t { j += 1 }
             let range = NSRange(location: i, length: j - i)
-            let font: NSFont
+            let styled: [NSAttributedString.Key: Any]
             if t == boldBit | italicBit {
-                font = headingAwareBoldItalic(in: ctx, contentLocation: i) ?? regularBoldItalic
+                styled = headingAwareEmphasis(in: ctx, contentLocation: i, bold: true, italic: true) ?? regularBoldItalic
             } else if t == boldBit {
-                font = regularBold
+                styled = headingAwareEmphasis(in: ctx, contentLocation: i, bold: true, italic: false) ?? regularBold
             } else {
-                font = headingAwareBoldItalic(in: ctx, contentLocation: i) ?? regularItalic
+                styled = headingAwareEmphasis(in: ctx, contentLocation: i, bold: false, italic: true) ?? regularItalic
             }
-            attrs.append((range, [.font: font]))
+            attrs.append((range, styled))
             i = j
         }
         return attrs
@@ -133,35 +156,60 @@ extension MarkdownStyler {
         return attrs
     }
 
-    private static func boldFont(in ctx: StylingContext) -> NSFont {
-        let desc = ctx.baseDescriptor.withSymbolicTraits(.bold)
-        return NSFont(descriptor: desc, size: ctx.baseFont.pointSize)
-            ?? NSFontManager.shared.convert(ctx.baseFont, toHaveTrait: .boldFontMask)
+    private static let synthesizedItalicObliqueness: CGFloat = 0.22
+
+    private static func emphasisAttributes(
+        baseFont: NSFont,
+        bold: Bool,
+        italic: Bool
+    ) -> [NSAttributedString.Key: Any] {
+        var font = baseFont
+        if bold {
+            let converted = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+            if converted.fontDescriptor.symbolicTraits.contains(.bold) {
+                font = converted
+            } else if let descFont = NSFont(
+                descriptor: font.fontDescriptor.withSymbolicTraits(.bold),
+                size: font.pointSize
+            ) {
+                font = descFont
+            }
+        }
+
+        var attributes: [NSAttributedString.Key: Any] = [:]
+        if italic {
+            let converted = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            if converted.fontDescriptor.symbolicTraits.contains(.italic) {
+                font = converted
+            } else if let descFont = NSFont(
+                descriptor: font.fontDescriptor.withSymbolicTraits(bold ? [.bold, .italic] : .italic),
+                size: font.pointSize
+            ), descFont.fontDescriptor.symbolicTraits.contains(.italic) {
+                font = descFont
+            } else {
+                // Fonts without a native italic face (e.g. Hannotate SC) use synthetic obliqueness.
+                attributes[.obliqueness] = NSNumber(value: Double(synthesizedItalicObliqueness))
+            }
+        }
+
+        attributes[.font] = font
+        return attributes
     }
 
-    private static func italicFont(in ctx: StylingContext) -> NSFont {
-        let desc = ctx.baseDescriptor.withSymbolicTraits(.italic)
-        return NSFont(descriptor: desc, size: ctx.baseFont.pointSize)
-            ?? NSFontManager.shared.convert(ctx.baseFont, toHaveTrait: .italicFontMask)
-    }
-
-    private static func boldItalicFont(in ctx: StylingContext) -> NSFont {
-        let desc = ctx.baseDescriptor.withSymbolicTraits([.bold, .italic])
-        return NSFont(descriptor: desc, size: ctx.baseFont.pointSize)
-            ?? NSFontManager.shared.convert(ctx.baseFont, toHaveTrait: [.boldFontMask, .italicFontMask])
-    }
-
-    /// Returns a heading-sized bold+italic font when the location sits inside a heading, else `nil` so emphasis doesn't shrink mid-line.
-    private static func headingAwareBoldItalic(in ctx: StylingContext, contentLocation: Int) -> NSFont? {
+    /// Returns heading-sized emphasis attributes when the location sits inside a heading, else `nil` so emphasis doesn't shrink mid-line.
+    private static func headingAwareEmphasis(
+        in ctx: StylingContext,
+        contentLocation: Int,
+        bold: Bool,
+        italic: Bool
+    ) -> [NSAttributedString.Key: Any]? {
         guard let headingToken = ctx.tokens.first(where: {
             $0.kind == .heading && NSLocationInRange(contentLocation, $0.contentRange)
         }) else { return nil }
         let level = headingToken.markerRanges.first?.length ?? 1
         let multiplier = ctx.configuration.headings.fontMultiplier(for: level)
-        let headingBase = NSFont(name: ctx.fontName, size: ctx.baseFont.pointSize * multiplier)
-            ?? NSFont.systemFont(ofSize: ctx.baseFont.pointSize * multiplier)
-        let desc = headingBase.fontDescriptor.withSymbolicTraits([.bold, .italic])
-        return NSFont(descriptor: desc, size: headingBase.pointSize)
-            ?? NSFontManager.shared.convert(headingBase, toHaveTrait: [.boldFontMask, .italicFontMask])
+        let headingSize = ctx.baseFont.pointSize * multiplier
+        let headingBase = resolvedHeadingFont(fontName: ctx.fontName, size: headingSize)
+        return emphasisAttributes(baseFont: headingBase, bold: bold, italic: italic)
     }
 }

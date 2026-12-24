@@ -31,9 +31,10 @@ struct TextStylingService {
     ) -> (font: NSFont, style: NSMutableParagraphStyle) {
         let baseFont = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
         let defaultLineHeight = layoutBridgeDefaultLineHeight(for: baseFont, using: layoutBridge)
+        let lineHeight = max(NoteMetrics.blank, ceil(defaultLineHeight))
         let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = NoteMetrics.blank
-        paragraph.maximumLineHeight = NoteMetrics.blank
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
         paragraph.lineSpacing = 0
         let baseParagraphSpacing = ceil(defaultLineHeight * configuration.paragraph.spacingFactor)
         paragraph.paragraphSpacing = baseParagraphSpacing
