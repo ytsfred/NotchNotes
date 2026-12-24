@@ -1,22 +1,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class PrintTestSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class PrintTestLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -129,8 +115,6 @@ struct PrintShareTests {
 
         let store = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintTestLaunchAtLoginStub()
         )
         #expect(store.printPaperStyle == .receipt)
@@ -138,8 +122,6 @@ struct PrintShareTests {
         store.printPaperStyle = .warm
         let reloadedWarm = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintTestLaunchAtLoginStub()
         )
         #expect(reloadedWarm.printPaperStyle == .warm)
@@ -147,8 +129,6 @@ struct PrintShareTests {
         reloadedWarm.printPaperStyle = .ink
         let reloadedInk = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintTestLaunchAtLoginStub()
         )
         #expect(reloadedInk.printPaperStyle == .ink)
@@ -157,8 +137,6 @@ struct PrintShareTests {
         defaults.set("unknown-style", forKey: "notchNotes.printPaperStyle")
         let recovered = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintTestLaunchAtLoginStub()
         )
         #expect(recovered.printPaperStyle == .receipt)
@@ -492,8 +470,6 @@ struct PrintShareTests {
         store.updateText(text)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintTestLaunchAtLoginStub()
         )
         let controller = NotchPanelController(
@@ -640,8 +616,6 @@ struct PrintShareTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintTestLaunchAtLoginStub()
         )
         let imageStore = LocalImageStore(baseDirectoryURL: dir)
@@ -698,8 +672,6 @@ struct PrintShareTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintTestLaunchAtLoginStub()
         )
         let imageStore = LocalImageStore(baseDirectoryURL: dir)

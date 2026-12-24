@@ -9,7 +9,6 @@ let package = Package(
     ],
     products: [
         .executable(name: "NotchNotes", targets: ["NotchNotes"]),
-        .executable(name: "NotchNotesSleepHelper", targets: ["NotchNotesSleepHelper"]),
         .executable(name: "notch-notes", targets: ["NotchNotesCLI"])
     ],
     dependencies: [
@@ -24,7 +23,6 @@ let package = Package(
             name: "NotchNotes",
             dependencies: [
                 "NotchNotesCore",
-                "SleepGuardCore",
                 .product(name: "MarkdownEngine", package: "swift-markdown-engine")
             ],
             path: "Sources/NotchNotes"
@@ -34,9 +32,6 @@ let package = Package(
             dependencies: ["NotchNotesCore"],
             path: "Sources/NotchNotesCLI"
         ),
-        .target(name: "SleepGuardCore"),
-        .executableTarget(name: "NotchNotesSleepHelper", dependencies: ["SleepGuardCore"]),
-        .testTarget(name: "SleepGuardCoreTests", dependencies: ["SleepGuardCore", "NotchNotesSleepHelper"]),
         .testTarget(
             name: "NotchNotesTests",
             dependencies: ["NotchNotes", "NotchNotesCore"],

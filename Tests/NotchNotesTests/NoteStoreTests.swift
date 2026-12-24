@@ -39,11 +39,11 @@ final class NoteStoreTests: XCTestCase {
         )
     }
 
-    func testTerminationFlushPersistsEditsAfterTheRevocationAlert() throws {
+    func testTerminationFlushPersistsEdits() throws {
         let environment = try makeEnvironment()
         defer { environment.cleanUp() }
         let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
-        let settings = AppSettingsStore(defaults: environment.defaults, sleepDisabledState: { false })
+        let settings = AppSettingsStore(defaults: environment.defaults)
         let controller = NotchPanelController(
             store: store,
             settingsStore: settings,
@@ -52,9 +52,6 @@ final class NoteStoreTests: XCTestCase {
             pointerLocationProvider: { .zero },
             pressedMouseButtonsProvider: { 0 }
         )
-        store.updateText("Before permission change")
-        settings.onRevocationNotice?()
-        XCTAssertEqual(NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL).text, "Before permission change")
         store.updateText("Last edit before quit")
         controller.flush()
         XCTAssertEqual(NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL).text, "Last edit before quit")

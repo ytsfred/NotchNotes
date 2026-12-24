@@ -2,23 +2,9 @@ import AppKit
 import Foundation
 import MarkdownEngine
 import NotchNotesCore
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class GoalTestSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class GoalTestLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -231,8 +217,6 @@ struct EditorFontResolverAndPaperTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalTestLaunchAtLoginStub()
         )
         let fixedDate = Date(timeIntervalSince1970: 1_766_563_200)
@@ -374,8 +358,6 @@ struct EditorFontResolverAndPaperTests {
         store.updateText("# 邻居笔记\n这段文字不应该在目标页被吐纸或钉出去")
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalTestLaunchAtLoginStub()
         )
         var cal = Calendar(identifier: .gregorian)
@@ -453,8 +435,6 @@ struct EditorFontResolverAndPaperTests {
         let note2 = store.addTab(text: "第二篇笔记", select: true)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalTestLaunchAtLoginStub()
         )
 
@@ -540,8 +520,6 @@ struct EditorFontResolverAndPaperTests {
 
         let initial = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalTestLaunchAtLoginStub()
         )
         #expect(initial.editorFontStyle == .handwritten)
@@ -549,8 +527,6 @@ struct EditorFontResolverAndPaperTests {
         initial.editorFontStyle = .system
         let restored = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalTestLaunchAtLoginStub()
         )
         #expect(restored.editorFontStyle == .system)
@@ -558,8 +534,6 @@ struct EditorFontResolverAndPaperTests {
         restored.editorFontStyle = .handwritten
         let restoredBack = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalTestLaunchAtLoginStub()
         )
         #expect(restoredBack.editorFontStyle == .handwritten)
@@ -584,8 +558,6 @@ struct EditorFontResolverAndPaperTests {
         }
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalTestLaunchAtLoginStub()
         )
         settings.language = .chinese

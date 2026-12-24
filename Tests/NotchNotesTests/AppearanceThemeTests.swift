@@ -1,23 +1,9 @@
 import AppKit
 import Combine
 import MarkdownEngine
-import SleepGuardCore
 import SwiftUI
 import XCTest
 @testable import NotchNotes
-
-@MainActor
-private final class ThemeSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class ThemeLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -347,8 +333,6 @@ final class AppearanceThemeTests: XCTestCase {
     private func makeSettings(defaults: UserDefaults, systemIsDark: Bool = true) -> AppSettingsStore {
         AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: ThemeSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: ThemeLaunchAtLoginStub(),
             systemAppearanceIsDark: systemIsDark
         )

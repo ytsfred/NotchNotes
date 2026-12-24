@@ -1,21 +1,7 @@
 import AppKit
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class BottomBarTestSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class BottomBarTestLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -67,8 +53,6 @@ struct BottomBarPolishTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: BottomBarTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: BottomBarTestLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )
@@ -236,8 +220,6 @@ struct BottomBarPolishTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: BottomBarTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: BottomBarTestLaunchAtLoginStub(),
             systemAppearanceIsDark: true
         )
@@ -332,7 +314,7 @@ struct BottomBarPolishTests {
         let fixture = try makeFixture(text: "悬停测试", mode: .dark, language: .chinese)
         defer { fixture.cleanup() }
         let resting = try renderToolbar(fixture: fixture, width: 580, isPinned: true, isRightEdgeDocked: false)
-        let targets: [ToolbarPreviewHoverTarget] = [.heightReset, .share, .focusStart, .keepAwake, .settings]
+        let targets: [ToolbarPreviewHoverTarget] = [.heightReset, .share, .focusStart, .settings]
         for target in targets {
             let hovered = try renderToolbar(
                 fixture: fixture,
@@ -360,22 +342,23 @@ struct BottomBarPolishTests {
     @Test func rightSideIconsHaveUnifiedVisualHeightAndVerticalAlignment() throws {
         let fixture = try makeFixture(text: "测试内容", mode: .dark, language: .chinese)
         defer { fixture.cleanup() }
-        // Floating 580pt shows all 5 right-side icons: heightReset, share, focus(timer + 25⌄), coffee, gear.
+        // Floating 580pt shows all 4 right-side icon groups: heightReset, share, focus(timer + 25⌄), gear.
         let rendered = try renderToolbar(fixture: fixture, width: 580, isPinned: true, isRightEdgeDocked: false)
 
-        // From right edge (padding 12pt), buttons are 24pt wide with 2pt spacing:
-        // gear:        [580 - 12 - 24, 580 - 12]       = [544, 568]
-        // coffee:      [544 - 2 - 24, 544 - 2]         = [518, 542]
-        // focus menu:  right of share, left of coffee; timer glyph is in the left 24pt of focus menu
+        // From right edge (padding 12pt), gear occupies [580 - 12 - 24, 580 - 12] = [544, 568].
+        // Share & heightReset sit to the left of FocusMenu; check optical height & vertical centerline of gear and share.
         let gearSlot = CGRect(x: 580 - 12 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
-        let coffeeSlot = CGRect(x: 580 - 12 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
-
         let gearBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: gearSlot).bounds)
-        let coffeeBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: coffeeSlot).bounds)
 
-        // Gear and coffee should share closely matched optical height and vertical centerline.
-        #expect(abs(gearBox.height - coffeeBox.height) <= 2.5, "Gear height \(gearBox.height) vs coffee height \(coffeeBox.height) visually mismatched")
-        #expect(abs(gearBox.midY - coffeeBox.midY) <= 1.5, "Gear midY \(gearBox.midY) vs coffee midY \(coffeeBox.midY) misaligned")
+        // Also render unpinned 580pt (no heightReset) and locate the share icon in [440, 495].
+        let unpinned = try renderToolbar(fixture: fixture, width: 580, isPinned: false, isRightEdgeDocked: false)
+        let unpinnedGearBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: gearSlot).bounds)
+        let shareRegion = CGRect(x: 450, y: 2, width: 42, height: unpinned.boundsSize.height - 4)
+        let shareBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: shareRegion).bounds)
+
+        // Gear and share should share closely matched optical height and vertical centerline.
+        #expect(abs(gearBox.height - shareBox.height) <= 3.0, "Gear height \(gearBox.height) vs share height \(shareBox.height) visually mismatched")
+        #expect(abs(unpinnedGearBox.midY - shareBox.midY) <= 1.5, "Gear midY \(unpinnedGearBox.midY) vs share midY \(shareBox.midY) misaligned")
     }
 
     // MARK: - Requirement 3: Right-edge docked hides height-reset button
@@ -419,8 +402,8 @@ struct BottomBarPolishTests {
         defer { fixture.cleanup() }
         let rendered = try renderToolbar(fixture: fixture, width: 580, isPinned: false)
 
-        // Character count sits between the formatting group (ends ~244) and share icon (around ~425 in unpinned 580).
-        let countSearchRect = CGRect(x: 340, y: 6, width: 95, height: 22)
+        // Character count sits between the formatting group (ends ~244) and share icon (around ~465 in unpinned 580).
+        let countSearchRect = CGRect(x: 340, y: 6, width: 125, height: 22)
         let scaleX = CGFloat(rendered.bitmap.pixelsWide) / rendered.boundsSize.width
         let scaleY = CGFloat(rendered.bitmap.pixelsHigh) / rendered.boundsSize.height
         let bg = try #require(rendered.bitmap.colorAt(x: 2, y: 2))
@@ -474,8 +457,6 @@ struct BottomBarPolishTests {
             #expect(!strings.fitHeightToContent.contains("⌘"))
             #expect(!strings.shareNote.contains("⌘"))
             #expect(!strings.startFocus.contains("⌘"))
-            #expect(!strings.keepMacAwake.contains("⌘"))
-            #expect(!strings.stopKeepingAwake.contains("⌘"))
             #expect(!strings.settings.contains("⌘"))
         }
     }
@@ -489,8 +470,6 @@ struct BottomBarPolishTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: BottomBarTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: BottomBarTestLaunchAtLoginStub(),
             systemAppearanceIsDark: true
         )

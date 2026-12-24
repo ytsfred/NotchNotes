@@ -1,24 +1,11 @@
 import AppKit
 import Foundation
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
 
 @MainActor
 @Suite(.serialized)
 struct NotchIdlePowerV2Tests {
-    private final class StubSleepGuard: SystemSleepGuardControlling {
-        var setupRegistration: SleepHelperRegistration? { nil }
-        func prepareRegistration() async throws {}
-        var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-        var requiresApproval = false
-        var isRunning = false
-        func start() throws {}
-        func waitUntilReady() async throws {}
-        func requestStop() {}
-        func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-    }
-
     private final class StubLaunchAtLogin: LaunchAtLoginControlling {
         var canConfigure = false
         var status: LaunchAtLoginStatus = .notRegistered
@@ -154,8 +141,6 @@ struct NotchIdlePowerV2Tests {
         let shelfStore = FileShelfStore(defaults: defaults)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: StubSleepGuard(),
-            sleepDisabledState: { false },
             launchAtLoginController: StubLaunchAtLogin(),
             systemAppearanceIsDark: true
         )
@@ -797,8 +782,6 @@ struct NotchIdlePowerV2Tests {
         let shelfStore = FileShelfStore(defaults: defaults)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: StubSleepGuard(),
-            sleepDisabledState: { false },
             launchAtLoginController: StubLaunchAtLogin(),
             systemAppearanceIsDark: true
         )

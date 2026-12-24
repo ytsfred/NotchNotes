@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
 @testable import MarkdownEngine
@@ -18,34 +17,6 @@ private final class StubPanelLaunchAtLoginController: LaunchAtLoginControlling {
     }
 
     func openApprovalSettings() {}
-}
-
-@MainActor
-private final class StubPanelSystemSleepGuard: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    private(set) var requestStopCallCount = 0
-    private(set) var resetCallCount = 0
-
-    func start() throws {
-        isRunning = true
-    }
-
-    func waitUntilReady() async throws {}
-
-    func requestStop() {
-        requestStopCallCount += 1
-        isRunning = false
-    }
-
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool {
-        resetCallCount += 1
-        isRunning = false
-        return true
-    }
 }
 
 @MainActor
@@ -140,8 +111,6 @@ struct NotchPanelActivationTests {
         let launchController = StubPanelLaunchAtLoginController()
         let settingsStore = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: StubPanelSystemSleepGuard(),
-            sleepDisabledState: { false },
             launchAtLoginController: launchController
         )
         let appDelegate = AppDelegate()
@@ -269,8 +238,6 @@ struct NotchPanelActivationTests {
         )
         let settingsStore = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: StubPanelSystemSleepGuard(),
-            sleepDisabledState: { false },
             launchAtLoginController: StubPanelLaunchAtLoginController()
         )
         let appDelegate = AppDelegate()
@@ -1382,8 +1349,6 @@ struct NotchPanelActivationTests {
         )
         let settingsStore = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: StubPanelSystemSleepGuard(),
-            sleepDisabledState: { false },
             launchAtLoginController: StubPanelLaunchAtLoginController()
         )
         settingsStore.triggerMode = triggerMode

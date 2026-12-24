@@ -1013,7 +1013,7 @@ final class NotchPanelController: NSObject {
     override convenience init() {
         self.init(
             store: NoteStore(),
-            settingsStore: AppSettingsStore(lidDisplay: LidDisplayController()),
+            settingsStore: AppSettingsStore(),
             fileShelfStore: FileShelfStore(),
             editorInteractionState: EditorInteractionState(),
             slashSession: SlashCommandSession(),
@@ -4627,12 +4627,6 @@ final class NotchPanelController: NSObject {
     }
 
     private func observeSettingsChanges() {
-        settingsStore.onRevocationNotice = { [weak self] in
-            guard let self else { return }
-            self.store.flush(waitForDisk: true)
-            if self.startsEventMonitoring && !self.isExpanded { self.expand(animated: false) }
-        }
-
         settingsStore.$triggerMode
             .dropFirst()
             .sink { [weak self] mode in
@@ -5443,7 +5437,6 @@ final class NotchPanelController: NSObject {
         goalStore.flush()
         hotPanel.orderOut(nil)
         edgeHandlePanel.orderOut(nil)
-        settingsStore.prepareForTermination()
         store.flush(waitForDisk: true)
     }
 

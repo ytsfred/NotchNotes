@@ -1,21 +1,7 @@
 import AppKit
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class ToolbarTestSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class ToolbarTestLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -58,8 +44,6 @@ struct MarkdownToolbarLayoutTests {
         store.updateText(text)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: ToolbarTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: ToolbarTestLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )

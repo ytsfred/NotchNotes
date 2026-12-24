@@ -1,21 +1,7 @@
 import AppKit
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class BarSnapSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class BarSnapLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -67,8 +53,6 @@ struct BottomBarSnapshotTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: BarSnapSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: BarSnapLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )
@@ -227,7 +211,7 @@ struct BottomBarSnapshotTests {
         mode: AppearanceMode,
         previewHover: ToolbarPreviewHoverTarget?
     ) throws {
-        let fixture = try makeFixture(text: "# 悬停态核验\n用于确认五个右侧图标悬停底色一致。", mode: mode)
+        let fixture = try makeFixture(text: "# 悬停态核验\n用于确认四个右侧图标悬停底色一致。", mode: mode)
         defer { fixture.cleanup() }
 
         let width: CGFloat = 580
@@ -382,14 +366,13 @@ struct BottomBarSnapshotTests {
                 timerRunning: true,
                 confirmingStop: true
             )
-            // 7. 每个右侧图标悬停态（高度复位、分享、番茄钟未开始、咖啡杯、齿轮）
+            // 7. 每个右侧图标悬停态（高度复位、分享、番茄钟未开始、齿轮）
             let hoverTargets: [(String, ToolbarPreviewHoverTarget?)] = [
                 ("10-hover-none", nil),
                 ("11-hover-height-reset", .heightReset),
                 ("12-hover-share", .share),
                 ("13-hover-focus-idle", .focusStart),
-                ("14-hover-keep-awake", .keepAwake),
-                ("15-hover-settings", .settings)
+                ("14-hover-settings", .settings)
             ]
             for (prefix, target) in hoverTargets {
                 try renderToolbarHoverStrip(

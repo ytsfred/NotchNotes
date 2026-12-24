@@ -1,5 +1,4 @@
 import AppKit
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
@@ -10,19 +9,6 @@ private final class FocusTestLaunchAtLoginStub: LaunchAtLoginControlling {
     func register() throws {}
     func unregister() throws {}
     func openApprovalSettings() {}
-}
-
-@MainActor
-private final class FocusTestSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
 }
 
 @Suite(.serialized)
@@ -55,8 +41,6 @@ struct FocusTimerTests {
         let store = NoteStore(defaults: defaults, archiveURL: archiveURL)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: FocusTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: FocusTestLaunchAtLoginStub()
         )
         let timer = FocusTimer(
@@ -173,8 +157,6 @@ struct FocusTimerTests {
         func makeSettings() -> AppSettingsStore {
             AppSettingsStore(
                 defaults: defaults,
-                systemSleepGuard: FocusTestSleepGuardStub(),
-                sleepDisabledState: { false },
                 launchAtLoginController: FocusTestLaunchAtLoginStub()
             )
         }

@@ -719,7 +719,6 @@ enum ToolbarPreviewHoverTarget: Hashable, Sendable {
     case heightReset
     case share
     case focusStart
-    case keepAwake
     case settings
 }
 
@@ -750,7 +749,6 @@ enum RightToolbarIconMetrics {
     static let heightResetFontSize: CGFloat = 11.5
     static let shareFontSize: CGFloat = 12.0
     static let focusIdleFontSize: CGFloat = 12.5
-    static let keepAwakeFontSize: CGFloat = 11.5
     static let settingsFontSize: CGFloat = 12.5
 
     static func buttonWidth(compact: Bool) -> CGFloat {
@@ -963,182 +961,6 @@ private struct SettingsMenu: View {
     }
 }
 
-private struct KeepAwakeButton: View {
-    @ObservedObject var settingsStore: AppSettingsStore
-    var isCompactWidth: Bool = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var steamBurstID = 0
-
-    var body: some View {
-        let strings = settingsStore.strings
-
-        Button {
-            settingsStore.toggleKeepAwake()
-        } label: {
-            ZStack {
-                Image(systemName: settingsStore.isKeepingAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
-                    .font(.system(size: RightToolbarIconMetrics.keepAwakeFontSize, weight: RightToolbarIconMetrics.iconWeight))
-
-                if steamBurstID > 0 {
-                    CoffeeSteamBurst()
-                        .id(steamBurstID)
-                        .offset(y: -12)
-                        .allowsHitTesting(false)
-                }
-            }
-            .frame(
-                width: RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth),
-                height: RightToolbarIconMetrics.buttonSize
-            )
-            .overlay(alignment: .bottomTrailing) {
-                if settingsStore.isUsingExternalKeepAwake {
-                    Image(systemName: "link")
-                        .font(.system(size: 8, weight: .bold))
-                        .accessibilityHidden(true)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(
-            RightToolbarIconButtonStyle(
-                isActive: settingsStore.isKeepingAwake,
-                previewTarget: .keepAwake
-            )
-        )
-        .disabled(settingsStore.isChangingKeepAwake)
-        .help(helpText)
-        .accessibilityLabel(helpText)
-        .accessibilityValue(
-            settingsStore.isUsingExternalKeepAwake
-                ? strings.accessibilityExternalOn
-                : (settingsStore.isKeepingAwake ? strings.accessibilityOn : strings.accessibilityOff)
-        )
-        .onChange(of: settingsStore.isKeepingAwake) { oldValue, newValue in
-            if !oldValue, newValue, !reduceMotion {
-                steamBurstID += 1
-            }
-        }
-        .alert(
-            settingsStore.keepAwakeAlertTitle,
-            isPresented: Binding(
-                get: { settingsStore.keepAwakeErrorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        settingsStore.dismissKeepAwakeError(acknowledging: false)
-                    }
-                }
-            )
-        ) {
-            if settingsStore.keepAwakeNeedsApproval {
-                Button(strings.openSystemSettings) {
-                    settingsStore.openKeepAwakeApprovalSettings()
-                }
-            }
-            if settingsStore.cupRequiresRelaunch {
-                Button(strings.saveAndQuit) {
-                    settingsStore.dismissKeepAwakeError()
-                    NSApp.terminate(nil)
-                }
-            }
-            Button(strings.ok) {
-                settingsStore.dismissKeepAwakeError()
-            }
-        } message: {
-            Text(settingsStore.keepAwakeErrorMessage ?? "")
-        }
-    }
-
-    private var helpText: String {
-        let strings = settingsStore.strings
-        if settingsStore.isChangingKeepAwake {
-            return strings.changingKeepAwake
-        }
-        if settingsStore.isUsingExternalKeepAwake {
-            return strings.externalKeepAwakeHelp
-        }
-        return settingsStore.isKeepingAwake
-            ? strings.stopKeepingAwake
-            : strings.keepMacAwake
-    }
-}
-
-private struct CoffeeSteamBurst: View {
-    var body: some View {
-        HStack(spacing: 0.5) {
-            CoffeeSteamTrail(delay: 0, bend: -1.15, drift: -0.75, height: 10)
-            CoffeeSteamTrail(delay: 0.07, bend: 1.05, drift: 0.25, height: 12)
-            CoffeeSteamTrail(delay: 0.14, bend: -0.9, drift: 0.75, height: 9)
-        }
-        .frame(width: 18, height: 14, alignment: .bottom)
-    }
-}
-
-private struct CoffeeSteamTrail: View {
-    @Environment(\.notchPalette) private var palette
-    let delay: Double
-    let bend: CGFloat
-    let drift: CGFloat
-    let height: CGFloat
-
-    @State private var progress: CGFloat = 0
-    @State private var trailOpacity = 0.0
-
-    var body: some View {
-        CoffeeSteamCurve(bend: bend)
-            .trim(from: max(0, progress - 0.52), to: progress)
-            .stroke(
-                palette.foreground(0.94),
-                style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round)
-            )
-            .frame(width: 4.5, height: height)
-            .opacity(trailOpacity)
-            .offset(
-                x: drift * progress,
-                y: 4 - (10 * progress)
-            )
-            .task {
-                do {
-                    try await Task.sleep(for: .seconds(delay))
-
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        trailOpacity = 0.94
-                    }
-                    withAnimation(.easeOut(duration: 0.8)) {
-                        progress = 1
-                    }
-
-                    try await Task.sleep(for: .milliseconds(380))
-
-                    withAnimation(.easeIn(duration: 0.34)) {
-                        trailOpacity = 0
-                    }
-                } catch {
-                    trailOpacity = 0
-                }
-            }
-    }
-}
-
-private struct CoffeeSteamCurve: Shape {
-    let bend: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
-        path.addCurve(
-            to: CGPoint(x: rect.midX + bend, y: rect.midY),
-            control1: CGPoint(x: rect.midX - bend, y: rect.maxY * 0.82),
-            control2: CGPoint(x: rect.midX + (bend * 1.35), y: rect.maxY * 0.64)
-        )
-        path.addCurve(
-            to: CGPoint(x: rect.midX, y: rect.minY),
-            control1: CGPoint(x: rect.midX + (bend * 0.65), y: rect.maxY * 0.34),
-            control2: CGPoint(x: rect.midX - bend, y: rect.maxY * 0.18)
-        )
-        return path
-    }
-}
-
 struct MarkdownEditorPanel: View {
     @ObservedObject var store: NoteStore
     @ObservedObject var goalStore: GoalStore
@@ -1243,7 +1065,7 @@ struct MarkdownShortcutToolbar: View {
     /// Minimum toolbar width that fits all 9 formatting buttons, right-side controls
     /// (including an active Pomodoro countdown / stop confirmation and share icon), and the right-aligned character count.
     static func characterCountMinWidth(isPinned: Bool) -> CGFloat {
-        isPinned ? 560 : 530
+        isPinned ? 536 : 506
     }
 
     private var showsCharacterCount: Bool {
@@ -1251,7 +1073,7 @@ struct MarkdownShortcutToolbar: View {
     }
 
     private var isCompactRightBar: Bool {
-        drawerSize.width <= (showsHeightResetButton ? 460 : 440)
+        drawerSize.width <= (showsHeightResetButton ? 415 : 395)
     }
 
     var body: some View {
@@ -1333,9 +1155,6 @@ struct MarkdownShortcutToolbar: View {
                 drawerWidth: drawerSize.width,
                 isPinned: showsHeightResetButton
             )
-
-            KeepAwakeButton(settingsStore: settingsStore, isCompactWidth: isCompactRightBar)
-                .fixedSize()
 
             SettingsMenu(
                 store: store,
@@ -2049,19 +1868,6 @@ private struct RightToolbarIconButtonBody: View {
             return palette.ink.opacity(RightToolbarIconMetrics.pressedBackgroundOpacity)
         }
         return effectiveHover ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear
-    }
-}
-
-struct KeepAwakeButtonStyle: ButtonStyle {
-    let isActive: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        RightToolbarIconButtonBody(
-            configuration: configuration,
-            isActive: isActive,
-            usesAccentWhenActive: false,
-            previewTarget: nil
-        )
     }
 }
 

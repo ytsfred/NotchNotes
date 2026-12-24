@@ -1,21 +1,7 @@
 import AppKit
 import SwiftUI
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class LightRenderSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class LightRenderLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -86,8 +72,6 @@ struct LightThemeRenderSnapshots {
         store.selectTab(store.tabs[current].id)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: LightRenderSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: LightRenderLaunchAtLoginStub(),
             systemAppearanceIsDark: false
         )

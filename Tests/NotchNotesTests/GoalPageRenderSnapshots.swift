@@ -1,21 +1,7 @@
 import AppKit
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class GoalSnapshotSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class GoalSnapshotLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -86,8 +72,6 @@ struct GoalPageRenderSnapshots {
         let goalStore = GoalStore(baseDirectoryURL: dir)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalSnapshotSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalSnapshotLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )
@@ -324,8 +308,6 @@ struct GoalPageRenderSnapshots {
         goalStore.updateGoal("一年内开通 X 创作者收益")
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalSnapshotSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalSnapshotLaunchAtLoginStub(),
             systemAppearanceIsDark: true
         )
@@ -399,8 +381,6 @@ struct GoalPageRenderSnapshots {
         }
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: GoalSnapshotSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: GoalSnapshotLaunchAtLoginStub(),
             systemAppearanceIsDark: false
         )

@@ -81,11 +81,11 @@ struct FocusMenu: View {
     private var strings: AppStrings { settings.strings }
 
     private var isCompactWidth: Bool {
-        drawerWidth <= (isPinned ? 460 : 440)
+        drawerWidth <= (isPinned ? 415 : 395)
     }
 
     private var isTightConfirmWidth: Bool {
-        drawerWidth < (isPinned ? 480 : 455)
+        drawerWidth < (isPinned ? 450 : 425)
     }
 
     var body: some View {

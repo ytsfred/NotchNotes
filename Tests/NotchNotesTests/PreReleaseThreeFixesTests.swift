@@ -1,22 +1,8 @@
 import AppKit
 import Foundation
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class PreReleaseFixSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class PreReleaseFixLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -59,8 +45,6 @@ struct PreReleaseThreeFixesTests {
         store.updateText("# 普通笔记")
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PreReleaseFixSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PreReleaseFixLaunchAtLoginStub(),
             systemAppearanceIsDark: true
         )

@@ -1,22 +1,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class Round2SleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class Round2LaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -184,8 +170,6 @@ struct PrintShareRound2HardeningTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: Round2SleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: Round2LaunchAtLoginStub()
         )
         let controller = NotchPanelController(
@@ -256,8 +240,6 @@ struct PrintShareRound2HardeningTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: Round2SleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: Round2LaunchAtLoginStub()
         )
         settings.language = .chinese
@@ -347,8 +329,6 @@ struct PrintShareRound2HardeningTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: Round2SleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: Round2LaunchAtLoginStub()
         )
         let preview = PrintPreviewController(
@@ -403,8 +383,6 @@ struct PrintShareRound2HardeningTests {
         store.updateText("# 贴边展开取消预览")
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: Round2SleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: Round2LaunchAtLoginStub()
         )
         let controller = NotchPanelController(
@@ -443,8 +421,6 @@ struct PrintShareRound2HardeningTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: Round2SleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: Round2LaunchAtLoginStub()
         )
         let preview = PrintPreviewController(

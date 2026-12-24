@@ -474,44 +474,6 @@ struct AppStrings: Sendable {
         localized(zh: "语言", en: "Language", ko: "언어")
     }
 
-    var permissionSetup: String { localized(zh: "权限设置", en: "Permission Setup", ko: "권한 설정") }
-    var permissionSetupIntro: String {
-        localized(
-            zh: "选择要启用的功能。若 macOS 需要批准，可在“登录项与扩展”中一起确认。",
-            en: "Choose the features to enable. If macOS requests approval, review them together in Login Items & Extensions.",
-            ko: "사용할 기능을 선택하세요. macOS에서 승인을 요청하면 ‘로그인 항목 및 확장 프로그램’에서 함께 확인할 수 있습니다."
-        )
-    }
-    var backgroundHelper: String { localized(zh: "防休眠后台服务", en: "Keep-awake background service", ko: "잠자기 방지 백그라운드 서비스") }
-    var backgroundHelperHelp: String {
-        localized(
-            zh: "提前登记辅助程序。之后点击咖啡杯才会开启防休眠。",
-            en: "Register the helper now. Keep-awake starts when you click the coffee cup.",
-            ko: "보조 프로그램을 미리 등록합니다. 잠자기 방지는 커피잔을 클릭할 때 시작됩니다."
-        )
-    }
-    var setupReady: String { localized(zh: "已启用", en: "Enabled", ko: "활성화됨") }
-    var setupPending: String { localized(zh: "等待系统批准", en: "Needs approval", ko: "승인 필요") }
-    var setupApply: String { localized(zh: "应用所选设置", en: "Apply Selections", ko: "선택 항목 적용") }
-    var setupLater: String { localized(zh: "稍后", en: "Later", ko: "나중에") }
-    var setupResults: String { localized(zh: "本次设置结果", en: "Results for Your Selection", ko: "설정 결과") }
-    var setupRetry: String { localized(zh: "重试", en: "Try Again", ko: "다시 시도") }
-    var setupDone: String { localized(zh: "完成", en: "Done", ko: "완료") }
-    var setupUnconfirmed: String {
-        localized(
-            zh: "macOS 尚未确认启用，可重试。",
-            en: "macOS hasn’t confirmed this is enabled. You can try again.",
-            ko: "macOS에서 아직 활성화를 확인하지 않았습니다. 다시 시도할 수 있습니다."
-        )
-    }
-    var setupInApplications: String {
-        localized(
-            zh: "请把 NotchNotes 移到“应用程序”文件夹后重新打开，再设置后台服务。",
-            en: "Move NotchNotes to Applications and reopen it to set up the background service.",
-            ko: "백그라운드 서비스를 설정하려면 NotchNotes를 ‘응용 프로그램’ 폴더로 옮긴 후 다시 여세요."
-        )
-    }
-
     var launchAtLogin: String {
         localized(zh: "开机自启", en: "Launch at Login", ko: "로그인 시 실행")
     }
@@ -617,47 +579,7 @@ struct AppStrings: Sendable {
         }
     }
 
-    // MARK: - Keep Awake & Error Copy
-
-    var couldNotKeepMacAwakeTitle: String {
-        localized(zh: "无法开启防休眠", en: "Couldn’t Keep Mac Awake", ko: "잠자기 방지를 켤 수 없음")
-    }
-
-    var changingKeepAwake: String {
-        localized(zh: "正在切换防休眠模式…", en: "Changing keep-awake mode…", ko: "잠자기 방지 모드를 전환하는 중…")
-    }
-
-    var stopKeepingAwake: String {
-        localized(zh: "停止防休眠", en: "Stop keeping Mac awake", ko: "잠자기 방지 끄기")
-    }
-
-    var keepMacAwake: String {
-        localized(
-            zh: "保持 Mac 唤醒（支持合盖不休眠）",
-            en: "Keep Mac awake, even with the lid closed",
-            ko: "Mac 깨어 있게 유지 (덮개를 닫아도 유지)"
-        )
-    }
-
-    var accessibilityOn: String {
-        localized(zh: "开启", en: "On", ko: "켬")
-    }
-
-    var accessibilityOff: String {
-        localized(zh: "关闭", en: "Off", ko: "끔")
-    }
-
-    var accessibilityExternalOn: String {
-        localized(zh: "开启，由其他应用管理", en: "On, managed by another app", ko: "켬 (다른 앱에서 관리 중)")
-    }
-
-    var externalKeepAwakeHelp: String {
-        localized(
-            zh: "其他应用正在阻止 Mac 休眠。关闭此开关不会改变该应用的设置。",
-            en: "Another app is keeping Mac awake. Turning this off leaves that app’s setting unchanged.",
-            ko: "다른 앱이 Mac을 깨어 있게 유지하고 있습니다. 이 스위치를 꺼도 해당 앱의 설정은 바뀌지 않습니다."
-        )
-    }
+    // MARK: - Launch at Login Error Copy
 
     func launchAtLoginErrorMessage(_ error: LaunchAtLoginError) -> String {
         switch error {
@@ -692,113 +614,6 @@ struct AppStrings: Sendable {
                 ko: "로그인 시 실행을 끌 수 없습니다. \(message)"
             )
         }
-    }
-
-    func sleepGuardErrorMessage(_ error: SystemSleepGuardError) -> String? {
-        switch error {
-        case .approvalRequired:
-            return localized(
-                zh: "若要合盖保持唤醒，请在“系统设置 → 通用 → 登录项与扩展”中允许 NotchNotes，然后再次点击咖啡杯图标。",
-                en: "To keep your Mac awake with the lid closed, allow NotchNotes in System Settings → General → Login Items & Extensions. Then click the coffee cup again.",
-                ko: "덮개를 닫아도 Mac을 깨어 있게 하려면 ‘시스템 설정 → 일반 → 로그인 항목 및 확장 프로그램’에서 NotchNotes를 허용한 후 커피잔을 다시 클릭하세요."
-            )
-        case .helperUnreachable:
-            return localized(
-                zh: "防休眠后台服务未响应，请稍后再点一次咖啡杯。",
-                en: "The keep-awake service did not respond. Try the coffee cup again in a moment.",
-                ko: "잠자기 방지 백그라운드 서비스가 응답하지 않습니다. 잠시 후 커피잔을 다시 클릭하세요."
-            )
-        case .notPackaged:
-            return localized(
-                zh: "请从“应用程序”文件夹运行 NotchNotes 以使用合盖防休眠功能（应用包内含所需的后台辅助程序）。",
-                en: "Run NotchNotes from the Applications folder to use closed-lid keep-awake mode. The packaged app includes the required background helper.",
-                ko: "덮개를 닫은 상태의 잠자기 방지를 사용하려면 ‘응용 프로그램’ 폴더에서 NotchNotes를 실행하세요. 필요한 백그라운드 보조 프로그램은 앱 번들에 포함되어 있습니다."
-            )
-        case .helperLaunchFailed(let message):
-            return message
-        case .stateVerificationFailed:
-            return localized(
-                zh: "macOS 未能启用合盖防休眠模式，请重试。",
-                en: "macOS didn’t enable closed-lid keep-awake mode. Please try again.",
-                ko: "macOS에서 덮개를 닫은 상태의 잠자기 방지를 켜지 못했습니다. 다시 시도하세요."
-            )
-        }
-    }
-
-    var backgroundPermissionOffTitle: String { localized(zh: "后台运行权限已关闭", en: "Background Permission Turned Off", ko: "백그라운드 실행 권한이 꺼졌습니다") }
-    var backgroundPermissionRestoredTitle: String { localized(zh: "后台运行权限已恢复", en: "Background Permission Restored", ko: "백그라운드 실행 권한이 복구되었습니다") }
-    var keepAwakeEndedTitle: String { localized(zh: "防休眠已中断", en: "Keep-Awake Session Interrupted", ko: "잠자기 방지가 중단되었습니다") }
-    var sleepRecoveryFailedTitle: String { localized(zh: "暂时无法恢复正常休眠", en: "Couldn’t Restore Normal Sleep", ko: "정상 잠자기를 복구할 수 없음") }
-
-    var reviewRestoredPermissionTitle: String { localized(
-        zh: "后台权限已恢复，是否退出便签？",
-        en: "Background permission is back. Quit NotchNotes?",
-        ko: "백그라운드 권한이 복구되었습니다. NotchNotes를 종료할까요?"
-    ) }
-    var reviewRestoredPermissionMessage: String {
-        localized(
-            zh: "macOS 请求退出。选择“继续使用”可保留便签，之后可重新开启咖啡杯。15 秒内未选择将保存并退出。",
-            en: "macOS requested that NotchNotes quit. Choose Continue Using Notes to stay and start the coffee cup again if needed. Notes will be saved and the app will quit in 15 seconds unless you choose.",
-            ko: "macOS에서 NotchNotes 종료를 요청했습니다. ‘계속 사용’을 선택하면 노트를 계속 쓸 수 있고, 필요하면 커피잔을 다시 켤 수 있습니다. 15초 안에 선택하지 않으면 노트를 저장하고 종료합니다."
-        )
-    }
-    var continueUsingNotes: String { localized(zh: "继续使用", en: "Continue Using Notes", ko: "계속 사용") }
-
-    var saveAndQuit: String { localized(zh: "保存并退出", en: "Save and Quit", ko: "저장 후 종료") }
-
-    func revokedCupRequiresRelaunch(needsApproval: Bool) -> String {
-        if needsApproval {
-            return localized(
-                zh: "后台运行权限已关闭，咖啡杯已停止。macOS 可能随后退出便签。请保存并退出；恢复后台权限后，重新打开便签即可使用咖啡杯。",
-                en: "Background permission was turned off and the coffee cup stopped. macOS may close NotchNotes shortly. Save and quit, then reopen NotchNotes after restoring permission to use the cup again.",
-                ko: "백그라운드 실행 권한이 꺼져 커피잔이 멈췄습니다. macOS가 곧 NotchNotes를 종료할 수 있습니다. 저장 후 종료하고, 권한을 복구한 뒤 NotchNotes를 다시 열면 커피잔을 쓸 수 있습니다."
-            )
-        }
-        return localized(
-            zh: "后台权限已恢复。macOS 仍可能请求退出；若出现确认窗口，可选择“继续使用”。也可现在保存并退出，重新打开后再启用咖啡杯。",
-            en: "Background permission is back. macOS may still request that NotchNotes quit. Choose Continue Using Notes if prompted, or save and quit now and reopen to use the coffee cup.",
-            ko: "백그라운드 권한이 복구되었습니다. macOS가 여전히 종료를 요청할 수 있으며, 확인 창이 나타나면 ‘계속 사용’을 선택하세요. 지금 저장 후 종료하고 다시 열어 커피잔을 사용할 수도 있습니다."
-        )
-    }
-
-    var backgroundPermissionRevoked: String {
-        localized(
-            zh: "后台运行权限已关闭，咖啡杯已停止。便签仍可使用。若要恢复防休眠，请在“登录项与扩展”中允许 NotchNotes，然后再点咖啡杯。",
-            en: "Background permission was turned off and the coffee cup stopped. You can still use your notes. To resume keep-awake, allow NotchNotes in Login Items & Extensions, then click the cup.",
-            ko: "백그라운드 실행 권한이 꺼져 커피잔이 멈췄습니다. 노트는 계속 사용할 수 있습니다. 잠자기 방지를 다시 쓰려면 ‘로그인 항목 및 확장 프로그램’에서 NotchNotes를 허용한 후 커피잔을 클릭하세요."
-        )
-    }
-
-    var interruptedCupPermissionRestored: String {
-        localized(
-            zh: "上次防休眠因后台权限关闭而中断。权限现已恢复，需要防休眠时可再次点击咖啡杯。",
-            en: "Your previous keep-awake session ended when background permission was turned off. Permission is available again. Click the cup to start another session.",
-            ko: "이전 잠자기 방지는 백그라운드 권한이 꺼져 중단되었습니다. 이제 권한이 복구되었으니, 필요하면 커피잔을 다시 클릭하세요."
-        )
-    }
-
-    var keepAwakeDisconnectedMessage: String {
-        localized(
-            zh: "防休眠后台服务已断开，本次防休眠已结束并正在恢复系统正常休眠。",
-            en: "The keep-awake helper disconnected. The session has ended and normal sleep is being restored.",
-            ko: "잠자기 방지 백그라운드 서비스와의 연결이 끊겼습니다. 이번 잠자기 방지를 종료하고 정상 잠자기를 복구하는 중입니다."
-        )
-    }
-
-    var sleepRecoveryNeedsApprovalMessage: String {
-        localized(
-            zh: "请在“系统设置 → 通用 → 登录项与扩展”中允许 NotchNotes，以便后台服务恢复系统正常休眠。",
-            en: "Allow NotchNotes in System Settings → General → Login Items & Extensions so its helper can restore normal sleep.",
-            ko: "백그라운드 서비스가 정상 잠자기를 복구할 수 있도록 ‘시스템 설정 → 일반 → 로그인 항목 및 확장 프로그램’에서 NotchNotes를 허용하세요."
-        )
-    }
-
-    var sleepRecoveryRetryingMessage: String {
-        localized(
-            zh: "暂时无法恢复正常休眠，后台服务将继续重试。",
-            en: "Normal sleep couldn’t be restored yet. The background helper will keep trying.",
-            ko: "아직 정상 잠자기를 복구하지 못했습니다. 백그라운드 서비스가 계속 재시도합니다."
-        )
     }
 
     // MARK: - Tabs, Editor & Markdown Toolbar

@@ -1,21 +1,7 @@
 import AppKit
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class PrintSnapshotSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class PrintSnapshotLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -197,8 +183,6 @@ struct PrintShareRenderSnapshots {
         store.updateText(text)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: PrintSnapshotSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: PrintSnapshotLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )

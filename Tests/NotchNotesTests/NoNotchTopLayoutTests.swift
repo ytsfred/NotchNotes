@@ -1,22 +1,8 @@
 import AppKit
 @testable import MarkdownEngine
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class NoNotchSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class NoNotchLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -90,8 +76,6 @@ struct NoNotchTopLayoutTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: NoNotchSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: NoNotchLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )
@@ -163,8 +147,6 @@ struct NoNotchTopLayoutTests {
         store.updateText("# 测试标题\n正文内容")
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: NoNotchSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: NoNotchLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )
@@ -352,8 +334,6 @@ struct NoNotchTopLayoutTests {
         store.updateText("# 测试标题\n正文内容")
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: NoNotchSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: NoNotchLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )
@@ -414,8 +394,6 @@ struct NoNotchTopLayoutTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: NoNotchSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: NoNotchLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )

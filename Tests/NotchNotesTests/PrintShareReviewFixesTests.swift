@@ -1,22 +1,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class ReviewTestSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class ReviewTestLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -265,8 +251,6 @@ struct PrintShareReviewFixesTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: ReviewTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: ReviewTestLaunchAtLoginStub()
         )
         let controller = NotchPanelController(
@@ -407,8 +391,6 @@ struct PrintShareReviewFixesTests {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: ReviewTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: ReviewTestLaunchAtLoginStub()
         )
         settings.language = .chinese
@@ -468,8 +450,6 @@ struct PrintShareReviewFixesTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: ReviewTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: ReviewTestLaunchAtLoginStub()
         )
         let preview = PrintPreviewController(
@@ -525,8 +505,6 @@ struct PrintShareReviewFixesTests {
         noteStore.updateText("# 多屏切换测试")
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: ReviewTestSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: ReviewTestLaunchAtLoginStub()
         )
         let controller = NotchPanelController(

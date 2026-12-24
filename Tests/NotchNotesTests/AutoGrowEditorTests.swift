@@ -1,22 +1,8 @@
 import AppKit
 @testable import MarkdownEngine
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class AutoGrowSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class AutoGrowLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -59,8 +45,6 @@ struct AutoGrowEditorTests {
         store.updateText(initialText)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: AutoGrowSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: AutoGrowLaunchAtLoginStub(),
             systemAppearanceIsDark: mode == .dark
         )

@@ -2,23 +2,9 @@ import AppKit
 import Foundation
 @testable import MarkdownEngine
 import NotchNotesCore
-import SleepGuardCore
 import SwiftUI
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class ReviewFixSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class ReviewFixLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -53,8 +39,6 @@ struct GoalReviewFixesTests {
     private func makeSettings(defaults: UserDefaults) -> AppSettingsStore {
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: ReviewFixSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: ReviewFixLaunchAtLoginStub(),
             systemAppearanceIsDark: true
         )

@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import QuartzCore
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
 
@@ -11,19 +10,6 @@ private final class StubMotionLaunchAtLoginController: LaunchAtLoginControlling 
     func register() throws { status = .enabled }
     func unregister() throws { status = .notRegistered }
     func openApprovalSettings() {}
-}
-
-@MainActor
-private final class StubMotionSystemSleepGuard: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws { isRunning = true }
-    func waitUntilReady() async throws {}
-    func requestStop() { isRunning = false }
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { isRunning = false; return true }
 }
 
 @MainActor
@@ -1072,8 +1058,6 @@ struct RightEdgeDockMotionTests {
         )
         let settingsStore = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: StubMotionSystemSleepGuard(),
-            sleepDisabledState: { false },
             launchAtLoginController: StubMotionLaunchAtLoginController()
         )
         settingsStore.triggerMode = .hover

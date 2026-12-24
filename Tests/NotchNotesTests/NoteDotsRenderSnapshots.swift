@@ -1,21 +1,7 @@
 import AppKit
 import SwiftUI
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class RenderSleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class RenderLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -67,8 +53,6 @@ struct NoteDotsRenderSnapshots {
         store.selectTab(store.tabs[current].id)
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: RenderSleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: RenderLaunchAtLoginStub()
         )
         settings.language = .chinese

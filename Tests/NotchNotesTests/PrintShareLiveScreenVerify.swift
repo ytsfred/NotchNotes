@@ -1,22 +1,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import SleepGuardCore
 import Testing
 @testable import NotchNotes
-
-@MainActor
-private final class LiveVerifySleepGuardStub: SystemSleepGuardControlling {
-    var setupRegistration: SleepHelperRegistration? { nil }
-    func prepareRegistration() async throws {}
-    var onUnexpectedStop: ((SleepGuardFailure?) -> Void)?
-    var requiresApproval = false
-    var isRunning = false
-    func start() throws {}
-    func waitUntilReady() async throws {}
-    func requestStop() {}
-    func resetSleepIfNeeded(includingLegacyState: Bool) async -> Bool { true }
-}
 
 private final class LiveVerifyLaunchAtLoginStub: LaunchAtLoginControlling {
     var canConfigure = false
@@ -85,8 +71,6 @@ struct PrintShareLiveScreenVerify {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: LiveVerifySleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: LiveVerifyLaunchAtLoginStub()
         )
         settings.language = .chinese
@@ -274,8 +258,6 @@ struct PrintShareLiveScreenVerify {
 
         let settings = AppSettingsStore(
             defaults: defaults,
-            systemSleepGuard: LiveVerifySleepGuardStub(),
-            sleepDisabledState: { false },
             launchAtLoginController: LiveVerifyLaunchAtLoginStub()
         )
         settings.language = .chinese
