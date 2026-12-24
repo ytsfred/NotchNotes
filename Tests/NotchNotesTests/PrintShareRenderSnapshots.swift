@@ -117,6 +117,24 @@ struct PrintShareRenderSnapshots {
         return try #require(rep.representation(using: .png, properties: [:]))
     }
 
+    /// Uses SwiftUI ImageRenderer (2x) for pure SwiftUI scenes so shadow Y offsets
+    /// match real WindowServer compositing (AppKit cacheDisplay inverts SwiftUI shadow Y).
+    private func renderSwiftUISnapshot<V: View>(
+        _ view: V,
+        size: CGSize,
+        name: String,
+        in directory: String
+    ) throws {
+        let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height))
+        renderer.scale = 2.0
+        renderer.proposedSize = ProposedViewSize(size)
+        let cgImage = try #require(renderer.cgImage)
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        rep.size = size
+        let data = try #require(rep.representation(using: .png, properties: [:]))
+        try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
+    }
+
     private func renderViewSnapshot<V: View>(
         _ view: V,
         size: CGSize,
@@ -255,18 +273,6 @@ struct PrintShareRenderSnapshots {
                 UnevenRoundedRectangle(bottomLeadingRadius: 11, bottomTrailingRadius: 11)
                     .fill(Color.black)
                     .frame(width: slotWidth, height: slotHeight)
-            } else {
-                // Slim top-center printer mouth on no-notch screen
-                UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10)
-                    .fill(Color.black)
-                    .frame(width: 308, height: 18)
-                    .overlay(alignment: .bottom) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.14))
-                            .frame(width: 268, height: 1.5)
-                            .padding(.bottom, 4)
-                    }
-                    .shadow(color: Color.black.opacity(0.28), radius: 7, y: 3)
             }
 
             PaperSheetView(snapshot: snapshot, width: 270, imageResolver: imageResolver)
@@ -291,7 +297,7 @@ struct PrintShareRenderSnapshots {
         }
         .frame(width: canvas.width, height: canvas.height)
 
-        try renderViewSnapshot(root, size: canvas, name: name, in: directory, appearance: .aqua)
+        try renderSwiftUISnapshot(root, size: canvas, name: name, in: directory)
     }
 
     @Test(.enabled(if: outputDirectory != nil))
@@ -402,6 +408,6 @@ struct PrintShareRenderSnapshots {
             .padding(36)
         }
         .frame(width: 880, height: 540)
-        try renderViewSnapshot(pinnedScene, size: CGSize(width: 880, height: 540), name: "11-钉在桌面-多张纸样示意", in: directory)
+        try renderSwiftUISnapshot(pinnedScene, size: CGSize(width: 880, height: 540), name: "11-钉在桌面-多张纸样示意", in: directory)
     }
 }

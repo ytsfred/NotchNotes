@@ -566,4 +566,150 @@ struct PrintShareTests {
         #expect(!panel.canBecomeKey)
         #expect(!panel.canBecomeMain)
     }
+
+    // MARK: - 7. Downward Shadow Offsets & Slot Retraction After Tear-Off
+
+    @Test func allCALayerShadowsPointDownwardInMacOSCoordinates() throws {
+        let dir = try makeTempDir("ShadowTest")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "NotchNotesTests.Shadows.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            systemSleepGuard: PrintTestSleepGuardStub(),
+            sleepDisabledState: { false },
+            launchAtLoginController: PrintTestLaunchAtLoginStub()
+        )
+        let imageStore = LocalImageStore(baseDirectoryURL: dir)
+        let display = DisplayMetrics(
+            displayID: 1,
+            frame: NSRect(x: -4000, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: -4000, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 185, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+
+        let preview = PrintPreviewController(
+            settingsStore: settings,
+            imageStore: imageStore,
+            allowsWindowPresentation: true,
+            reduceMotionProvider: { true }
+        )
+        defer { preview.dismiss(animated: false) }
+        preview.present(markdown: "# 阴影测试\n验证阴影向下", on: display)
+
+        // Inside isFlipped == true views (layer.isGeometryFlipped == true), macOS WindowServer
+        // casts CALayer.shadowOffset downward when height > 0 (verified on real screen capture).
+        let slotOffset = try #require(preview.slotShadowOffsetForTesting)
+        let sheetOffset = try #require(preview.sheetShadowOffsetForTesting)
+        #expect(slotOffset.height > 0, "Slot CALayer shadow must cast downward in flipped layer (+y), got \(slotOffset)")
+        #expect(sheetOffset.height > 0, "Preview sheet CALayer shadow must cast downward in flipped layer (+y), got \(sheetOffset)")
+
+        let pinnedStore = PinnedPaperStore(baseDirectoryURL: dir)
+        let manager = PinnedPaperManager(
+            store: pinnedStore,
+            settingsStore: settings,
+            imageStore: imageStore,
+            allowsWindowPresentation: true
+        )
+        let pinned = manager.pin(
+            snapshot: PaperSnapshot(markdown: "# 钉纸阴影\n检查向下偏移", style: .warm),
+            on: display,
+            allDisplays: [display]
+        )
+        defer { manager.dismiss(id: pinned.id, animated: false) }
+
+        let offsets = try #require(manager.shadowOffsetsForTesting(id: pinned.id))
+        #expect(offsets.paper.height > 0, "Pinned paper CALayer shadow must cast downward in flipped layer (+y), got \(offsets.paper)")
+        #expect(offsets.closeButton.height > 0, "Close button CALayer shadow must cast downward in flipped layer (+y), got \(offsets.closeButton)")
+    }
+
+    @Test func slotRetractsCompletelyOnNoNotchAndRestoresWidthOnNotchedAfterTearOff() throws {
+        let dir = try makeTempDir("SlotRetract")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "NotchNotesTests.SlotRetract.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            systemSleepGuard: PrintTestSleepGuardStub(),
+            sleepDisabledState: { false },
+            launchAtLoginController: PrintTestLaunchAtLoginStub()
+        )
+        let imageStore = LocalImageStore(baseDirectoryURL: dir)
+
+        let noNotch = DisplayMetrics(
+            displayID: 2,
+            frame: NSRect(x: -5000, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: -5000, y: 0, width: 1920, height: 1056),
+            measuredNotchSize: .zero,
+            isBuiltIn: false,
+            isMain: false
+        )
+        let notched = DisplayMetrics(
+            displayID: 1,
+            frame: NSRect(x: -5000, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: -5000, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 185, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+
+        // No-notch screen: after settling, slot must retract to height 0 and opacity 0
+        do {
+            let preview = PrintPreviewController(
+                settingsStore: settings,
+                imageStore: imageStore,
+                allowsWindowPresentation: true,
+                reduceMotionProvider: { false }
+            )
+            defer { preview.dismiss(animated: false) }
+            preview.present(markdown: "# 无刘海屏\n落定后出纸口应完全收走", on: noNotch, initialDelay: 60)
+            // Step full feed + pause + tear
+            preview.stepMotionForTesting(dt: 0) // ensure idle before start
+            var steps = 0
+            while preview.motion?.phase != .settled && steps < 400 {
+                if preview.motion?.phase == .idle {
+                    preview.startMotionForTesting()
+                }
+                preview.stepMotionForTesting(dt: 1.0 / 60.0)
+                steps += 1
+            }
+            #expect(preview.motion?.phase == .settled)
+            #expect(preview.isActionBarVisibleForTesting)
+            let pillFrame = try #require(preview.slotPillFrameForTesting)
+            let pillOpacity = try #require(preview.slotPillOpacityForTesting)
+            #expect(pillFrame.height == 0)
+            #expect(pillOpacity == 0)
+        }
+
+        // Notched screen: after settling, slot restores original physical notch width & height
+        do {
+            let preview = PrintPreviewController(
+                settingsStore: settings,
+                imageStore: imageStore,
+                allowsWindowPresentation: true,
+                reduceMotionProvider: { false }
+            )
+            defer { preview.dismiss(animated: false) }
+            preview.present(markdown: "# 刘海屏\n落定后出纸口恢复原宽", on: notched, initialDelay: 60)
+            var steps = 0
+            while preview.motion?.phase != .settled && steps < 400 {
+                if preview.motion?.phase == .idle {
+                    preview.startMotionForTesting()
+                }
+                preview.stepMotionForTesting(dt: 1.0 / 60.0)
+                steps += 1
+            }
+            #expect(preview.motion?.phase == .settled)
+            #expect(preview.isActionBarVisibleForTesting)
+            let pillFrame = try #require(preview.slotPillFrameForTesting)
+            #expect(pillFrame.width == 185)
+            #expect(pillFrame.height == 32)
+        }
+    }
 }

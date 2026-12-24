@@ -451,30 +451,43 @@ enum PrintPaperExporter {
     static let defaultPaperWidth: CGFloat = PaperSheetView.defaultWidth
     static let exportMargin: CGFloat = 24
     static let exportScale: CGFloat = 2.0
+    /// Hard pixel budget for exported images so ultra-long notes uniformly lower scale
+    /// rather than truncating content or exhausting memory.
+    static let maxExportPixels: Int = 16_000_000
+    static let maxExportPixelDimension: Int = 12_000
 
-    struct RenderedExport {
+    struct RenderedExport: @unchecked Sendable {
         let pngData: Data
         let nsImage: NSImage
         let pixelSize: CGSize
         let pointSize: CGSize
     }
 
+    /// Strict image lookup: if an explicit assetID or filePath exists, never fall back
+    /// to another image sharing the same displayName.
     static func imageResolver(imageStore: LocalImageStore?) -> (PaperImageReference) -> NSImage? {
         return { ref in
-            if let imageStore {
-                let request = EmbeddedImageRequest(name: ref.displayName, id: ref.assetID)
-                if let img = imageStore.image(for: request) {
-                    return img
-                }
+            if let assetID = ref.assetID, !assetID.isEmpty {
+                guard let imageStore else { return nil }
+                return imageStore.image(for: EmbeddedImageRequest(name: assetID, id: assetID))
             }
-            if let filePath = ref.filePath {
+            if let filePath = ref.filePath, !filePath.isEmpty {
                 let expanded = (filePath as NSString).expandingTildeInPath
-                if FileManager.default.fileExists(atPath: expanded) {
-                    return NSImage(contentsOfFile: expanded)
-                }
+                guard FileManager.default.fileExists(atPath: expanded) else { return nil }
+                return NSImage(contentsOfFile: expanded)
             }
-            return nil
+            guard let imageStore else { return nil }
+            return imageStore.image(for: EmbeddedImageRequest(name: ref.displayName, id: nil))
         }
+    }
+
+    static func effectiveScale(for pointSize: CGSize, requestedScale: CGFloat = exportScale) -> CGFloat {
+        let w = max(pointSize.width, 1)
+        let h = max(pointSize.height, 1)
+        let maxDimScale = CGFloat(maxExportPixelDimension) / max(w, h)
+        let maxAreaScale = sqrt(CGFloat(maxExportPixels) / (w * h))
+        let resolved = min(requestedScale, maxDimScale, maxAreaScale)
+        return max(min(resolved, requestedScale), 0.5)
     }
 
     /// Measures the exact unconstrained height of a `PaperSheetView` at the given width.
@@ -491,8 +504,8 @@ enum PrintPaperExporter {
         return max(ceil(fitting.height), 96)
     }
 
-    /// Renders the complete untruncated paper at exact 2x resolution onto an opaque soft-matte margin
-    /// with realistic drop shadows, ensuring zero alpha channel so pasting into WeChat never shows black edges.
+    /// Renders the complete untruncated paper at up to 2x resolution (uniformly lowered when exceeding pixel budget)
+    /// onto an opaque soft-matte margin with realistic drop shadows, ensuring zero alpha channel so pasting into WeChat never shows black edges.
     static func renderExport(
         snapshot: PaperSnapshot,
         paperWidth: CGFloat = defaultPaperWidth,
@@ -500,11 +513,61 @@ enum PrintPaperExporter {
         scale: CGFloat = exportScale,
         imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
     ) -> RenderedExport? {
+        guard let rendered = renderCGImageOnMainActor(
+            snapshot: snapshot,
+            paperWidth: paperWidth,
+            margin: margin,
+            requestedScale: scale,
+            imageResolver: imageResolver
+        ) else {
+            return nil
+        }
+        return Self.encodeOpaquePNG(
+            cgImage: rendered.cgImage,
+            pointSize: rendered.pointSize,
+            backdropColor: snapshot.style.exportBackdropNSColor
+        )
+    }
+
+    /// Renders SwiftUI view on `@MainActor`, then performs opaque compositing + PNG encoding
+    /// on a background worker thread so ultra-long notes never block the UI thread.
+    static func renderExportAsync(
+        snapshot: PaperSnapshot,
+        paperWidth: CGFloat = defaultPaperWidth,
+        margin: CGFloat = exportMargin,
+        scale: CGFloat = exportScale,
+        imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
+    ) async -> RenderedExport? {
+        guard let rendered = renderCGImageOnMainActor(
+            snapshot: snapshot,
+            paperWidth: paperWidth,
+            margin: margin,
+            requestedScale: scale,
+            imageResolver: imageResolver
+        ) else {
+            return nil
+        }
+        let cgImage = rendered.cgImage
+        let pointSize = rendered.pointSize
+        let backdrop = snapshot.style.exportBackdropNSColor
+        return await Task.detached(priority: .userInitiated) {
+            Self.encodeOpaquePNG(cgImage: cgImage, pointSize: pointSize, backdropColor: backdrop)
+        }.value
+    }
+
+    private static func renderCGImageOnMainActor(
+        snapshot: PaperSnapshot,
+        paperWidth: CGFloat,
+        margin: CGFloat,
+        requestedScale: CGFloat,
+        imageResolver: @escaping (PaperImageReference) -> NSImage?
+    ) -> (cgImage: CGImage, pointSize: CGSize)? {
         let paperHeight = measurePaperHeight(snapshot: snapshot, width: paperWidth, imageResolver: imageResolver)
         let totalPointSize = CGSize(
             width: paperWidth + margin * 2,
             height: paperHeight + margin * 2
         )
+        let resolvedScale = effectiveScale(for: totalPointSize, requestedScale: requestedScale)
 
         let exportView = ZStack {
             snapshot.style.exportBackdropColor
@@ -517,14 +580,19 @@ enum PrintPaperExporter {
         .environment(\.colorScheme, snapshot.style == .ink ? .dark : .light)
 
         let renderer = ImageRenderer(content: exportView)
-        renderer.scale = scale
+        renderer.scale = resolvedScale
         renderer.proposedSize = ProposedViewSize(totalPointSize)
         renderer.isOpaque = true
 
         guard let renderedCG = renderer.cgImage else { return nil }
+        return (renderedCG, totalPointSize)
+    }
 
-        // Guarantee an opaque RGB CGImage (alphaInfo = .noneSkipLast) with zero transparency
-        // so WeChat / JPEG encoders can never produce black edges.
+    nonisolated private static func encodeOpaquePNG(
+        cgImage renderedCG: CGImage,
+        pointSize totalPointSize: CGSize,
+        backdropColor: NSColor
+    ) -> RenderedExport? {
         let pixelWidth = renderedCG.width
         let pixelHeight = renderedCG.height
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -540,7 +608,7 @@ enum PrintPaperExporter {
             return nil
         }
 
-        let backdrop = snapshot.style.exportBackdropNSColor.usingColorSpace(.sRGB) ?? .white
+        let backdrop = backdropColor.usingColorSpace(.sRGB) ?? .white
         ctx.setFillColor(backdrop.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
         ctx.draw(renderedCG, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
@@ -575,11 +643,15 @@ enum PrintPaperExporter {
         return wrotePNG
     }
 
+    static var temporaryShareDirectoryURL: URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotchNotesShares", isDirectory: true)
+    }
+
     /// Writes the rendered PNG to a temporary file URL suitable for `NSSharingServicePicker`
     /// (AirDrop, WeChat, Mail, Messages, etc.).
     static func writeTemporaryPNG(_ export: RenderedExport, prefix: String = "NotchNotes") -> URL? {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NotchNotesShares", isDirectory: true)
+        let dir = temporaryShareDirectoryURL
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let stamp = Int(Date().timeIntervalSince1970)
         let url = dir.appendingPathComponent("\(prefix)-\(stamp)-\(UUID().uuidString.prefix(6)).png")
@@ -588,6 +660,29 @@ enum PrintPaperExporter {
             return url
         } catch {
             return nil
+        }
+    }
+
+    /// Cleans up orphaned temporary share PNG files older than `olderThan` seconds.
+    static func cleanupStaleTemporaryShares(
+        olderThan maxAge: TimeInterval = 3600,
+        in directory: URL? = nil
+    ) {
+        let dir = directory ?? temporaryShareDirectoryURL
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-maxAge)
+        for item in items {
+            let values = try? item.resourceValues(forKeys: [.contentModificationDateKey])
+            if let modDate = values?.contentModificationDate, modDate < cutoff {
+                try? fm.removeItem(at: item)
+            }
         }
     }
 

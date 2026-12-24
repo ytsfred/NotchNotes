@@ -1009,6 +1009,22 @@ struct AppStrings: Sendable {
         localized(zh: "钉住了，可以拖着走", en: "Pinned — drag anywhere", ko: "고정됨 — 드래그하여 이동")
     }
 
+    var toastCopyFailed: String {
+        localized(zh: "复制图片失败", en: "Failed to Copy Image", ko: "이미지 복사 실패")
+    }
+
+    var toastSaveFailed: String {
+        localized(zh: "保存图片失败", en: "Failed to Save Image", ko: "이미지 저장 실패")
+    }
+
+    var toastShareFailed: String {
+        localized(zh: "分享失败", en: "Sharing Failed", ko: "공유 실패")
+    }
+
+    var toastPinFailed: String {
+        localized(zh: "钉在桌面失败，请检查存储权限", en: "Couldn’t Pin to Desktop", ko: "바탕화면 고정 실패")
+    }
+
     func paperStyleTitle(_ style: PaperStyle) -> String {
         switch style {
         case .receipt:

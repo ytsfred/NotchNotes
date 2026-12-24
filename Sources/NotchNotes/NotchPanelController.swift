@@ -1092,6 +1092,21 @@ final class NotchPanelController: NSObject {
         store.onStorageDirectoryChanged = { [weak imageStore] newDirectory in
             imageStore?.updateBaseDirectory(newDirectory)
         }
+        store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
+            guard let self else { return }
+            self.printPreviewController.dismiss(animated: false)
+            self.pinnedPaperManager.closeAllWindowsWithoutDeleting()
+            switch switchResult {
+            case let .migratedCurrentNotes(directoryURL, _):
+                self.pinnedPaperStore.migrateAndRebind(to: directoryURL)
+            case let .loadedExistingNotes(directoryURL, _, _),
+                 let .unchanged(directoryURL):
+                self.pinnedPaperStore.rebind(to: directoryURL)
+            }
+            if self.startsEventMonitoring {
+                self.pinnedPaperManager.restoreAll(in: self.currentDisplays())
+            }
+        }
         slashPopupController.isDrawerExpanded = { [weak self] in
             self?.isExpanded == true
         }
@@ -1110,11 +1125,12 @@ final class NotchPanelController: NSObject {
         if startsEventMonitoring {
             focusOverlay = FocusOverlayController(timer: focusTimer) { [settingsStore] in settingsStore.strings }
             settingsStore.startObservingSystemAppearance()
+            PrintPaperExporter.cleanupStaleTemporaryShares()
             pinnedPaperManager.restoreAll(in: currentDisplays())
         }
         printPreviewController.onPinRequested = { [weak self] snapshot, display, origin in
             guard let self else { return }
-            self.pinnedPaperManager.pin(
+            _ = try self.pinnedPaperManager.pinOrThrow(
                 snapshot: snapshot,
                 on: display,
                 suggestedScreenOrigin: origin,
@@ -1272,6 +1288,9 @@ final class NotchPanelController: NSObject {
     }
 
     private func toggle(animated: Bool, onDisplay display: DisplayMetrics?) {
+        if printPreviewController.isPresenting {
+            printPreviewController.dismiss(animated: false)
+        }
         if isRightEdgeDocked {
             if isRightEdgeRevealed && drawerPanel.allowsKeyActivation {
                 hideEdgeDockedPanel(animated: animated, returnFocus: true)
@@ -1319,6 +1338,9 @@ final class NotchPanelController: NSObject {
     }
 
     func setPinned(_ pinned: Bool, animated: Bool = true) {
+        if printPreviewController.isPresenting {
+            printPreviewController.dismiss(animated: false)
+        }
         guard drawerState.isPinned != pinned || (!pinned && isRightEdgeDocked) else { return }
         drawerState.highlightedNoteID = nil
 
@@ -4472,6 +4494,9 @@ final class NotchPanelController: NSObject {
     private func handleScreenParametersChanged() {
         refreshCachedDisplays()
         invalidatePendingFullScreenChecks()
+        let latestDisplays = currentDisplays()
+        printPreviewController.handleDisplaysChanged(latestDisplays)
+        pinnedPaperManager.reclampAllWindows(in: latestDisplays)
         if isRightEdgeDocked {
             cancelEdgeHoverEnter()
             cancelEdgeCollapse()

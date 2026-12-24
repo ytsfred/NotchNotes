@@ -10,6 +10,7 @@ final class NoteStore: ObservableObject {
     @Published private(set) var isUsingCustomStorageDirectory: Bool
 
     var onStorageDirectoryChanged: ((URL) -> Void)?
+    var onStorageDirectorySwitched: ((StorageDirectorySwitchResult, URL?) -> Void)?
 
     private static let saveDelay: TimeInterval = 0.35
 
@@ -392,6 +393,7 @@ final class NoteStore: ObservableObject {
         }
 
         onStorageDirectoryChanged?(validatedDirectory)
+        onStorageDirectorySwitched?(switchResult, previousDirectoryURL)
         return switchResult
     }
 
