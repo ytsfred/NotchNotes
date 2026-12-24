@@ -181,6 +181,16 @@ final class EditorInteractionState: ObservableObject {
 
     func requestFocus(searchingIn rootView: NSView?) {
         refreshTextView(searchingIn: rootView)
+        if let textView, let window = textView.window, window.isVisible {
+            guard window.canBecomeKey else {
+                cancelPendingFocus()
+                return
+            }
+            focusEditor()
+            if window.firstResponder === textView {
+                return
+            }
+        }
         pendingFocus = true
         focusAttemptsRemaining = 8
 
@@ -456,10 +466,13 @@ final class EditorInteractionState: ObservableObject {
         focusAttemptsRemaining = 0
         if let window = textView.window {
             if window.isVisible {
+                guard window.canBecomeKey else { return }
                 if !window.styleMask.contains(.nonactivatingPanel) { NSApp.activate(ignoringOtherApps: true) }
                 window.makeKeyAndOrderFront(nil)
             }
-            window.makeFirstResponder(textView)
+            if window.firstResponder !== textView {
+                window.makeFirstResponder(textView)
+            }
         }
     }
 
