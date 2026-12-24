@@ -354,21 +354,25 @@ struct NotchPanelActivationTests {
 
     @Test
     func firstHoverAfterSpaceChangeOpensWhetherEnteringOrAlreadyInside() throws {
-        let context = try makeIsolatedController()
-        defer { context.cleanup() }
-        let controller = context.controller
         let screen = try #require(NotchGeometry.targetScreen())
         let inside = NSPoint(x: screen.frame.midX, y: screen.frame.maxY - 1)
         let outside = NSPoint(x: screen.frame.minX, y: screen.frame.midY)
+        var pointer = outside
+        let context = try makeIsolatedController(pointerLocationProvider: { pointer })
+        defer { context.cleanup() }
+        let controller = context.controller
 
+        pointer = outside
         controller.handleMouseLocation(outside, pressedMouseButtons: 0)
         controller.activeSpaceChanged()
+        pointer = inside
         controller.handleMouseLocation(inside, pressedMouseButtons: 0)
         #expect(controller.isExpanded)
         #expect(!controller.drawerPanel.allowsKeyActivation)
 
         controller.activeSpaceChanged()
         #expect(!controller.isExpanded)
+        pointer = inside
         controller.handleMouseLocation(inside, pressedMouseButtons: 0)
         #expect(controller.isExpanded)
         #expect(!controller.drawerPanel.allowsKeyActivation)
@@ -376,18 +380,22 @@ struct NotchPanelActivationTests {
 
     @Test
     func explicitDismissalStillRequiresExitingBeforeAnotherHover() throws {
-        let context = try makeIsolatedController()
-        defer { context.cleanup() }
-        let controller = context.controller
         let screen = try #require(NotchGeometry.targetScreen())
         let inside = NSPoint(x: screen.frame.midX, y: screen.frame.maxY - 1)
         let outside = NSPoint(x: screen.frame.minX, y: screen.frame.midY)
+        var pointer = inside
+        let context = try makeIsolatedController(pointerLocationProvider: { pointer })
+        defer { context.cleanup() }
+        let controller = context.controller
 
+        pointer = inside
         controller.handleMouseLocation(inside, pressedMouseButtons: 0)
         controller.collapse(animated: false)
         controller.handleMouseLocation(inside, pressedMouseButtons: 0)
         #expect(!controller.isExpanded)
+        pointer = outside
         controller.handleMouseLocation(outside, pressedMouseButtons: 0)
+        pointer = inside
         controller.handleMouseLocation(inside, pressedMouseButtons: 1)
         #expect(!controller.isExpanded)
         controller.handleMouseLocation(inside, pressedMouseButtons: 0)
@@ -768,7 +776,7 @@ struct NotchPanelActivationTests {
         #expect(abs(controller.currentDrawerFrame.height - NotchPanelController.floatingMinHeight) <= 1)
 
         // Pointer leaving, Space change, and Escape must keep the pinned floating window open.
-        controller.handleMouseLocation(NSPoint(x: -500, y: -500))
+        controller.handleMouseLocation(NSPoint(x: -500, y: -500), pressedMouseButtons: 0)
         controller.activeSpaceChanged()
         #expect(controller.handleDrawerEscape())
         try await Task.sleep(for: .milliseconds(260))
@@ -1362,7 +1370,8 @@ struct NotchPanelActivationTests {
 
     private func makeIsolatedController(
         triggerMode: TriggerMode = .hover,
-        pointerLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        pointerLocationProvider: (() -> NSPoint)? = nil,
+        pressedMouseButtonsProvider: @escaping () -> Int = { 0 },
         displays: [DisplayMetrics]? = nil,
         fullScreenChecker: ((CGDirectDisplayID) -> Bool)? = nil
     ) throws -> (
@@ -1391,6 +1400,12 @@ struct NotchPanelActivationTests {
         let fileShelfStore = FileShelfStore(defaults: defaults)
         let editorInteractionState = EditorInteractionState()
         let slashSession = SlashCommandSession()
+        let resolvedPointerLocationProvider: () -> NSPoint = pointerLocationProvider ?? {
+            if let frame = displays?.first?.frame ?? NotchGeometry.targetScreen()?.frame {
+                return NSPoint(x: frame.midX, y: frame.midY)
+            }
+            return .zero
+        }
         let controller = NotchPanelController(
             store: store,
             settingsStore: settingsStore,
@@ -1399,7 +1414,8 @@ struct NotchPanelActivationTests {
             slashSession: slashSession,
             startsIPCServer: false,
             startsEventMonitoring: false,
-            pointerLocationProvider: pointerLocationProvider,
+            pointerLocationProvider: resolvedPointerLocationProvider,
+            pressedMouseButtonsProvider: pressedMouseButtonsProvider,
             displaysProvider: displays.map { fixed in { fixed } } ?? { NSScreen.screens.compactMap(\.displayMetrics) },
             fullScreenChecker: fullScreenChecker
         )

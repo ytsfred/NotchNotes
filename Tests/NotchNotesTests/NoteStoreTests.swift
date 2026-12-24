@@ -44,8 +44,14 @@ final class NoteStoreTests: XCTestCase {
         defer { environment.cleanUp() }
         let store = NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL)
         let settings = AppSettingsStore(defaults: environment.defaults, sleepDisabledState: { false })
-        let controller = NotchPanelController(store: store, settingsStore: settings,
-            fileShelfStore: FileShelfStore(defaults: environment.defaults), startsEventMonitoring: false)
+        let controller = NotchPanelController(
+            store: store,
+            settingsStore: settings,
+            fileShelfStore: FileShelfStore(defaults: environment.defaults),
+            startsEventMonitoring: false,
+            pointerLocationProvider: { .zero },
+            pressedMouseButtonsProvider: { 0 }
+        )
         store.updateText("Before permission change")
         settings.onRevocationNotice?()
         XCTAssertEqual(NoteStore(defaults: environment.defaults, archiveURL: environment.archiveURL).text, "Before permission change")

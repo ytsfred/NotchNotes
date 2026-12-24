@@ -642,4 +642,78 @@ struct NotchIdlePowerV2Tests {
         await waitUntil { !hc.isExpanded }
         #expect(!hc.isExpanded, "Coalesced trailing mouseMoved must deliver the final resting position")
     }
+
+    @Test func switchingToMenuBarWhileMouseDownStopsPollingTimerImmediately() throws {
+        let env = try makeEnv(triggerMode: .hover)
+        defer { env.cleanup() }
+        let c = env.controller
+
+        let mid = NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY)
+        env.setPointer(mid)
+        env.setPressedButtons(1)
+        c.handleGlobalMouseDownForTesting(at: mid, timestamp: env.currentUptime())
+        #expect(c.isMousePollingTimerActive)
+
+        // Switching to .menuBar while collapsed must stop polling synchronously during the setting change.
+        env.settings.triggerMode = .menuBar
+        #expect(!c.isMousePollingTimerActive, "Switching to .menuBar while collapsed must stop mousePollingTimer immediately")
+        #expect(!c.isNotchGlobalMouseMovedMonitorActive)
+        #expect(!c.isNotchLocalMouseMovedMonitorActive)
+    }
+
+    @Test func resignActiveUsesInjectedPointerInsteadOfRealMouse() async throws {
+        let env = try makeEnv(triggerMode: .hover)
+        defer { env.cleanup() }
+        let c = env.controller
+
+        // Open passive hover preview on the virtual off-screen display at (-24000, -24000).
+        env.movePointer(to: env.hotCenter(on: env.builtIn))
+        #expect(c.isExpanded)
+        #expect(!c.drawerPanel.allowsKeyActivation)
+
+        // Place injected pointer INSIDE the expanded drawer (real physical cursor is far away at >= 0).
+        let insideDrawer = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY)
+        env.setPointer(insideDrawer)
+        c.handleApplicationDidResignActiveForTesting()
+
+        // Wait past the 220ms leave grace: if resignActive read real NSEvent.mouseLocation (outside),
+        // it would wrongly schedule and trigger collapse; using pointerLocationProvider keeps it open.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(c.isExpanded, "applicationDidResignActive must evaluate injected pointerLocationProvider, not real NSEvent.mouseLocation")
+
+        // Moving injected pointer outside and resigning active schedules collapse cleanly.
+        env.setPointer(NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY))
+        c.handleApplicationDidResignActiveForTesting()
+        await waitUntil { !c.isExpanded }
+        #expect(!c.isExpanded)
+    }
+
+    @Test func openingClickPollingTimerStopsAfterConfirmationOrTimeout() throws {
+        let env = try makeEnv(triggerMode: .click)
+        defer { env.cleanup() }
+        let c = env.controller
+        let hot = env.hotCenter(on: env.builtIn)
+        let dummyTimer = Timer(timeInterval: 1, repeats: false) { _ in }
+
+        // 1. Timeout path (> 0.90s without confirmation) clears pendingOpeningClick and stops timer.
+        env.setPointer(hot)
+        env.setPressedButtons(0)
+        #expect(c.handleTriggerClick(at: hot, timestamp: env.currentUptime()))
+        #expect(c.isExpanded)
+        #expect(c.isMousePollingTimerActive)
+        env.advanceUptime(0.95)
+        c.mousePollingTick(dummyTimer)
+        #expect(!c.isMousePollingTimerActive, "Unconfirmed opening click must stop polling after 0.90s timeout")
+
+        // 2. Confirmed-at-notch path stops timer immediately on next tick.
+        c.collapse(animated: false)
+        env.advanceUptime(1.0)
+        let t2 = env.currentUptime()
+        #expect(c.handleTriggerClick(at: hot, timestamp: t2))
+        #expect(c.isMousePollingTimerActive)
+        c.recordOpeningPresentation(atNotch: true, timestamp: t2, sampledAt: t2 + 0.15)
+        env.advanceUptime(0.15)
+        c.mousePollingTick(dummyTimer)
+        #expect(!c.isMousePollingTimerActive, "Confirmed opening click must stop polling")
+    }
 }

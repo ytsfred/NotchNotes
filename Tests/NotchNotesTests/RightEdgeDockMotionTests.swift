@@ -1053,7 +1053,8 @@ struct RightEdgeDockMotionTests {
     private func makeController(
         displays: [DisplayMetrics]? = nil,
         displaysProvider: (() -> [DisplayMetrics])? = nil,
-        pointerLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        pointerLocationProvider: (() -> NSPoint)? = nil,
+        pressedMouseButtonsProvider: @escaping () -> Int = { 0 },
         fullScreenChecker: ((CGDirectDisplayID) -> Bool)? = nil
     ) throws -> (
         controller: NotchPanelController,
@@ -1080,6 +1081,12 @@ struct RightEdgeDockMotionTests {
         let resolvedDisplaysProvider: () -> [DisplayMetrics] = displaysProvider
             ?? displays.map { fixed in { fixed } }
             ?? { NSScreen.screens.compactMap(\.displayMetrics) }
+        let resolvedPointerLocationProvider: () -> NSPoint = pointerLocationProvider ?? {
+            if let frame = resolvedDisplaysProvider().first?.frame ?? NotchGeometry.targetScreen()?.frame {
+                return NSPoint(x: frame.midX, y: frame.midY)
+            }
+            return .zero
+        }
 
         let controller = NotchPanelController(
             store: store,
@@ -1089,7 +1096,8 @@ struct RightEdgeDockMotionTests {
             slashSession: SlashCommandSession(),
             startsIPCServer: false,
             startsEventMonitoring: false,
-            pointerLocationProvider: pointerLocationProvider,
+            pointerLocationProvider: resolvedPointerLocationProvider,
+            pressedMouseButtonsProvider: pressedMouseButtonsProvider,
             displaysProvider: resolvedDisplaysProvider,
             fullScreenChecker: fullScreenChecker
         )

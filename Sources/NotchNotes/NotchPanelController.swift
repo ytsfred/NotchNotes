@@ -3884,16 +3884,17 @@ final class NotchPanelController: NSObject {
     }
 
     // SwiftUI drop highlighting is presentation state, not a drag lifetime.
-    private var shouldRunMousePollingTimer: Bool {
+    private func shouldRunMousePollingTimer(triggerMode: TriggerMode? = nil) -> Bool {
         guard startsEventMonitoring, !isRightEdgeDocked else { return false }
         if isRevealedForFileDrag { return true }
         if isExpanded && !isPinned && fullScreenSource != nil && drawerPanel.isVisible { return true }
         if pendingOpeningClick?.confirmedAtNotch == false { return true }
-        return (isExpanded || settingsStore.triggerMode != .menuBar) && pressedMouseButtonsProvider() & 1 != 0
+        let effectiveMode = triggerMode ?? settingsStore.triggerMode
+        return (isExpanded || effectiveMode != .menuBar) && pressedMouseButtonsProvider() & 1 != 0
     }
 
-    private func syncMousePollingState() {
-        if shouldRunMousePollingTimer {
+    private func syncMousePollingState(triggerMode: TriggerMode? = nil) {
+        if shouldRunMousePollingTimer(triggerMode: triggerMode) {
             startMousePolling()
         } else {
             stopMousePolling()
@@ -3937,7 +3938,7 @@ final class NotchPanelController: NSObject {
     }
 
     private func syncNotchIdleMonitoring(triggerMode: TriggerMode? = nil) {
-        syncMousePollingState()
+        syncMousePollingState(triggerMode: triggerMode)
         syncNotchMouseMovedMonitoring(triggerMode: triggerMode)
     }
 
@@ -4984,7 +4985,7 @@ final class NotchPanelController: NSObject {
             return
         }
         if isExpanded {
-            handleMouseLocation(NSEvent.mouseLocation)
+            handleMouseLocation(pointerLocationProvider(), pressedMouseButtons: pressedMouseButtonsProvider())
         }
     }
 

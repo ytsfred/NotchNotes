@@ -372,7 +372,9 @@ final class AppearanceThemeTests: XCTestCase {
             settingsStore: settings,
             fileShelfStore: FileShelfStore(defaults: defaults),
             startsIPCServer: false,
-            startsEventMonitoring: false
+            startsEventMonitoring: false,
+            pointerLocationProvider: { .zero },
+            pressedMouseButtonsProvider: { 0 }
         )
         return ControllerFixture(controller: controller, settings: settings) {
             controller.flush()

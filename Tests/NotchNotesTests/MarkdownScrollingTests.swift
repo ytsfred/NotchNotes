@@ -31,7 +31,16 @@ final class MarkdownScrollingTests: XCTestCase {
         - [ ]  文文文文文文文文（`other + /example1`）
         - [ ]  文文文文
         """)
-        let controller = NotchPanelController(store: store, settingsStore: AppSettingsStore(defaults: defaults), fileShelfStore: FileShelfStore(defaults: defaults), startsIPCServer: false, startsEventMonitoring: false)
+        let defaultPointer = NotchGeometry.targetScreen().map { NSPoint(x: $0.frame.midX, y: $0.frame.midY) } ?? .zero
+        let controller = NotchPanelController(
+            store: store,
+            settingsStore: AppSettingsStore(defaults: defaults),
+            fileShelfStore: FileShelfStore(defaults: defaults),
+            startsIPCServer: false,
+            startsEventMonitoring: false,
+            pointerLocationProvider: { defaultPointer },
+            pressedMouseButtonsProvider: { 0 }
+        )
         defer { controller.collapse(animated: false); controller.flush() }
         controller.expand(animated: false, activate: false)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
