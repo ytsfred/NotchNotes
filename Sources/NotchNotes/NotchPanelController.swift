@@ -1154,6 +1154,11 @@ final class NotchPanelController: NSObject {
         store.onStorageDirectoryChanged = { [weak imageStore] newDirectory in
             imageStore?.updateBaseDirectory(newDirectory)
         }
+        store.onWillSwitchStorageDirectory = { [weak self] in
+            guard let self else { return }
+            self.drawerState.commitPendingTodayEditsIfNeeded()
+            try self.goalStore.ensurePersistedBeforeSwitch()
+        }
         store.onWillMigrateStorageDirectory = { [weak self] _, destinationDirectory in
             self?.drawerState.commitPendingTodayEditsIfNeeded()
             try self?.pinnedPaperStore.prepareMigration(to: destinationDirectory)
@@ -1162,6 +1167,9 @@ final class NotchPanelController: NSObject {
         store.onWillMigrateMemoryOnlyStorageDirectory = { [weak self] destinationDirectory in
             self?.drawerState.commitPendingTodayEditsIfNeeded()
             try self?.goalStore.prepareMigration(to: destinationDirectory, memoryOnly: true)
+        }
+        store.onStorageDirectorySwitchFailed = { [weak self] in
+            self?.goalStore.notifySwitchAborted()
         }
         store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
             guard let self else { return }

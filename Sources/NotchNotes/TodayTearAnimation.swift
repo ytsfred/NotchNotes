@@ -324,6 +324,9 @@ final class TodayAnimationCoordinator: ObservableObject {
     @Published private(set) var reducedMotionFadingHero: ReducedMotionFadingHeroVisual?
     @Published private(set) var isHoldingHeroSlot: Bool = false
     @Published private(set) var holdingHeroSlotHeight: CGFloat = 0
+    /// When the next todo to promote into Hero is actively being edited/composed, promotion is
+    /// deferred until editing ends so its `GoalRowNSTextView`, selection, and IME stay intact.
+    @Published private(set) var deferredPromotionTodoID: UUID?
 
     /// Optional deterministic time override (in seconds since animation start) used only
     /// by visual tests / screenshot harnesses to inspect exact mid-tear frames.
@@ -332,6 +335,10 @@ final class TodayAnimationCoordinator: ObservableObject {
     /// Optional frame timestamp sink for live real-screen FPS verification.
     var onOverlayFrameRendered: ((CFTimeInterval) -> Void)?
 
+    /// Queried right before promoting a secondary row into Hero so active editing/IME is never torn down.
+    var isTodoBeingEdited: ((UUID) -> Bool)?
+
+    private weak var deferredPromotionGoalStore: GoalStore?
     private var promotionGeneration = 0
     private var scheduledTasks: [Task<Void, Never>] = []
 
@@ -397,22 +404,14 @@ final class TodayAnimationCoordinator: ObservableObject {
         let promoteTask = Task { @MainActor [weak self, weak goalStore] in
             try? await Task.sleep(nanoseconds: promoteDelayNs)
             guard !Task.isCancelled, let self, self.promotionGeneration == gen else { return }
-            self.isHoldingHeroSlot = false
-            self.holdingHeroSlotHeight = 0
-            if let nextHero = goalStore?.heroTodo {
-                let promoID = UUID()
-                self.activeHeroPromotion = HeroPromotionVisual(
-                    id: promoID,
-                    todoID: nextHero.id,
-                    startTime: Date()
-                )
-                let promoEndNs = UInt64((self.config.promotionTotalDuration + 0.05) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: promoEndNs)
-                guard !Task.isCancelled else { return }
-                if self.activeHeroPromotion?.id == promoID {
-                    self.activeHeroPromotion = nil
-                }
+            if let nextHero = goalStore?.heroTodo, self.isTodoBeingEdited?(nextHero.id) == true {
+                // Keep the torn paper falling away while keeping the edited secondary row mounted
+                // untouched in its existing NSTextView until editing ends.
+                self.deferredPromotionTodoID = nextHero.id
+                self.deferredPromotionGoalStore = goalStore
+                return
             }
+            self.finishHeroSlotHoldAndPromote(nextHero: goalStore?.heroTodo)
         }
         scheduledTasks.append(promoteTask)
 
@@ -474,6 +473,41 @@ final class TodayAnimationCoordinator: ObservableObject {
         scheduledTasks.append(task)
     }
 
+    func resumeDeferredPromotionIfNeeded(endedTodoID: UUID? = nil) {
+        guard let deferredID = deferredPromotionTodoID else { return }
+        if let endedTodoID, endedTodoID != deferredID,
+           let nextHero = deferredPromotionGoalStore?.heroTodo,
+           nextHero.id == deferredID,
+           isTodoBeingEdited?(deferredID) == true {
+            return
+        }
+        let store = deferredPromotionGoalStore
+        deferredPromotionTodoID = nil
+        deferredPromotionGoalStore = nil
+        finishHeroSlotHoldAndPromote(nextHero: store?.heroTodo)
+    }
+
+    private func finishHeroSlotHoldAndPromote(nextHero: GoalTodoItem?) {
+        isHoldingHeroSlot = false
+        holdingHeroSlotHeight = 0
+        guard let nextHero else { return }
+        let promoID = UUID()
+        activeHeroPromotion = HeroPromotionVisual(
+            id: promoID,
+            todoID: nextHero.id,
+            startTime: Date()
+        )
+        let promoEndNs = UInt64((config.promotionTotalDuration + 0.05) * 1_000_000_000)
+        let task = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: promoEndNs)
+            guard !Task.isCancelled, let self else { return }
+            if self.activeHeroPromotion?.id == promoID {
+                self.activeHeroPromotion = nil
+            }
+        }
+        scheduledTasks.append(task)
+    }
+
     func cancelAllAnimations() {
         promotionGeneration += 1
         for task in scheduledTasks {
@@ -484,6 +518,8 @@ final class TodayAnimationCoordinator: ObservableObject {
         fadingSecondaryItems.removeAll()
         activeHeroPromotion = nil
         reducedMotionFadingHero = nil
+        deferredPromotionTodoID = nil
+        deferredPromotionGoalStore = nil
         isHoldingHeroSlot = false
         holdingHeroSlotHeight = 0
     }

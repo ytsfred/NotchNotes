@@ -294,6 +294,12 @@ struct GoalPageView: View {
                     handlePendingFocusRequestIfNeeded()
                 }
             )
+            animationCoordinator.isTodoBeingEdited = { [weak editController] id in
+                editController?.isEditingTodo(id: id) == true
+            }
+            editController.onTodoDidEndEditing = { [weak animationCoordinator] id in
+                animationCoordinator?.resumeDeferredPromotionIfNeeded(endedTodoID: id)
+            }
             if drawerState.isShowingCompletedTodayList && goalStore.doneTodos.isEmpty {
                 drawerState.isShowingCompletedTodayList = false
             }
@@ -315,6 +321,8 @@ struct GoalPageView: View {
         }
         .onDisappear {
             editController.commitPendingEdits()
+            animationCoordinator.isTodoBeingEdited = nil
+            editController.onTodoDidEndEditing = nil
             animationCoordinator.cancelAllAnimations()
             drawerState.triggerTodayHeroCompleteForTesting = nil
             drawerState.triggerTodaySecondaryCompleteForTesting = nil
@@ -327,6 +335,14 @@ struct GoalPageView: View {
             if newCount == 0 && drawerState.isShowingCompletedTodayList {
                 drawerState.isShowingCompletedTodayList = false
             }
+        }
+        .onChange(of: goalStore.baseDirectoryURL) { _, _ in
+            animationCoordinator.cancelAllAnimations()
+            addRowDraft = ""
+            editController.clearAddRowDraftSynchronously()
+        }
+        .onChange(of: goalStore.lastMigrationFailureCount) { _, _ in
+            editController.restoreFocusAfterAbortedSwitch()
         }
     }
 
@@ -718,20 +734,29 @@ struct GoalPageView: View {
             in: goalStore,
             reduceMotion: effectiveReduceMotion
         )
+        if animationCoordinator.deferredPromotionTodoID == item.id {
+            animationCoordinator.resumeDeferredPromotionIfNeeded(endedTodoID: item.id)
+        }
         if !wasEditingOther {
             refocusAddRowAfterCompletion()
         }
     }
 
     private func refocusAddRowAfterCompletion() {
+        // Rule D: if addRow is ALREADY first responder with text or active IME composition,
+        // do NOT touch its selection, caret, or marked text at all!
+        if editController.isAddRowFirstResponderWithContentOrComposition {
+            return
+        }
         let stealth = addRowDraft.isEmpty
-        editController.focusAddRow(stealthCaret: stealth)
+        editController.focusAddRow(stealthCaret: stealth, preserveSelection: true)
         let controller = editController
         RunLoop.main.perform(inModes: [.common]) {
             MainActor.assumeIsolated {
-                guard !controller.isEditingTodo(otherThan: nil) else { return }
+                guard !controller.isAddRowFirstResponderWithContentOrComposition,
+                      !controller.isEditingTodo(otherThan: nil) else { return }
                 let stillEmpty = controller.addRowCoordinator?.textView?.string.isEmpty ?? stealth
-                controller.focusAddRow(stealthCaret: stillEmpty)
+                controller.focusAddRow(stealthCaret: stillEmpty, preserveSelection: true)
             }
         }
     }
@@ -1230,9 +1255,29 @@ private struct TodayAddRowView: View {
 
 @MainActor
 final class TodayPageEditController: ObservableObject {
+    enum FocusTarget: Equatable {
+        case addRow
+        case todo(UUID)
+    }
+
+    private final class WeakCoordinatorBox {
+        weak var value: TodayEditableTextView.Coordinator?
+        init(_ value: TodayEditableTextView.Coordinator) { self.value = value }
+    }
+
     weak var addRowCoordinator: TodayEditableTextView.Coordinator?
     weak var activeRowCoordinator: TodayEditableTextView.Coordinator?
+    var onTodoDidEndEditing: ((UUID) -> Void)?
+    private var todoRowCoordinators: [UUID: WeakCoordinatorBox] = [:]
     private var pendingAddFocusStealth: Bool?
+    private var lastCommittedFocusTarget: FocusTarget?
+    private var lastCommittedSelection: NSRange = NSRange(location: 0, length: 0)
+    private var lastCommittedStealth: Bool = false
+
+    var isAddRowFirstResponderWithContentOrComposition: Bool {
+        guard let tv = addRowCoordinator?.textView, let window = tv.window else { return false }
+        return window.firstResponder === tv && (!tv.string.isEmpty || tv.hasMarkedText())
+    }
 
     func registerAddRow(_ coordinator: TodayEditableTextView.Coordinator) {
         addRowCoordinator = coordinator
@@ -1248,16 +1293,48 @@ final class TodayPageEditController: ObservableObject {
         }
     }
 
-    func focusAddRow(stealthCaret: Bool) {
+    func registerTodoRow(_ coordinator: TodayEditableTextView.Coordinator, id: UUID) {
+        todoRowCoordinators[id] = WeakCoordinatorBox(coordinator)
+    }
+
+    func unregisterTodoRow(_ coordinator: TodayEditableTextView.Coordinator, id: UUID) {
+        if todoRowCoordinators[id]?.value === coordinator {
+            todoRowCoordinators.removeValue(forKey: id)
+        }
+    }
+
+    func focusAddRow(stealthCaret: Bool, preserveSelection: Bool = false) {
         guard let add = addRowCoordinator else {
             pendingAddFocusStealth = stealthCaret
             return
         }
-        guard add.focus(stealthCaret: stealthCaret) else {
+        guard add.focus(stealthCaret: stealthCaret, preserveSelection: preserveSelection) else {
             pendingAddFocusStealth = stealthCaret
             return
         }
         pendingAddFocusStealth = nil
+    }
+
+    func clearAddRowDraftSynchronously() {
+        addRowCoordinator?.clearDraftSynchronously()
+    }
+
+    func restoreFocusAfterAbortedSwitch() {
+        guard let target = lastCommittedFocusTarget else { return }
+        switch target {
+        case .addRow:
+            if let add = addRowCoordinator {
+                add.lastKnownSelection = lastCommittedSelection
+                _ = add.focus(stealthCaret: lastCommittedStealth, preserveSelection: true)
+            }
+        case let .todo(id):
+            if let coord = todoRowCoordinators[id]?.value {
+                coord.lastKnownSelection = lastCommittedSelection
+                _ = coord.focus(stealthCaret: false, preserveSelection: true)
+            } else {
+                focusAddRow(stealthCaret: false, preserveSelection: true)
+            }
+        }
     }
 
     func scrollAddRowIntoView() {
@@ -1276,6 +1353,17 @@ final class TodayPageEditController: ObservableObject {
             }
             ancestor = current.superview
         }
+    }
+
+    func isEditingTodo(id: UUID) -> Bool {
+        guard let active = activeRowCoordinator,
+              active.parent.role != .addRow,
+              active.parent.todoID == id,
+              let tv = active.textView,
+              tv.window?.firstResponder === tv else {
+            return false
+        }
+        return true
     }
 
     func isEditingTodo(otherThan excludedID: UUID?) -> Bool {
@@ -1301,6 +1389,21 @@ final class TodayPageEditController: ObservableObject {
     }
 
     func commitPendingEdits(excludingTodoID: UUID? = nil) {
+        if let active = activeRowCoordinator, let tv = active.textView, tv.window?.firstResponder === tv {
+            if active.parent.role == .addRow {
+                lastCommittedFocusTarget = .addRow
+                lastCommittedStealth = tv.isCaretHidden
+                lastCommittedSelection = tv.selectedRange()
+            } else if let todoID = active.parent.todoID {
+                lastCommittedFocusTarget = .todo(todoID)
+                lastCommittedStealth = false
+                lastCommittedSelection = tv.selectedRange()
+            }
+        } else if let addTV = addRowCoordinator?.textView, addTV.window?.firstResponder === addTV {
+            lastCommittedFocusTarget = .addRow
+            lastCommittedStealth = addTV.isCaretHidden
+            lastCommittedSelection = addTV.selectedRange()
+        }
         if let active = activeRowCoordinator {
             if excludingTodoID == nil || active.parent.todoID != excludingTodoID {
                 active.commitPendingEdit(endEditing: true)
@@ -1413,6 +1516,8 @@ struct TodayEditableTextView: NSViewRepresentable {
 
         if role == .addRow {
             editController.registerAddRow(context.coordinator)
+        } else if let todoID {
+            editController.registerTodoRow(context.coordinator, id: todoID)
         }
         return tv
     }
@@ -1444,6 +1549,8 @@ struct TodayEditableTextView: NSViewRepresentable {
 
         if role == .addRow {
             editController.registerAddRow(context.coordinator)
+        } else if let todoID {
+            editController.registerTodoRow(context.coordinator, id: todoID)
         }
 
         let targetContainerWidth = availableWidth + Self.lineFragmentPadding * 2
@@ -1485,6 +1592,8 @@ struct TodayEditableTextView: NSViewRepresentable {
     static func dismantleNSView(_ nsView: GoalRowNSTextView, coordinator: Coordinator) {
         if coordinator.parent.role == .addRow {
             coordinator.parent.editController.unregisterAddRow(coordinator)
+        } else if let todoID = coordinator.parent.todoID {
+            coordinator.parent.editController.unregisterTodoRow(coordinator, id: todoID)
         }
         if coordinator.parent.editController.activeRowCoordinator === coordinator {
             coordinator.parent.editController.activeRowCoordinator = nil
@@ -1537,6 +1646,7 @@ struct TodayEditableTextView: NSViewRepresentable {
         var savedText: String = ""
         var isProgrammaticUpdate = false
         var suppressDidEndEditingCommit = false
+        var lastKnownSelection: NSRange = NSRange(location: 0, length: 0)
         var lastAppliedFont: NSFont?
         var lastAppliedLineHeight: CGFloat?
         var lastAppliedColor: NSColor?
@@ -1546,10 +1656,38 @@ struct TodayEditableTextView: NSViewRepresentable {
             self.savedText = parent.text
         }
 
+        func clearDraftSynchronously() {
+            guard let tv = textView else { return }
+            if tv.hasMarkedText() {
+                tv.unmarkText()
+            }
+            parent.onComposingChanged?(false)
+            isProgrammaticUpdate = true
+            parent.applyStyling(to: tv, text: "")
+            tv.setSelectedRange(NSRange(location: 0, length: 0))
+            lastKnownSelection = NSRange(location: 0, length: 0)
+            savedText = ""
+            isProgrammaticUpdate = false
+            parent.onLiveTextChange("")
+            parent.updateMetrics(for: tv)
+        }
+
         @discardableResult
-        func focus(stealthCaret: Bool) -> Bool {
+        func focus(stealthCaret: Bool, preserveSelection: Bool = false) -> Bool {
             guard let tv = textView, let window = tv.window, window.canBecomeKey else {
                 return false
+            }
+            // If this textView is ALREADY first responder, NEVER touch selection or active IME!
+            if window.firstResponder === tv {
+                if tv.hasMarkedText() || !tv.string.isEmpty {
+                    return true
+                }
+                tv.isCaretHidden = stealthCaret
+                tv.syncInsertionPointColor()
+                if !stealthCaret {
+                    tv.updateInsertionPointStateAndRestartTimer(true)
+                }
+                return true
             }
             tv.isProgrammaticFocus = true
             tv.isCaretHidden = stealthCaret
@@ -1557,13 +1695,27 @@ struct TodayEditableTextView: NSViewRepresentable {
             tv.isProgrammaticFocus = false
             if ok {
                 let len = (tv.string as NSString).length
-                tv.setSelectedRange(NSRange(location: len, length: 0))
+                let targetSel: NSRange
+                if preserveSelection {
+                    let loc = min(max(0, lastKnownSelection.location), len)
+                    let selLen = min(max(0, lastKnownSelection.length), len - loc)
+                    targetSel = NSRange(location: loc, length: selLen)
+                } else {
+                    targetSel = NSRange(location: len, length: 0)
+                }
+                tv.setSelectedRange(targetSel)
+                lastKnownSelection = targetSel
                 tv.syncInsertionPointColor()
                 if !stealthCaret {
                     tv.updateInsertionPointStateAndRestartTimer(true)
                 }
             }
             return ok
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isProgrammaticUpdate, let tv = notification.object as? GoalRowNSTextView else { return }
+            lastKnownSelection = tv.selectedRange()
         }
 
         func handleDidMoveToWindow() {
@@ -1620,6 +1772,9 @@ struct TodayEditableTextView: NSViewRepresentable {
             parent.onComposingChanged?(false)
             if suppressDidEndEditingCommit {
                 suppressDidEndEditingCommit = false
+                if parent.role != .addRow, let todoID = parent.todoID {
+                    parent.editController.onTodoDidEndEditing?(todoID)
+                }
                 return
             }
             if parent.role != .addRow {
@@ -1634,6 +1789,9 @@ struct TodayEditableTextView: NSViewRepresentable {
                 parent.applyStyling(to: tv, text: committed)
                 isProgrammaticUpdate = false
                 parent.onCommit(committed)
+                if let todoID = parent.todoID {
+                    parent.editController.onTodoDidEndEditing?(todoID)
+                }
             }
         }
 
@@ -1717,6 +1875,9 @@ struct TodayEditableTextView: NSViewRepresentable {
             }
             if parent.editController.activeRowCoordinator === self {
                 parent.editController.activeRowCoordinator = nil
+            }
+            if endEditing, parent.role != .addRow, let todoID = parent.todoID {
+                parent.editController.onTodoDidEndEditing?(todoID)
             }
         }
 
