@@ -265,6 +265,7 @@ struct GoalPageView: View {
                     headlineField
                 }
             }
+            .offset(y: EditorFontResolver.isHandwrittenFontAvailable() ? -8 : 0)
 
             ZStack(alignment: .leading) {
                 Color.clear.frame(height: 8)
@@ -432,10 +433,14 @@ private struct GoalHeadlineField: NSViewRepresentable {
         field.drawsBackground = false
         field.backgroundColor = .clear
         field.focusRingType = .none
-        field.usesSingleLineMode = true
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.isScrollable = true
+        // Keep `usesSingleLineMode = false` so NSTextFieldCell (unfocused text & focused
+        // placeholder) and the active NSTextView field editor share identical TextKit baseline
+        // metrics for Hannotate SC, eliminating the 8pt focus jump and top clipping.
+        field.usesSingleLineMode = false
+        field.maximumNumberOfLines = 1
         field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.cell?.truncatesLastVisibleLine = true
         field.font = EditorFontResolver.resolveGoalTitleNSFont()
         field.textColor = textColor
         field.caretColor = caretColor
@@ -553,6 +558,18 @@ private struct GoalHeadlineField: NSViewRepresentable {
                 isActivelyEditing = true
                 parent.onEditingChanged(true)
             }
+            if let editor = field.currentEditor() as? NSTextView,
+               !editor.hasMarkedText(),
+               editor.string.contains(where: { $0 == "\n" || $0 == "\r" }) {
+                let flattened = editor.string
+                    .replacingOccurrences(of: "\r\n", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                let selected = editor.selectedRange()
+                editor.string = flattened
+                let maxLoc = (flattened as NSString).length
+                editor.setSelectedRange(NSRange(location: min(selected.location, maxLoc), length: 0))
+            }
             parent.text = committedString(from: field)
         }
 
@@ -586,7 +603,9 @@ private struct GoalHeadlineField: NSViewRepresentable {
             if textView.hasMarkedText() {
                 return false
             }
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if commandSelector == #selector(NSResponder.insertNewline(_:))
+                || commandSelector == #selector(NSResponder.insertLineBreak(_:))
+                || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) {
                 commitPendingEdit(moveToTodo: true)
                 return true
             }
