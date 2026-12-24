@@ -196,6 +196,13 @@ struct NotchIdlePowerV2Tests {
         )
     }
 
+    private func waitUntil(maxAttempts: Int = 100, stepMs: Int = 20, _ condition: @MainActor () -> Bool) async {
+        for _ in 0..<maxAttempts {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(stepMs))
+        }
+    }
+
     // (a) External display ordinary mouseUp -> return to built-in display -> hover opens on built-in;
     //     at all times there is only ONE hot panel, with verified display ID & actual frame.
     @Test func a_externalMouseUpThenReturnToBuiltInOpensOnBuiltInWithSingleHotPanel() throws {
@@ -311,47 +318,45 @@ struct NotchIdlePowerV2Tests {
         // 1. Sleep/Wake with pointer already resting in hot zone.
         env.setPointer(hotPt)
         c.systemDidWake(Notification(name: NSWorkspace.didWakeNotification))
-        try await Task.sleep(for: .milliseconds(40))
+        await waitUntil { c.isExpanded }
         #expect(c.isExpanded, "Wake with pointer already in hot zone must open")
         #expect(!c.isMousePollingTimerActive)
 
         // 2. Space change with pointer already resting in hot zone.
         c.activeSpaceChanged()
-        try await Task.sleep(for: .milliseconds(40))
+        await waitUntil { c.isExpanded }
         #expect(c.isExpanded, "Space change with pointer already in hot zone must open")
 
         // 3. Mode switch (.menuBar -> .hover) with pointer already resting in hot zone.
         env.movePointer(to: awayPt)
         c.collapse(animated: false)
-        try await Task.sleep(for: .milliseconds(40))
+        await waitUntil { !c.isExpanded }
         env.settings.triggerMode = .menuBar
-        try await Task.sleep(for: .milliseconds(40))
+        await waitUntil { !c.isNotchGlobalMouseMovedMonitorActive && !c.isNotchLocalMouseMovedMonitorActive }
         #expect(!c.isExpanded)
         #expect(!c.isNotchGlobalMouseMovedMonitorActive)
         #expect(!c.isNotchLocalMouseMovedMonitorActive)
 
         env.setPointer(hotPt) // stationary inside notch BEFORE switching back to .hover
         env.settings.triggerMode = .hover
-        for _ in 0..<20 where !c.isExpanded {
-            try await Task.sleep(for: .milliseconds(15))
-        }
+        await waitUntil { c.isExpanded }
         #expect(c.isExpanded, "Switching from .menuBar to .hover while pointer rests in hot zone must open after setting takes effect")
 
         // 4. Display selection switch (.fixed(external) -> .followPointer) with pointer resting on builtIn hot zone.
         env.movePointer(to: awayPt)
         c.collapse(animated: false)
-        try await Task.sleep(for: .milliseconds(40))
+        await waitUntil { !c.isExpanded }
         env.settings.displaySelection = .fixed(env.external.displayID)
         try await Task.sleep(for: .milliseconds(40))
         env.setPointer(hotPt)
         env.settings.displaySelection = .followPointer
-        try await Task.sleep(for: .milliseconds(50))
+        await waitUntil { c.isExpanded }
         #expect(c.isExpanded, "Switching display selection while pointer rests in target hot zone must open")
 
         // 5. Screen parameters change during passive hover preview with pointer outside -> still schedules collapse (Review #5).
         env.setPointer(awayPt)
         c.handleScreenParametersChangedForTesting()
-        try await Task.sleep(for: .milliseconds(320))
+        await waitUntil { !c.isExpanded }
         #expect(!c.isExpanded, "Screen change while passive preview pointer is outside must re-evaluate and collapse")
         #expect(!c.isMousePollingTimerActive)
     }
@@ -560,7 +565,7 @@ struct NotchIdlePowerV2Tests {
         hoverEnv.advanceUptime(0.004) // 4ms later -> coalesced into trailing task
         hc.handleNotchMouseMovedCallback()
         // Wait past coalesce (16.6ms) + leave grace (220ms) -> final outside position MUST have triggered collapse!
-        try await Task.sleep(for: .milliseconds(320))
+        await waitUntil { !hc.isExpanded }
         #expect(!hc.isExpanded, "Coalesced trailing mouseMoved must deliver the final resting position")
     }
 }
