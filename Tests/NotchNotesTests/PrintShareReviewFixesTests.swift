@@ -330,34 +330,69 @@ struct PrintShareReviewFixesTests {
     }
 
     @Test func item6_ultraLongNoteRespectsPixelBudgetWithoutTruncatingContent() async throws {
-        // 320 lines -> ~10,000pt tall -> 2x would exceed 12,000px height cap; must downscale uniformly without truncating!
+        // 320 lines (~13,900pt tall): ordinary long note must stay crisp at 2x (width >= 636px, NEVER blurry 0.86x),
+        // seamlessly stitched without truncation, and extreme length beyond 1.5x budget must fail explicitly.
         let giantMarkdown = "# 超长压力测试\n" + (1...320).map { i in
-            "- [\(i.isMultiple(of: 3) ? "x" : " ")] 第 \(i) 行内容：测试像素预算下整篇降倍率完整导出不截断"
+            "- [\(i.isMultiple(of: 3) ? "x" : " ")] 第 \(i) 行内容：测试像素预算下整篇导出清晰不糊不截断"
         }.joined(separator: "\n")
         let snapshot = PaperSnapshot(markdown: giantMarkdown, style: .receipt)
 
         let memBefore = Self.currentFootprintBytes()
         let start = ProcessInfo.processInfo.systemUptime
-        let export = try #require(await PrintPaperExporter.renderExportAsync(snapshot: snapshot))
+        let result = await PrintPaperExporter.renderExportResultAsync(snapshot: snapshot)
         let elapsed = ProcessInfo.processInfo.systemUptime - start
         let memAfter = Self.currentFootprintBytes()
+
+        guard case let .success(export) = result else {
+            Issue.record("Expected 320-line note to export cleanly at 2x, got \(result)")
+            return
+        }
+
         let deltaMB = Double(Int64(memAfter) - Int64(memBefore)) / (1024 * 1024)
         let peakMB = Double(max(memBefore, memAfter)) / (1024 * 1024)
-        let effectiveScale = export.pixelSize.height / export.pointSize.height
+        let effectiveScale = export.pixelSize.width / export.pointSize.width
+        if let outPath = ProcessInfo.processInfo.environment["NOTCH_ULTRA_LONG_EXPORT_PATH"] {
+            try export.pngData.write(to: URL(fileURLWithPath: outPath))
+        }
         print(String(format: "[Item6Benchmark] pointSize=%.0fx%.0f pixelSize=%.0fx%.0f scale=%.2fx pngKB=%.1f elapsed=%.3fs memDelta=%.1fMB peakFootprint=%.1fMB",
                      export.pointSize.width, export.pointSize.height,
                      export.pixelSize.width, export.pixelSize.height,
                      effectiveScale, Double(export.pngData.count) / 1024.0,
                      elapsed, deltaMB, peakMB))
 
-        #expect(export.pointSize.height > 7000)
-        #expect(Int(export.pixelSize.height) <= PrintPaperExporter.maxExportPixelDimension)
-        #expect(Int(export.pixelSize.width * export.pixelSize.height) <= PrintPaperExporter.maxExportPixels)
-        // Scale must have dropped below 2.0 to fit budget while preserving full pointSize aspect ratio
-        #expect(effectiveScale < 2.0 && effectiveScale >= 0.5)
-        let aspectDiff = abs((export.pixelSize.width / export.pixelSize.height) - (export.pointSize.width / export.pointSize.height))
-        #expect(aspectDiff < 0.02)
-        #expect(elapsed < 10.0)
+        // Ordinary long note (~300 lines) MUST stay at full 2.0x (~636px wide) and NEVER drop below 1.5x!
+        #expect(export.pointSize.height > 10_000)
+        #expect(effectiveScale >= 1.99)
+        #expect(export.pixelSize.width >= 630)
+        #expect(Int(export.pixelSize.height) == Int(round(export.pointSize.height * 2.0)))
+
+        // Verify stitched PNG has real rendered content near top, across tile seam (y~8000px), AND near bottom (no blank/truncated tail!)
+        let rep = try #require(NSBitmapImageRep(data: export.pngData))
+        let midX = rep.pixelsWide / 2
+        let sampleBands: [(String, Int)] = [
+            ("top", 200),
+            ("seam", min(rep.pixelsHigh - 200, PrintPaperExporter.maxTilePixelHeight)),
+            ("bottom", rep.pixelsHigh - 200)
+        ]
+        for (label, centerY) in sampleBands {
+            var nonBackdropPixels = 0
+            for y in max(0, centerY - 120)..<min(rep.pixelsHigh, centerY + 120) {
+                if let c = rep.colorAt(x: midX, y: y)?.usingColorSpace(.sRGB) {
+                    // Ink text is dark (<0.5 luminance) while receipt paper is near white (>0.95)
+                    let lum = 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
+                    if lum < 0.65 { nonBackdropPixels += 1 }
+                }
+            }
+            #expect(nonBackdropPixels > 10, "Expected dark text ink around \(label) (y=\(centerY)), got \(nonBackdropPixels) pixels")
+        }
+
+        // Scale calculation must NEVER drop below 1.5x; extreme length beyond 1.5x budget must return .exceedsBudget!
+        let mediumExtremeSize = CGSize(width: 318, height: 30_000)
+        let scaled = PrintPaperExporter.resolvedScale(for: mediumExtremeSize)
+        #expect(scaled != nil && scaled! >= 1.5 && scaled! < 2.0)
+
+        let extremeSize = CGSize(width: 318, height: 80_000)
+        #expect(PrintPaperExporter.resolvedScale(for: extremeSize) == nil)
     }
 
     // MARK: - Item #7: Copy / Save failure shows error toast instead of success
@@ -452,6 +487,7 @@ struct PrintShareReviewFixesTests {
         try Data([0x89, 0x50]).write(to: failTemp)
         preview.setActiveShareTempURLForTesting(failTemp)
         let dummyService = NSSharingService(title: "Dummy", image: NSImage(), alternateImage: nil, handler: {})
+        preview.sharingServicePicker(NSSharingServicePicker(items: [failTemp]), didChoose: dummyService)
         preview.sharingService(dummyService, didFailToShareItems: [failTemp], error: NSError(domain: "test", code: 1))
         #expect(!FileManager.default.fileExists(atPath: failTemp.path))
         #expect(preview.lastToastMessageForTesting == settings.strings.toastShareFailed)

@@ -162,7 +162,16 @@ struct PaperImageReference: Equatable, Hashable, Sendable {
     let assetID: String?
     let filePath: String?
 
+    /// Typed lookup key separating asset ID, markdown file path, and bare Obsidian embed name
+    /// so `![[a.png]]` and `![](a.png)` never collide.
     var lookupKey: String {
+        if let assetID, !assetID.isEmpty { return "id:\(assetID)" }
+        if let filePath, !filePath.isEmpty { return "path:\(filePath)" }
+        return "embed:\(displayName)"
+    }
+
+    /// Untyped legacy key format used by earlier `pinned-papers.json` archives.
+    var legacyLookupKey: String {
         if let assetID, !assetID.isEmpty { return assetID }
         if let filePath, !filePath.isEmpty { return filePath }
         return displayName

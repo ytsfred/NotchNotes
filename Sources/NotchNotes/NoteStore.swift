@@ -10,6 +10,7 @@ final class NoteStore: ObservableObject {
     @Published private(set) var isUsingCustomStorageDirectory: Bool
 
     var onStorageDirectoryChanged: ((URL) -> Void)?
+    var onWillMigrateStorageDirectory: ((_ from: URL?, _ to: URL) throws -> Void)?
     var onStorageDirectorySwitched: ((StorageDirectorySwitchResult, URL?) -> Void)?
 
     private static let saveDelay: TimeInterval = 0.35
@@ -353,6 +354,18 @@ final class NoteStore: ObservableObject {
                     previousDirectoryURL: previousDirectoryURL
                 )
             } else {
+                // Run pre-commit migration hooks (e.g., pinned papers) BEFORE writing notes.json
+                // or mutating NoteStore state so any failure aborts cleanly while staying on the old directory.
+                if let onWillMigrateStorageDirectory {
+                    do {
+                        try onWillMigrateStorageDirectory(previousDirectoryURL, validatedDirectory)
+                    } catch let storageError as StorageDirectoryError {
+                        throw storageError
+                    } catch {
+                        throw StorageDirectoryError.migrationFailed(error.localizedDescription)
+                    }
+                }
+
                 let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
                 let archiveData: Data
                 do {

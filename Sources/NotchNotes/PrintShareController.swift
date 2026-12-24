@@ -390,6 +390,17 @@ private struct PrintToastPillView: View {
     }
 }
 
+struct PrintFrameTelemetry: Sendable {
+    let displayID: CGDirectDisplayID
+    let hasPhysicalNotch: Bool
+    let refreshRateHz: Double
+    let expectedFrameDuration: TimeInterval
+    let frameCount: Int
+    let totalDuration: TimeInterval
+    let maxFrameInterval: TimeInterval
+    let droppedOver1_5xCount: Int
+}
+
 // MARK: - Print Preview Controller
 
 @MainActor
@@ -419,13 +430,20 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
 
     private var displayLink: CADisplayLink?
     private var lastDisplayLinkTimestamp: CFTimeInterval?
+    private var displayLinkTimestamps: [CFTimeInterval] = []
+    private var displayLinkTargetDurations: [CFTimeInterval] = []
     private var slotStartTask: DispatchWorkItem?
     private var toastHideTask: DispatchWorkItem?
     private var activeShareExport: PrintPaperExporter.RenderedExport?
-    private var activeShareTempURL: URL?
+    private var pendingPickerTempURL: URL?
+    private var inFlightServiceTempURLs: [ObjectIdentifier: URL] = [:]
     private var customSaveService: NSSharingService?
     private var exportTask: Task<Void, Never>?
+    private var sessionToken = UUID()
     private(set) var lastToastMessageForTesting: String?
+
+    var sessionTokenForTesting: UUID { sessionToken }
+    var hasInFlightExportTaskForTesting: Bool { exportTask != nil }
 
     var isPresenting: Bool {
         guard currentSnapshot != nil else { return false }
@@ -449,6 +467,32 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     var isActionBarVisibleForTesting: Bool {
         guard let bar = stageView?.actionBarContainer else { return false }
         return !bar.isHidden && bar.alphaValue > 0.01
+    }
+
+    func frameTelemetryForTesting() -> PrintFrameTelemetry? {
+        guard let display = currentDisplay, displayLinkTimestamps.count >= 2 else { return nil }
+        let intervals = zip(displayLinkTimestamps, displayLinkTimestamps.dropFirst()).map { $1 - $0 }
+        let screenMaxFPS = NSScreen.screens
+            .first(where: { $0.displayID == display.displayID })
+            .map { Double($0.maximumFramesPerSecond) } ?? 0
+        let sortedTargets = displayLinkTargetDurations.filter { $0 > 0 && $0 < 0.1 }.sorted()
+        let medianTarget = sortedTargets.isEmpty ? (1.0 / 60.0) : sortedTargets[sortedTargets.count / 2]
+        let expectedFrame = screenMaxFPS > 0 ? (1.0 / screenMaxFPS) : medianTarget
+        let hz = expectedFrame > 0 ? (1.0 / expectedFrame) : 60.0
+        let maxInterval = intervals.max() ?? 0
+        let threshold = expectedFrame * 1.5
+        let dropped = intervals.filter { $0 > threshold }.count
+        let total = (displayLinkTimestamps.last ?? 0) - (displayLinkTimestamps.first ?? 0)
+        return PrintFrameTelemetry(
+            displayID: display.displayID,
+            hasPhysicalNotch: display.measuredNotchSize.width > 0 && display.measuredNotchSize.height > 0,
+            refreshRateHz: hz,
+            expectedFrameDuration: expectedFrame,
+            frameCount: displayLinkTimestamps.count,
+            totalDuration: total,
+            maxFrameInterval: maxInterval,
+            droppedOver1_5xCount: dropped
+        )
     }
 
     /// Triggers the slot-retract and settle transitions deterministically for unit tests
@@ -493,6 +537,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         initialDelay: TimeInterval = 0
     ) {
         cancelCurrentSession(notifyDismiss: false)
+        sessionToken = UUID()
 
         let style = settingsStore.printPaperStyle
         let snapshot = PaperSnapshot(markdown: markdown, createdAt: createdAt, style: style)
@@ -587,7 +632,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             width: PaperSheetView.defaultWidth,
             height: viewportHeight
         )
-        configureSheetShadow(on: stage.sheetTransformView)
+        configureSheetShadow(on: stage.sheetTransformView, style: style)
         buildPaperView(in: stage.sheetTransformView, snapshot: snapshot, viewportSize: paperViewportSize, fullHeight: measuredHeight)
 
         // Action bar below settled paper
@@ -676,6 +721,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         stage.sheetTransformView.layer?.transform = CATransform3DIdentity
         let laneX = round((stage.bounds.width - PaperSheetView.defaultWidth) / 2)
         stage.sheetTransformView.frame = NSRect(x: laneX, y: 0, width: PaperSheetView.defaultWidth, height: viewportHeight)
+        configureSheetShadow(on: stage.sheetTransformView, style: nextStyle)
         buildPaperView(in: stage.sheetTransformView, snapshot: updated, viewportSize: paperViewportSize, fullHeight: measuredHeight)
         stage.sheetTransformView.layer?.transform = savedTransform
         CATransaction.commit()
@@ -685,6 +731,14 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     }
 
     func dismiss(animated: Bool = true) {
+        // Immediately invalidate session & cancel any in-flight async export (e.g., Share followed immediately by Esc).
+        sessionToken = UUID()
+        exportTask?.cancel()
+        exportTask = nil
+        cleanupPendingPickerTempFile()
+        activeShareExport = nil
+        customSaveService = nil
+
         guard currentSnapshot != nil else { return }
         stopDisplayLink()
         slotStartTask?.cancel()
@@ -765,6 +819,8 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         applyMotionTransform(m)
 
         lastDisplayLinkTimestamp = nil
+        displayLinkTimestamps.removeAll(keepingCapacity: true)
+        displayLinkTargetDurations.removeAll(keepingCapacity: true)
         let link = previewPanel.displayLink(target: self, selector: #selector(displayLinkTick(_:)))
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -775,12 +831,16 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             stopDisplayLink()
             return
         }
+        displayLinkTimestamps.append(link.timestamp)
+        let targetDt = link.targetTimestamp - link.timestamp
+        if targetDt > 0 && targetDt < 0.1 {
+            displayLinkTargetDurations.append(targetDt)
+        }
         let dt: TimeInterval
         if let last = lastDisplayLinkTimestamp {
             dt = link.timestamp - last
         } else {
-            let est = link.targetTimestamp - link.timestamp
-            dt = (est > 0 && est <= PrintFeedMotion.maxStepDt) ? est : (1.0 / 60.0)
+            dt = (targetDt > 0 && targetDt <= PrintFeedMotion.maxStepDt) ? targetDt : (1.0 / 60.0)
         }
         lastDisplayLinkTimestamp = link.timestamp
 
@@ -864,12 +924,20 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         }
     }
 
-    private func configureSheetShadow(on view: NSView) {
+    private func configureSheetShadow(on view: NSView, style: PaperStyle) {
         guard let layer = view.layer else { return }
         layer.shadowColor = NSColor(hex: 0x281E0F).cgColor
         layer.shadowOpacity = 0.24
         layer.shadowRadius = 14
         layer.shadowOffset = CGSize(width: 0, height: 10)
+        let rect = view.bounds
+        if rect.width > 1, rect.height > 1 {
+            if style.hasZigzagEdges {
+                layer.shadowPath = ReceiptZigzagShape().path(in: rect).cgPath
+            } else {
+                layer.shadowPath = CGPath(roundedRect: rect, cornerWidth: style.cornerRadius, cornerHeight: style.cornerRadius, transform: nil)
+            }
+        }
     }
 
     private func rebuildActionBar(in stage: PrintPreviewStageView, style: PaperStyle) {
@@ -1023,23 +1091,43 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         )
     }
 
+    func triggerShareExportForTesting() {
+        guard let snapshot = currentSnapshot else { return }
+        let token = sessionToken
+        let resolver = PrintPaperExporter.imageResolver(imageStore: imageStore)
+        exportTask?.cancel()
+        exportTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await PrintPaperExporter.renderExportResultAsync(snapshot: snapshot, imageResolver: resolver)
+            guard !Task.isCancelled, self.sessionToken == token, self.isPresenting else { return }
+            if case .success = result {
+                self.showToast(self.settingsStore.strings.toastImageSaved)
+            }
+        }
+    }
+
     private func handleCopyImage() {
         guard let snapshot = currentSnapshot else {
             showToast(settingsStore.strings.toastCopyFailed)
             return
         }
+        let token = sessionToken
         let resolver = PrintPaperExporter.imageResolver(imageStore: imageStore)
         exportTask?.cancel()
         exportTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let export = await PrintPaperExporter.renderExportAsync(snapshot: snapshot, imageResolver: resolver)
-            guard !Task.isCancelled else { return }
-            guard let export else {
+            let result = await PrintPaperExporter.renderExportResultAsync(snapshot: snapshot, imageResolver: resolver)
+            guard !Task.isCancelled, self.sessionToken == token, self.isPresenting else { return }
+            self.exportTask = nil
+            switch result {
+            case .exceedsBudget:
+                self.showToast(self.settingsStore.strings.toastExportTooLong)
+            case .renderFailed:
                 self.showToast(self.settingsStore.strings.toastCopyFailed)
-                return
+            case let .success(export):
+                let ok = PrintPaperExporter.copyToPasteboard(export)
+                self.showToast(ok ? self.settingsStore.strings.toastImageCopied : self.settingsStore.strings.toastCopyFailed)
             }
-            let ok = PrintPaperExporter.copyToPasteboard(export)
-            self.showToast(ok ? self.settingsStore.strings.toastImageCopied : self.settingsStore.strings.toastCopyFailed)
         }
     }
 
@@ -1048,22 +1136,38 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             showToast(settingsStore.strings.toastShareFailed)
             return
         }
+        let token = sessionToken
         let resolver = PrintPaperExporter.imageResolver(imageStore: imageStore)
         exportTask?.cancel()
         exportTask = Task { @MainActor [weak self, weak stage] in
             guard let self, let stage else { return }
-            let export = await PrintPaperExporter.renderExportAsync(snapshot: snapshot, imageResolver: resolver)
-            guard !Task.isCancelled else { return }
-            guard let export, let tempURL = PrintPaperExporter.writeTemporaryPNG(export) else {
+            let result = await PrintPaperExporter.renderExportResultAsync(snapshot: snapshot, imageResolver: resolver)
+            guard !Task.isCancelled, self.sessionToken == token, self.isPresenting else { return }
+            self.exportTask = nil
+            let export: PrintPaperExporter.RenderedExport
+            switch result {
+            case .exceedsBudget:
+                self.showToast(self.settingsStore.strings.toastExportTooLong)
+                return
+            case .renderFailed:
+                self.showToast(self.settingsStore.strings.toastShareFailed)
+                return
+            case let .success(rendered):
+                export = rendered
+            }
+            guard let tempURL = PrintPaperExporter.writeTemporaryPNG(export) else {
                 self.showToast(self.settingsStore.strings.toastShareFailed)
                 return
             }
-            // Remove any prior unused temp file before replacing
-            if let prior = self.activeShareTempURL, prior != tempURL {
-                try? FileManager.default.removeItem(at: prior)
+            // Re-verify session is still live right before presenting the system picker
+            guard self.sessionToken == token, self.isPresenting else {
+                try? FileManager.default.removeItem(at: tempURL)
+                return
             }
+            // Only remove an unchosen pending picker file; NEVER touch files owned by earlier in-flight services!
+            self.cleanupPendingPickerTempFile()
             self.activeShareExport = export
-            self.activeShareTempURL = tempURL
+            self.pendingPickerTempURL = tempURL
 
             let picker = NSSharingServicePicker(items: [tempURL])
             picker.delegate = self
@@ -1120,17 +1224,21 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         didChoose service: NSSharingService?
     ) {
         guard let service else {
-            // User cancelled picker: release export cache and delete temp file immediately.
-            cleanupActiveShareTempFile(immediate: true)
+            // User cancelled picker: delete only this picker's pending temp file, leaving any earlier in-flight services intact.
+            cleanupPendingPickerTempFile()
             activeShareExport = nil
             customSaveService = nil
             return
         }
         if service === customSaveService {
-            // Custom save handler will clean up after save panel completes.
+            // Custom save handler will clean up pendingPickerTempURL after save panel completes.
             return
         }
-        // System service chosen: attach delegate for completion/failure cleanup and release cached bitmap memory.
+        // System service chosen: bind pending temp file specifically to this service instance.
+        if let url = pendingPickerTempURL {
+            pendingPickerTempURL = nil
+            inFlightServiceTempURLs[ObjectIdentifier(service)] = url
+        }
         service.delegate = self
         activeShareExport = nil
         customSaveService = nil
@@ -1138,17 +1246,23 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
 
     func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
         // Delay temp file removal slightly so async recipients (AirDrop/Mail/WeChat) finish reading.
-        cleanupActiveShareTempFile(immediate: false)
+        cleanupInFlightTempFile(for: sharingService, immediate: false)
     }
 
     func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
-        cleanupActiveShareTempFile(immediate: true)
+        cleanupInFlightTempFile(for: sharingService, immediate: true)
         showToast(settingsStore.strings.toastShareFailed)
     }
 
-    private func cleanupActiveShareTempFile(immediate: Bool) {
-        guard let url = activeShareTempURL else { return }
-        activeShareTempURL = nil
+    private func cleanupPendingPickerTempFile() {
+        guard let url = pendingPickerTempURL else { return }
+        pendingPickerTempURL = nil
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func cleanupInFlightTempFile(for service: NSSharingService, immediate: Bool) {
+        let key = ObjectIdentifier(service)
+        guard let url = inFlightServiceTempURLs.removeValue(forKey: key) else { return }
         if immediate {
             try? FileManager.default.removeItem(at: url)
         } else {
@@ -1159,12 +1273,12 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     }
 
     func setActiveShareTempURLForTesting(_ url: URL?) {
-        activeShareTempURL = url
+        pendingPickerTempURL = url
     }
 
     private func presentSaveImagePanel() {
         defer {
-            cleanupActiveShareTempFile(immediate: true)
+            cleanupPendingPickerTempFile()
             activeShareExport = nil
             customSaveService = nil
         }
@@ -1196,6 +1310,10 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     }
 
     private func cancelCurrentSession(notifyDismiss: Bool) {
+        sessionToken = UUID()
+        exportTask?.cancel()
+        exportTask = nil
+        cleanupPendingPickerTempFile()
         stopDisplayLink()
         slotStartTask?.cancel()
         slotStartTask = nil
@@ -1256,6 +1374,8 @@ private final class PinnedPaperCanvasView: NSView {
 
     let paperContainer = FlippedContainerView()
     let closeButton = NSButton()
+    private var noticeHostingView: NSHostingView<AnyView>?
+    private var noticeHideTask: DispatchWorkItem?
     private var trackingArea: NSTrackingArea?
     private var isDraggingPaper = false
     private var dragStartScreenPoint: NSPoint = .zero
@@ -1459,6 +1579,44 @@ private final class PinnedPaperCanvasView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    func showInlineNotice(_ message: String) {
+        noticeHideTask?.cancel()
+        let pill = AnyView(PrintToastPillView(message: message))
+        let host: NSHostingView<AnyView>
+        if let existing = noticeHostingView {
+            existing.rootView = pill
+            host = existing
+        } else {
+            let created = NSHostingView(rootView: pill)
+            addSubview(created)
+            noticeHostingView = created
+            host = created
+        }
+        let fit = host.fittingSize
+        let width = min(fit.width, bounds.width - 8)
+        let x = round((bounds.width - width) / 2)
+        let y = max(6, round(paperContainer.frame.midY - fit.height / 2))
+        host.frame = NSRect(x: x, y: y, width: width, height: fit.height)
+        host.isHidden = false
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            host.animator().alphaValue = 1
+        }
+        let hide = DispatchWorkItem { [weak host] in
+            guard let host else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                host.animator().alphaValue = 0
+            } completionHandler: {
+                Task { @MainActor in
+                    host.isHidden = true
+                }
+            }
+        }
+        noticeHideTask = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: hide)
+    }
+
     @objc private func closeButtonClicked() {
         onCloseRequested?()
     }
@@ -1476,6 +1634,7 @@ final class PinnedPaperManager {
     private let imageStore: LocalImageStore
     private let allowsWindowPresentation: Bool
     private var windows: [UUID: PinnedPaperPanel] = [:]
+    private(set) var lastErrorMessageForTesting: String?
 
     init(
         store: PinnedPaperStore,
@@ -1593,7 +1752,12 @@ final class PinnedPaperManager {
         do {
             try store.removeOrThrow(id: id)
         } catch {
-            // Keep window open if removing from disk failed so user doesn't silently lose sync.
+            // Keep window open & show explicit user-facing notice when disk write fails!
+            let message = settingsStore.strings.toastUnpinFailed
+            lastErrorMessageForTesting = message
+            if let canvas = windows[id]?.contentView as? PinnedPaperCanvasView {
+                canvas.showInlineNotice(message)
+            }
             return
         }
         guard let panel = windows.removeValue(forKey: id) else { return }
@@ -1610,6 +1774,32 @@ final class PinnedPaperManager {
         } else {
             panel.orderOut(nil)
             panel.close()
+        }
+    }
+
+    @discardableResult
+    func commitDragOriginForTesting(id: UUID, to newOrigin: CGPoint) -> Bool {
+        commitDragOrigin(id: id, to: newOrigin)
+    }
+
+    @discardableResult
+    private func commitDragOrigin(id: UUID, to newOrigin: CGPoint) -> Bool {
+        let previousOrigin = store.papers.first(where: { $0.id == id })?.origin
+        do {
+            try store.updateOriginOrThrow(id: id, to: newOrigin)
+            return true
+        } catch {
+            let message = settingsStore.strings.toastMoveSaveFailed
+            lastErrorMessageForTesting = message
+            if let panel = windows[id] {
+                if let previousOrigin {
+                    panel.setFrameOrigin(previousOrigin)
+                }
+                if let canvas = panel.contentView as? PinnedPaperCanvasView {
+                    canvas.showInlineNotice(message)
+                }
+            }
+            return false
         }
     }
 
@@ -1666,7 +1856,7 @@ final class PinnedPaperManager {
             self?.dismiss(id: paper.id, animated: true)
         }
         canvas.onDragFinished = { [weak self] newOrigin in
-            self?.store.updateOrigin(id: paper.id, to: newOrigin)
+            self?.commitDragOrigin(id: paper.id, to: newOrigin)
         }
 
         let clampedOrigin = PinnedPaperStore.clampedOrigin(

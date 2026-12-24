@@ -64,15 +64,18 @@ struct PaperSheetView: View {
 
     let snapshot: PaperSnapshot
     let width: CGFloat
+    let castsExportShadow: Bool
     let imageResolver: (PaperImageReference) -> NSImage?
 
     init(
         snapshot: PaperSnapshot,
         width: CGFloat = PaperSheetView.defaultWidth,
+        castsExportShadow: Bool = false,
         imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
     ) {
         self.snapshot = snapshot
         self.width = width
+        self.castsExportShadow = castsExportShadow
         self.imageResolver = imageResolver
     }
 
@@ -111,10 +114,18 @@ struct PaperSheetView: View {
         .padding(.bottom, bottomPadding)
         .padding(.horizontal, horizontalPadding)
         .frame(width: width, alignment: .leading)
-        .background(style.paperBackground)
         .foregroundStyle(style.textColor)
-        .clipShape(paperClipShape)
-        .compositingGroup()
+        .background {
+            if castsExportShadow {
+                paperClipShape
+                    .fill(style.paperBackground)
+                    .shadow(color: Color(hex: 0x281E0F).opacity(0.16), radius: 1, x: 0, y: 1)
+                    .shadow(color: Color(hex: 0x281E0F).opacity(0.22), radius: 10, x: 0, y: 8)
+            } else {
+                paperClipShape
+                    .fill(style.paperBackground)
+            }
+        }
     }
 
     private var paperClipShape: AnyShape {
@@ -446,15 +457,25 @@ struct PaperSheetView: View {
 
 // MARK: - 2x Full-Length Exporter (WeChat-Safe Opaque Margin)
 
+enum PrintExportResult: Sendable {
+    case success(PrintPaperExporter.RenderedExport)
+    case exceedsBudget
+    case renderFailed
+}
+
 @MainActor
 enum PrintPaperExporter {
     static let defaultPaperWidth: CGFloat = PaperSheetView.defaultWidth
     static let exportMargin: CGFloat = 24
     static let exportScale: CGFloat = 2.0
-    /// Hard pixel budget for exported images so ultra-long notes uniformly lower scale
-    /// rather than truncating content or exhausting memory.
-    static let maxExportPixels: Int = 16_000_000
-    static let maxExportPixelDimension: Int = 12_000
+    /// Minimum allowed export scale (1.5x -> ~477px wide) so exported text is always crisp.
+    static let minExportScale: CGFloat = 1.5
+    /// Total pixel budget (~28 MP: holds up to ~22,000pt / ~500 lines at full 2.0x,
+    /// and ~39,000pt / ~900 lines down to 1.5x before rejecting extreme lengths).
+    static let maxExportPixels: Int = 28_000_000
+    /// Tile band pixel height (divisible by both 2 and 3 so 2.0x and 1.5x band edges land on
+    /// exact integer point & pixel coordinates while staying well below Metal's 16,384px texture cap).
+    static let maxTilePixelHeight: Int = 7998
 
     struct RenderedExport: @unchecked Sendable {
         let pngData: Data
@@ -473,21 +494,38 @@ enum PrintPaperExporter {
             }
             if let filePath = ref.filePath, !filePath.isEmpty {
                 let expanded = (filePath as NSString).expandingTildeInPath
-                guard FileManager.default.fileExists(atPath: expanded) else { return nil }
-                return NSImage(contentsOfFile: expanded)
+                let resolved = URL(fileURLWithPath: expanded).resolvingSymlinksInPath()
+                let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey])
+                guard values?.isRegularFile == true,
+                      let data = try? Data(contentsOf: resolved),
+                      let image = NSImage(data: data),
+                      image.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil else {
+                    return nil
+                }
+                return image
             }
             guard let imageStore else { return nil }
             return imageStore.image(for: EmbeddedImageRequest(name: ref.displayName, id: nil))
         }
     }
 
-    static func effectiveScale(for pointSize: CGSize, requestedScale: CGFloat = exportScale) -> CGFloat {
+    /// Computes export scale in `[minExportScale, requestedScale]`, or returns `nil` when even
+    /// `minExportScale` (1.5x) exceeds `maxExportPixels`.
+    static func resolvedScale(for pointSize: CGSize, requestedScale: CGFloat = exportScale) -> CGFloat? {
         let w = max(pointSize.width, 1)
         let h = max(pointSize.height, 1)
-        let maxDimScale = CGFloat(maxExportPixelDimension) / max(w, h)
-        let maxAreaScale = sqrt(CGFloat(maxExportPixels) / (w * h))
-        let resolved = min(requestedScale, maxDimScale, maxAreaScale)
-        return max(min(resolved, requestedScale), 0.5)
+        let areaAtMin = w * h * minExportScale * minExportScale
+        guard areaAtMin <= CGFloat(maxExportPixels) else {
+            return nil
+        }
+        let areaAtRequested = w * h * requestedScale * requestedScale
+        if areaAtRequested <= CGFloat(maxExportPixels) {
+            return requestedScale
+        }
+        let fitted = sqrt(CGFloat(maxExportPixels) / (w * h))
+        // Snap down to 0.05 increments above minExportScale for clean pixel ratios
+        let snapped = max(minExportScale, floor(fitted * 20) / 20)
+        return min(snapped, requestedScale)
     }
 
     /// Measures the exact unconstrained height of a `PaperSheetView` at the given width.
@@ -504,8 +542,7 @@ enum PrintPaperExporter {
         return max(ceil(fitting.height), 96)
     }
 
-    /// Renders the complete untruncated paper at up to 2x resolution (uniformly lowered when exceeding pixel budget)
-    /// onto an opaque soft-matte margin with realistic drop shadows, ensuring zero alpha channel so pasting into WeChat never shows black edges.
+    /// Synchronous convenience wrapper returning `RenderedExport?`.
     static func renderExport(
         snapshot: PaperSnapshot,
         paperWidth: CGFloat = defaultPaperWidth,
@@ -513,24 +550,89 @@ enum PrintPaperExporter {
         scale: CGFloat = exportScale,
         imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
     ) -> RenderedExport? {
-        guard let rendered = renderCGImageOnMainActor(
+        guard case let .success(export) = renderExportResult(
+            snapshot: snapshot,
+            paperWidth: paperWidth,
+            margin: margin,
+            scale: scale,
+            imageResolver: imageResolver
+        ) else {
+            return nil
+        }
+        return export
+    }
+
+    static func renderExportResult(
+        snapshot: PaperSnapshot,
+        paperWidth: CGFloat = defaultPaperWidth,
+        margin: CGFloat = exportMargin,
+        scale: CGFloat = exportScale,
+        imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
+    ) -> PrintExportResult {
+        switch renderTilesOnMainActor(
             snapshot: snapshot,
             paperWidth: paperWidth,
             margin: margin,
             requestedScale: scale,
             imageResolver: imageResolver
-        ) else {
-            return nil
+        ) {
+        case .exceedsBudget:
+            return .exceedsBudget
+        case .failed:
+            return .renderFailed
+        case let .tiles(tiles, pixelSize, pointSize):
+            guard let export = Self.stitchAndEncodeOpaquePNG(
+                tiles: tiles,
+                pixelWidth: pixelSize.width,
+                pixelHeight: pixelSize.height,
+                pointSize: pointSize,
+                backdropColor: snapshot.style.exportBackdropNSColor
+            ) else {
+                return .renderFailed
+            }
+            return .success(export)
         }
-        return Self.encodeOpaquePNG(
-            cgImage: rendered.cgImage,
-            pointSize: rendered.pointSize,
-            backdropColor: snapshot.style.exportBackdropNSColor
-        )
     }
 
-    /// Renders SwiftUI view on `@MainActor`, then performs opaque compositing + PNG encoding
-    /// on a background worker thread so ultra-long notes never block the UI thread.
+    /// Renders SwiftUI bands on `@MainActor`, then stitches & encodes the final opaque PNG
+    /// on a background worker thread so long notes never stall the UI thread.
+    static func renderExportResultAsync(
+        snapshot: PaperSnapshot,
+        paperWidth: CGFloat = defaultPaperWidth,
+        margin: CGFloat = exportMargin,
+        scale: CGFloat = exportScale,
+        imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
+    ) async -> PrintExportResult {
+        let tileOutcome = renderTilesOnMainActor(
+            snapshot: snapshot,
+            paperWidth: paperWidth,
+            margin: margin,
+            requestedScale: scale,
+            imageResolver: imageResolver
+        )
+        switch tileOutcome {
+        case .exceedsBudget:
+            return .exceedsBudget
+        case .failed:
+            return .renderFailed
+        case let .tiles(tiles, pixelSize, pointSize):
+            let backdrop = snapshot.style.exportBackdropNSColor
+            let encoded = await Task.detached(priority: .userInitiated) {
+                Self.stitchAndEncodeOpaquePNG(
+                    tiles: tiles,
+                    pixelWidth: pixelSize.width,
+                    pixelHeight: pixelSize.height,
+                    pointSize: pointSize,
+                    backdropColor: backdrop
+                )
+            }.value
+            if let encoded {
+                return .success(encoded)
+            }
+            return .renderFailed
+        }
+    }
+
     static func renderExportAsync(
         snapshot: PaperSnapshot,
         paperWidth: CGFloat = defaultPaperWidth,
@@ -538,63 +640,106 @@ enum PrintPaperExporter {
         scale: CGFloat = exportScale,
         imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
     ) async -> RenderedExport? {
-        guard let rendered = renderCGImageOnMainActor(
+        guard case let .success(export) = await renderExportResultAsync(
             snapshot: snapshot,
             paperWidth: paperWidth,
             margin: margin,
-            requestedScale: scale,
+            scale: scale,
             imageResolver: imageResolver
         ) else {
             return nil
         }
-        let cgImage = rendered.cgImage
-        let pointSize = rendered.pointSize
-        let backdrop = snapshot.style.exportBackdropNSColor
-        return await Task.detached(priority: .userInitiated) {
-            Self.encodeOpaquePNG(cgImage: cgImage, pointSize: pointSize, backdropColor: backdrop)
-        }.value
+        return export
     }
 
-    private static func renderCGImageOnMainActor(
+    private struct RenderedTile: @unchecked Sendable {
+        let topPixelY: Int
+        let pixelHeight: Int
+        let cgImage: CGImage
+    }
+
+    private enum TileRenderOutcome {
+        case tiles([RenderedTile], pixelSize: (width: Int, height: Int), pointSize: CGSize)
+        case exceedsBudget
+        case failed
+    }
+
+    private static func renderTilesOnMainActor(
         snapshot: PaperSnapshot,
         paperWidth: CGFloat,
         margin: CGFloat,
         requestedScale: CGFloat,
         imageResolver: @escaping (PaperImageReference) -> NSImage?
-    ) -> (cgImage: CGImage, pointSize: CGSize)? {
+    ) -> TileRenderOutcome {
         let paperHeight = measurePaperHeight(snapshot: snapshot, width: paperWidth, imageResolver: imageResolver)
         let totalPointSize = CGSize(
             width: paperWidth + margin * 2,
             height: paperHeight + margin * 2
         )
-        let resolvedScale = effectiveScale(for: totalPointSize, requestedScale: requestedScale)
-
-        let exportView = ZStack {
-            snapshot.style.exportBackdropColor
-            PaperSheetView(snapshot: snapshot, width: paperWidth, imageResolver: imageResolver)
-                .shadow(color: Color(hex: 0x281E0F).opacity(0.16), radius: 1, x: 0, y: 1)
-                .shadow(color: Color(hex: 0x281E0F).opacity(0.22), radius: 10, x: 0, y: 8)
-                .padding(margin)
+        guard let resolvedScale = resolvedScale(for: totalPointSize, requestedScale: requestedScale) else {
+            return .exceedsBudget
         }
-        .frame(width: totalPointSize.width, height: totalPointSize.height)
+
+        let totalPixelWidth = max(1, Int(round(totalPointSize.width * resolvedScale)))
+        let totalPixelHeight = max(1, Int(round(totalPointSize.height * resolvedScale)))
+
+        let fullExportView = ZStack(alignment: .topLeading) {
+            snapshot.style.exportBackdropColor
+            PaperSheetView(
+                snapshot: snapshot,
+                width: paperWidth,
+                castsExportShadow: true,
+                imageResolver: imageResolver
+            )
+            .padding(margin)
+        }
+        .frame(width: totalPointSize.width, height: totalPointSize.height, alignment: .topLeading)
         .environment(\.colorScheme, snapshot.style == .ink ? .dark : .light)
 
-        let renderer = ImageRenderer(content: exportView)
-        renderer.scale = resolvedScale
-        renderer.proposedSize = ProposedViewSize(totalPointSize)
-        renderer.isOpaque = true
+        if totalPixelHeight <= maxTilePixelHeight {
+            let renderer = ImageRenderer(content: fullExportView)
+            renderer.scale = resolvedScale
+            renderer.proposedSize = ProposedViewSize(totalPointSize)
+            renderer.isOpaque = true
+            guard let cgImage = renderer.cgImage else { return .failed }
+            return .tiles(
+                [RenderedTile(topPixelY: 0, pixelHeight: cgImage.height, cgImage: cgImage)],
+                pixelSize: (cgImage.width, cgImage.height),
+                pointSize: totalPointSize
+            )
+        }
 
-        guard let renderedCG = renderer.cgImage else { return nil }
-        return (renderedCG, totalPointSize)
+        var tiles: [RenderedTile] = []
+        var pixelY = 0
+        while pixelY < totalPixelHeight {
+            let bandPixelHeight = min(maxTilePixelHeight, totalPixelHeight - pixelY)
+            let bandStartPt = CGFloat(pixelY) / resolvedScale
+            let bandHeightPt = CGFloat(bandPixelHeight) / resolvedScale
+
+            let bandView = fullExportView
+                .offset(y: -bandStartPt)
+                .frame(width: totalPointSize.width, height: bandHeightPt, alignment: .topLeading)
+                .clipped()
+
+            let renderer = ImageRenderer(content: bandView)
+            renderer.scale = resolvedScale
+            renderer.proposedSize = ProposedViewSize(width: totalPointSize.width, height: bandHeightPt)
+            renderer.isOpaque = true
+            guard let bandCG = renderer.cgImage else { return .failed }
+            tiles.append(RenderedTile(topPixelY: pixelY, pixelHeight: bandPixelHeight, cgImage: bandCG))
+            pixelY += bandPixelHeight
+        }
+
+        return .tiles(tiles, pixelSize: (totalPixelWidth, totalPixelHeight), pointSize: totalPointSize)
     }
 
-    nonisolated private static func encodeOpaquePNG(
-        cgImage renderedCG: CGImage,
+    nonisolated private static func stitchAndEncodeOpaquePNG(
+        tiles: [RenderedTile],
+        pixelWidth: Int,
+        pixelHeight: Int,
         pointSize totalPointSize: CGSize,
         backdropColor: NSColor
     ) -> RenderedExport? {
-        let pixelWidth = renderedCG.width
-        let pixelHeight = renderedCG.height
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -611,7 +756,18 @@ enum PrintPaperExporter {
         let backdrop = backdropColor.usingColorSpace(.sRGB) ?? .white
         ctx.setFillColor(backdrop.cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
-        ctx.draw(renderedCG, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+
+        for tile in tiles {
+            let drawHeight = min(tile.pixelHeight, pixelHeight - tile.topPixelY)
+            // CGContext origin is bottom-left; top band (topPixelY == 0) sits at y = pixelHeight - drawHeight.
+            let destRect = CGRect(
+                x: 0,
+                y: pixelHeight - tile.topPixelY - drawHeight,
+                width: pixelWidth,
+                height: drawHeight
+            )
+            ctx.draw(tile.cgImage, in: destRect)
+        }
 
         guard let opaqueCG = ctx.makeImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: opaqueCG)

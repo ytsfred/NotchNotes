@@ -7,15 +7,18 @@ enum PinnedPaperStoreError: LocalizedError, Sendable {
     case archiveUnreadable
     case imageCopyFailed(String)
     case persistFailed(String)
+    case migrationFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .archiveUnreadable:
-            return "Existing pinned papers archive could not be read; refusing to overwrite."
+            return "Existing pinned papers archive could not be read or backed up; refusing to overwrite."
         case let .imageCopyFailed(reason):
             return "Failed to snapshot embedded image: \(reason)"
         case let .persistFailed(reason):
             return "Failed to save pinned papers: \(reason)"
+        case let .migrationFailed(reason):
+            return "Failed to migrate pinned papers: \(reason)"
         }
     }
 }
@@ -31,7 +34,7 @@ struct PinnedPaper: Identifiable, Codable, Equatable, Sendable {
     var originY: Double
     var rotationDegrees: Double
     var scale: Double
-    /// Maps strict image lookup keys (`assetID` if present, else `filePath` if present, else `displayName`)
+    /// Maps typed image lookup keys (`id:...`, `path:...`, `embed:...`; backward-compatible with legacy untyped keys)
     /// to snapshot filenames stored inside `PinnedPapers/Images/<paperID>/`.
     var imageFiles: [String: String]
 
@@ -78,6 +81,7 @@ private struct PersistedPinnedPapers: Codable, Equatable {
 final class PinnedPaperStore: ObservableObject {
     @Published private(set) var papers: [PinnedPaper] = []
     @Published private(set) var isWriteBlockedDueToLoadError = false
+    @Published private(set) var lastLoadWarningMessage: String?
 
     private(set) var baseDirectoryURL: URL
     private var archiveURL: URL
@@ -110,45 +114,111 @@ final class PinnedPaperStore: ObservableObject {
         loadFromCurrentArchive()
     }
 
-    /// Migrates `pinned-papers.json` and `PinnedPapers/Images/` into `destinationBaseDirectoryURL`
-    /// when notes are migrated to a fresh directory, then rebinds to the new directory.
-    /// Never deletes or alters old data if migration fails.
-    func migrateAndRebind(to destinationBaseDirectoryURL: URL) {
+    /// Transactional pre-commit migration of `pinned-papers.json` and every referenced image snapshot
+    /// into `destinationBaseDirectoryURL`.
+    /// - Never deletes or overwrites pre-existing files in destination.
+    /// - Completes incomplete pre-existing `<paperID>` image directories when missing files can be written.
+    /// - Rolls back ONLY files/directories created by this call on any error, keeping the store bound to the old directory.
+    func prepareMigration(to destinationBaseDirectoryURL: URL) throws {
         let destBase = destinationBaseDirectoryURL.standardizedFileURL
         guard destBase != baseDirectoryURL else { return }
+        guard !isWriteBlockedDueToLoadError else {
+            throw PinnedPaperStoreError.archiveUnreadable
+        }
 
         let fm = FileManager.default
         let destArchive = destBase.appendingPathComponent("pinned-papers.json")
-        let destImagesRoot = destBase
-            .appendingPathComponent("PinnedPapers", isDirectory: true)
-            .appendingPathComponent("Images", isDirectory: true)
+        // If destination already contains a pinned-papers archive, leave destination untouched.
+        if fm.fileExists(atPath: destArchive.path) {
+            return
+        }
+        guard !papers.isEmpty || fm.fileExists(atPath: archiveURL.path) else {
+            return
+        }
 
-        if !fm.fileExists(atPath: destArchive.path), fm.fileExists(atPath: archiveURL.path) {
-            do {
-                try fm.createDirectory(at: destBase, withIntermediateDirectories: true)
-                // Copy images first so archive never points to missing image snapshots
-                if fm.fileExists(atPath: imagesRootURL.path) {
-                    try fm.createDirectory(at: destImagesRoot.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if !fm.fileExists(atPath: destImagesRoot.path) {
-                        try fm.copyItem(at: imagesRootURL, to: destImagesRoot)
-                    } else {
-                        let subdirs = (try? fm.contentsOfDirectory(at: imagesRootURL, includingPropertiesForKeys: nil)) ?? []
-                        for subdir in subdirs {
-                            let targetSub = destImagesRoot.appendingPathComponent(subdir.lastPathComponent)
-                            if !fm.fileExists(atPath: targetSub.path) {
-                                try fm.copyItem(at: subdir, to: targetSub)
-                            }
-                        }
-                    }
-                }
-                let rawData = try Data(contentsOf: archiveURL)
-                try rawData.write(to: destArchive, options: .atomic)
-            } catch {
-                // Migration failed: keep old directory intact and still rebind cleanly so we never mix directories.
+        let destPinnedRoot = destBase.appendingPathComponent("PinnedPapers", isDirectory: true)
+        let destImagesRoot = destPinnedRoot.appendingPathComponent("Images", isDirectory: true)
+        var createdURLs: [URL] = []
+
+        func rollbackCreatedItems() {
+            for url in createdURLs.reversed() {
+                try? fm.removeItem(at: url)
             }
         }
 
-        rebind(to: destBase)
+        func ensureDirectory(_ dirURL: URL) throws {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dirURL.path, isDirectory: &isDir) {
+                if !isDir.boolValue {
+                    throw PinnedPaperStoreError.migrationFailed("Destination path is not a directory: \(dirURL.path)")
+                }
+                return
+            }
+            // Track every newly created ancestor component within destBase
+            var missingChain: [URL] = []
+            var cursor = dirURL
+            while cursor.path != destBase.path && cursor.path.hasPrefix(destBase.path + "/") {
+                if !fm.fileExists(atPath: cursor.path) {
+                    missingChain.append(cursor)
+                    cursor = cursor.deletingLastPathComponent()
+                } else {
+                    break
+                }
+            }
+            try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            for createdDir in missingChain.reversed() {
+                createdURLs.append(createdDir)
+            }
+        }
+
+        do {
+            try ensureDirectory(destBase)
+
+            // Copy & verify every referenced image file per paper before writing destination JSON
+            for paper in papers {
+                let uniqueFilenames = Set(paper.imageFiles.values)
+                guard !uniqueFilenames.isEmpty else { continue }
+                let srcPaperDir = imagesDirectoryURL(for: paper.id)
+                let destPaperDir = destImagesRoot.appendingPathComponent(paper.id.uuidString, isDirectory: true)
+                try ensureDirectory(destPaperDir)
+
+                for filename in uniqueFilenames.sorted() {
+                    let srcFile = srcPaperDir.appendingPathComponent(filename)
+                    let destFile = destPaperDir.appendingPathComponent(filename)
+
+                    // If destination already has a file at this path, verify it is a decodable image; never overwrite/delete it.
+                    if fm.fileExists(atPath: destFile.path) {
+                        guard Self.isDecodableRegularImageFile(at: destFile) else {
+                            throw PinnedPaperStoreError.migrationFailed("Existing destination image is unreadable: \(destFile.lastPathComponent)")
+                        }
+                        continue
+                    }
+
+                    guard let verifiedBytes = Self.readDecodableImageBytes(from: srcFile) else {
+                        throw PinnedPaperStoreError.migrationFailed("Source pinned image missing or unreadable: \(filename)")
+                    }
+                    try verifiedBytes.write(to: destFile, options: .atomic)
+                    createdURLs.append(destFile)
+                    guard Self.isDecodableRegularImageFile(at: destFile) else {
+                        throw PinnedPaperStoreError.migrationFailed("Migrated image failed decode verification: \(filename)")
+                    }
+                }
+            }
+
+            // Atomically write destination pinned-papers.json
+            let payload = PersistedPinnedPapers(papers: papers)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let archiveData = try encoder.encode(payload)
+            try archiveData.write(to: destArchive, options: .atomic)
+            createdURLs.append(destArchive)
+        } catch let err as PinnedPaperStoreError {
+            rollbackCreatedItems()
+            throw err
+        } catch {
+            rollbackCreatedItems()
+            throw PinnedPaperStoreError.migrationFailed(error.localizedDescription)
+        }
     }
 
     @discardableResult
@@ -192,7 +262,6 @@ final class PinnedPaperStore: ObservableObject {
         do {
             try writeArchiveAtomically(nextPapers)
         } catch {
-            // Roll back copied image directory on JSON write failure
             try? FileManager.default.removeItem(at: imagesDirectoryURL(for: paperID))
             throw error
         }
@@ -202,7 +271,6 @@ final class PinnedPaperStore: ObservableObject {
         return paper
     }
 
-    /// Convenience non-throwing wrapper kept for existing callers/tests.
     @discardableResult
     func pin(
         snapshot: PaperSnapshot,
@@ -230,21 +298,23 @@ final class PinnedPaperStore: ObservableObject {
         )
     }
 
-    func updateOrigin(id: UUID, to origin: CGPoint) {
-        guard !isWriteBlockedDueToLoadError else { return }
+    func updateOriginOrThrow(id: UUID, to origin: CGPoint) throws {
+        guard !isWriteBlockedDueToLoadError else {
+            throw PinnedPaperStoreError.archiveUnreadable
+        }
         guard let index = papers.firstIndex(where: { $0.id == id }) else { return }
         let dx = abs(papers[index].originX - Double(origin.x))
         let dy = abs(papers[index].originY - Double(origin.y))
         guard dx > 0.5 || dy > 0.5 else { return }
         var nextPapers = papers
         nextPapers[index].origin = origin
-        do {
-            try writeArchiveAtomically(nextPapers)
-            papers = nextPapers
-            isDirty = false
-        } catch {
-            // Keep previous persisted state intact if disk write fails.
-        }
+        try writeArchiveAtomically(nextPapers)
+        papers = nextPapers
+        isDirty = false
+    }
+
+    func updateOrigin(id: UUID, to origin: CGPoint) {
+        try? updateOriginOrThrow(id: id, to: origin)
     }
 
     func removeOrThrow(id: UUID) throws {
@@ -255,7 +325,6 @@ final class PinnedPaperStore: ObservableObject {
         var nextPapers = papers
         nextPapers.remove(at: index)
 
-        // Write updated JSON atomically FIRST; only delete image snapshots AFTER write succeeds!
         try writeArchiveAtomically(nextPapers)
         papers = nextPapers
         isDirty = false
@@ -273,13 +342,25 @@ final class PinnedPaperStore: ObservableObject {
         }
     }
 
-    /// Strict snapshot-only resolver: pinned papers ONLY read their own copied snapshots
-    /// matched strictly by `ref.lookupKey` (ID if present, else filePath, else displayName).
+    /// Strict snapshot-only resolver: pinned papers ONLY read their own copied snapshots.
+    /// Uses typed keys (`id:`, `path:`, `embed:`) and falls back to untyped `legacyLookupKey`
+    /// only for archives saved before typed keys were introduced.
     func imageResolver(for paper: PinnedPaper) -> @Sendable (PaperImageReference) -> NSImage? {
         let dir = imagesDirectoryURL(for: paper.id)
         let files = paper.imageFiles
+        let hasTypedKeys = files.keys.contains(where: {
+            $0.hasPrefix("id:") || $0.hasPrefix("path:") || $0.hasPrefix("embed:")
+        })
         return { ref in
-            guard let filename = files[ref.lookupKey] else { return nil }
+            let filename: String?
+            if let typed = files[ref.lookupKey] {
+                filename = typed
+            } else if !hasTypedKeys, let legacy = files[ref.legacyLookupKey] {
+                filename = legacy
+            } else {
+                filename = nil
+            }
+            guard let filename else { return nil }
             let url = dir.appendingPathComponent(filename)
             return NSImage(contentsOf: url)
         }
@@ -320,6 +401,38 @@ final class PinnedPaperStore: ObservableObject {
         return CGPoint(x: clampedX, y: clampedY)
     }
 
+    /// Resolves symlinks, requires a regular file (never a directory), reads raw bytes,
+    /// and verifies the bytes decode as a real image with valid pixels.
+    private static func readDecodableImageBytes(from rawURL: URL) -> Data? {
+        let resolved = rawURL.resolvingSymlinksInPath()
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey]),
+              values.isRegularFile == true,
+              values.isDirectory != true else {
+            return nil
+        }
+        guard let data = try? Data(contentsOf: resolved), !data.isEmpty else {
+            return nil
+        }
+        guard isDecodableImageData(data) else {
+            return nil
+        }
+        return data
+    }
+
+    private static func isDecodableImageData(_ data: Data) -> Bool {
+        guard let img = NSImage(data: data),
+              img.size.width > 0,
+              img.size.height > 0,
+              img.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil else {
+            return false
+        }
+        return true
+    }
+
+    private static func isDecodableRegularImageFile(at url: URL) -> Bool {
+        readDecodableImageBytes(from: url) != nil
+    }
+
     private func copyReferencedImages(
         for markdown: String,
         paperID: UUID,
@@ -336,58 +449,67 @@ final class PinnedPaperStore: ObservableObject {
             let key = ref.lookupKey
             if mapping[key] != nil { continue }
 
-            // Locate existing source strictly by ID (if present) or filePath (if present) or displayName (only when bare).
-            var sourceURL: URL?
-            var resolvedImage: NSImage?
+            // Resolve strictly by reference type -> verified decodable image bytes (never symlinks, never directories, never non-image files).
+            var verifiedBytes: Data?
+            var fileExt = "png"
 
             if let assetID = ref.assetID, !assetID.isEmpty {
                 if let imageStore {
                     let strictReq = EmbeddedImageRequest(name: assetID, id: assetID)
-                    sourceURL = imageStore.storedFileURL(for: strictReq)
-                    if sourceURL == nil {
-                        resolvedImage = imageStore.image(for: strictReq)
+                    if let storedURL = imageStore.storedFileURL(for: strictReq),
+                       let bytes = Self.readDecodableImageBytes(from: storedURL) {
+                        verifiedBytes = bytes
+                        let ext = storedURL.resolvingSymlinksInPath().pathExtension
+                        if !ext.isEmpty { fileExt = ext }
+                    } else if let img = imageStore.image(for: strictReq),
+                              let tiff = img.tiffRepresentation,
+                              let rep = NSBitmapImageRep(data: tiff),
+                              let png = rep.representation(using: .png, properties: [:]),
+                              Self.isDecodableImageData(png) {
+                        verifiedBytes = png
                     }
                 }
             } else if let filePath = ref.filePath, !filePath.isEmpty {
                 let expanded = (filePath as NSString).expandingTildeInPath
-                if FileManager.default.fileExists(atPath: expanded) {
-                    sourceURL = URL(fileURLWithPath: expanded)
+                let candidateURL = URL(fileURLWithPath: expanded)
+                if let bytes = Self.readDecodableImageBytes(from: candidateURL) {
+                    verifiedBytes = bytes
+                    let ext = candidateURL.resolvingSymlinksInPath().pathExtension
+                    if !ext.isEmpty { fileExt = ext }
                 }
             } else if let imageStore {
                 let nameReq = EmbeddedImageRequest(name: ref.displayName, id: nil)
-                sourceURL = imageStore.storedFileURL(for: nameReq)
-                if sourceURL == nil {
-                    resolvedImage = imageStore.image(for: nameReq)
+                if let storedURL = imageStore.storedFileURL(for: nameReq),
+                   let bytes = Self.readDecodableImageBytes(from: storedURL) {
+                    verifiedBytes = bytes
+                    let ext = storedURL.resolvingSymlinksInPath().pathExtension
+                    if !ext.isEmpty { fileExt = ext }
+                } else if let img = imageStore.image(for: nameReq),
+                          let tiff = img.tiffRepresentation,
+                          let rep = NSBitmapImageRep(data: tiff),
+                          let png = rep.representation(using: .png, properties: [:]),
+                          Self.isDecodableImageData(png) {
+                    verifiedBytes = png
                 }
             }
 
-            // If the image was already missing in the original note, do NOT block pinning:
-            // the pinned paper will render the same missing-image placeholder as preview.
-            guard sourceURL != nil || resolvedImage != nil else {
+            // Missing image, directory, or non-image file in original note -> skip without blocking pin
+            // (matches preview's missing-image placeholder).
+            guard let bytes = verifiedBytes else {
                 continue
             }
 
             do {
                 try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
-                if let sourceURL {
-                    let ext = sourceURL.pathExtension.isEmpty ? "png" : sourceURL.pathExtension
-                    let filename = "img-\(counter).\(ext)"
-                    let destURL = targetDir.appendingPathComponent(filename)
-                    try FileManager.default.copyItem(at: sourceURL, to: destURL)
-                    counter += 1
-                    mapping[key] = filename
-                } else if let image = resolvedImage,
-                          let tiff = image.tiffRepresentation,
-                          let rep = NSBitmapImageRep(data: tiff),
-                          let png = rep.representation(using: .png, properties: [:]) {
-                    let filename = "img-\(counter).png"
-                    let destURL = targetDir.appendingPathComponent(filename)
-                    try png.write(to: destURL, options: .atomic)
-                    counter += 1
-                    mapping[key] = filename
-                } else {
-                    throw PinnedPaperStoreError.imageCopyFailed("Could not encode image '\(ref.displayName)'")
+                let filename = "img-\(counter).\(fileExt)"
+                let destURL = targetDir.appendingPathComponent(filename)
+                try bytes.write(to: destURL, options: .atomic)
+                // Verify written snapshot decodes cleanly from disk!
+                guard Self.isDecodableRegularImageFile(at: destURL) else {
+                    throw PinnedPaperStoreError.imageCopyFailed("Written snapshot failed decode verification: \(filename)")
                 }
+                counter += 1
+                mapping[key] = filename
             } catch let err as PinnedPaperStoreError {
                 throw err
             } catch {
@@ -412,25 +534,25 @@ final class PinnedPaperStore: ObservableObject {
     }
 
     private func loadFromCurrentArchive() {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: archiveURL.path) else {
-            papers = []
-            isWriteBlockedDueToLoadError = false
-            return
-        }
+        lastLoadWarningMessage = nil
 
+        // Read directly without pre-checking fileExists: ONLY "file does not exist" is an empty store.
         let rawData: Data
         do {
             rawData = try Data(contentsOf: archiveURL)
         } catch {
-            // File exists but cannot be read (permissions/transient I/O): block writes & preserve file!
+            if Self.isFileNotFoundError(error) {
+                papers = []
+                isWriteBlockedDueToLoadError = false
+                return
+            }
             papers = []
             isWriteBlockedDueToLoadError = true
+            lastLoadWarningMessage = "Could not read pinned-papers.json (\(error.localizedDescription)); store kept read-only."
             return
         }
 
         let decoder = JSONDecoder()
-        // Fast path: clean decode
         if let decoded = try? decoder.decode(PersistedPinnedPapers.self, from: rawData) {
             papers = decoded.papers
             isWriteBlockedDueToLoadError = false
@@ -442,10 +564,10 @@ final class PinnedPaperStore: ObservableObject {
             return
         }
 
-        // Partial corruption recovery: parse JSON container and decode entries individually.
         guard let jsonObject = try? JSONSerialization.jsonObject(with: rawData) else {
             papers = []
             isWriteBlockedDueToLoadError = true
+            lastLoadWarningMessage = "Pinned papers archive is corrupted; store kept read-only."
             return
         }
 
@@ -461,6 +583,7 @@ final class PinnedPaperStore: ObservableObject {
         guard let rawItems else {
             papers = []
             isWriteBlockedDueToLoadError = true
+            lastLoadWarningMessage = "Pinned papers archive has unexpected format; store kept read-only."
             return
         }
 
@@ -477,11 +600,18 @@ final class PinnedPaperStore: ObservableObject {
         }
 
         if skippedCount > 0 {
-            backupCorruptArchive(rawData)
+            let backedUp = backupCorruptArchive(rawData)
+            if !backedUp {
+                // Backup failed: keep valid papers visible in read-only mode and block overwriting original file!
+                papers = recovered
+                isWriteBlockedDueToLoadError = true
+                lastLoadWarningMessage = "Skipped \(skippedCount) corrupt pinned paper(s), but backup failed; store kept read-only."
+                return
+            }
             if recovered.isEmpty && !rawItems.isEmpty {
-                // Every entry was corrupt: preserve archive and block overwriting.
                 papers = []
                 isWriteBlockedDueToLoadError = true
+                lastLoadWarningMessage = "All pinned paper entries were corrupt; raw file backed up and store kept read-only."
                 return
             }
         }
@@ -490,9 +620,29 @@ final class PinnedPaperStore: ObservableObject {
         isWriteBlockedDueToLoadError = false
     }
 
-    private func backupCorruptArchive(_ rawData: Data) {
+    private static func isFileNotFoundError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isFileNotFoundError(underlying)
+        }
+        return false
+    }
+
+    @discardableResult
+    private func backupCorruptArchive(_ rawData: Data) -> Bool {
         let stamp = Int(Date().timeIntervalSince1970)
         let backupURL = baseDirectoryURL.appendingPathComponent("pinned-papers.corrupt-\(stamp)-\(UUID().uuidString.prefix(4)).json")
-        try? rawData.write(to: backupURL, options: .atomic)
+        do {
+            try rawData.write(to: backupURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 }

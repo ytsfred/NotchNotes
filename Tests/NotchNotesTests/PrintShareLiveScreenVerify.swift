@@ -248,4 +248,92 @@ struct PrintShareLiveScreenVerify {
         #expect(monotonicViolations == 0)
         #expect(settledWallTime != nil)
     }
+
+    /// Runs the full print animation WITHOUT calling screencapture so CADisplayLink runs
+    /// at full native refresh rate. Measures BOTH the built-in notched display (if online)
+    /// and any external display, recording exact refresh rate, frame count, max interval,
+    /// and dropped frames (>1.5x frame duration).
+    @Test(.enabled(if: outputDir != nil))
+    func measureLiveDisplayLinkSmoothness() async throws {
+        guard let outputDir = Self.outputDir else { return }
+        let outURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LiveFPSVerify-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let suite = "NotchNotesTests.LiveFPS.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            systemSleepGuard: LiveVerifySleepGuardStub(),
+            sleepDisabledState: { false },
+            launchAtLoginController: LiveVerifyLaunchAtLoginStub()
+        )
+        settings.language = .chinese
+        settings.printPaperStyle = .receipt
+        let imageStore = LocalImageStore(baseDirectoryURL: tempDir)
+
+        let displays = NSScreen.screens.compactMap(\.displayMetrics)
+        // Test built-in notched display first (if online) and one non-notched display (if online)
+        var targets: [DisplayMetrics] = []
+        if let notchedBuiltIn = displays.first(where: { $0.isBuiltIn && $0.measuredNotchSize.width > 0 }) {
+            targets.append(notchedBuiltIn)
+        }
+        if let external = displays.first(where: { !$0.isBuiltIn }) {
+            targets.append(external)
+        }
+        if targets.isEmpty, let first = displays.first {
+            targets.append(first)
+        }
+
+        var lines: [String] = []
+        for display in targets {
+            let preview = PrintPreviewController(
+                settingsStore: settings,
+                imageStore: imageStore,
+                allowsWindowPresentation: true,
+                reduceMotionProvider: { false }
+            )
+            defer { preview.dismiss(animated: false) }
+
+            preview.present(markdown: Self.sampleMarkdown, on: display, initialDelay: 0.02)
+            let deadline = ProcessInfo.processInfo.systemUptime + 5.0
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                if preview.motion?.phase == .settled && preview.isActionBarVisibleForTesting {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(30))
+            }
+
+            let telemetry = try #require(preview.frameTelemetryForTesting())
+            let label = display.isBuiltIn ? "Built-in(notched=\(telemetry.hasPhysicalNotch))" : "External(notched=\(telemetry.hasPhysicalNotch))"
+            let summary = String(
+                format: "[LiveFPS] %@ id=%u refresh=%.0fHz expectedDt=%.2fms frames=%d total=%.3fs maxInterval=%.2fms droppedOver1.5x=%d",
+                label,
+                telemetry.displayID,
+                telemetry.refreshRateHz,
+                telemetry.expectedFrameDuration * 1000,
+                telemetry.frameCount,
+                telemetry.totalDuration,
+                telemetry.maxFrameInterval * 1000,
+                telemetry.droppedOver1_5xCount
+            )
+            print(summary)
+            lines.append(summary)
+            preview.dismiss(animated: false)
+            try await Task.sleep(for: .milliseconds(80))
+        }
+
+        try (lines.joined(separator: "\n") + "\n")
+            .write(to: outURL.appendingPathComponent("live-fps-telemetry.txt"), atomically: true, encoding: .utf8)
+    }
 }

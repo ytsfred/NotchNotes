@@ -1025,6 +1025,18 @@ struct AppStrings: Sendable {
         localized(zh: "钉在桌面失败，请检查存储权限", en: "Couldn’t Pin to Desktop", ko: "바탕화면 고정 실패")
     }
 
+    var toastExportTooLong: String {
+        localized(zh: "笔记过长，超出单张图片导出上限", en: "Note is too long to export as a single image", ko: "메모가 너무 길어 단일 이미지로 내보낼 수 없습니다")
+    }
+
+    var toastUnpinFailed: String {
+        localized(zh: "移除钉纸失败，请检查磁盘空间或权限", en: "Couldn’t Remove Pinned Note", ko: "고정 메모 제거 실패")
+    }
+
+    var toastMoveSaveFailed: String {
+        localized(zh: "保存钉纸位置失败，已恢复原位", en: "Couldn’t Save Pinned Position", ko: "고정 위치 저장 실패")
+    }
+
     func paperStyleTitle(_ style: PaperStyle) -> String {
         switch style {
         case .receipt:

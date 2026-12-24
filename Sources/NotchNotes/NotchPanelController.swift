@@ -1092,17 +1092,14 @@ final class NotchPanelController: NSObject {
         store.onStorageDirectoryChanged = { [weak imageStore] newDirectory in
             imageStore?.updateBaseDirectory(newDirectory)
         }
+        store.onWillMigrateStorageDirectory = { [weak self] _, destinationDirectory in
+            try self?.pinnedPaperStore.prepareMigration(to: destinationDirectory)
+        }
         store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
             guard let self else { return }
             self.printPreviewController.dismiss(animated: false)
             self.pinnedPaperManager.closeAllWindowsWithoutDeleting()
-            switch switchResult {
-            case let .migratedCurrentNotes(directoryURL, _):
-                self.pinnedPaperStore.migrateAndRebind(to: directoryURL)
-            case let .loadedExistingNotes(directoryURL, _, _),
-                 let .unchanged(directoryURL):
-                self.pinnedPaperStore.rebind(to: directoryURL)
-            }
+            self.pinnedPaperStore.rebind(to: switchResult.directoryURL)
             if self.startsEventMonitoring {
                 self.pinnedPaperManager.restoreAll(in: self.currentDisplays())
             }
@@ -1980,6 +1977,9 @@ final class NotchPanelController: NSObject {
 
     func revealEdgeDockedPanel(animated: Bool = true, activate: Bool = false) {
         guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen else { return }
+        if printPreviewController.isPresenting {
+            printPreviewController.dismiss(animated: false)
+        }
         cancelEdgeHoverEnter()
         cancelEdgeCollapse()
         if activate {
