@@ -158,6 +158,7 @@ final class DrawerState: ObservableObject {
     var todayMeasuredContentHeight: CGFloat?
     var onTodayContentHeightChanged: (() -> Void)?
     var triggerTodayHeroCompleteForTesting: (() -> Bool)?
+    var triggerTodaySecondaryCompleteForTesting: ((UUID) -> Bool)?
     private weak var todayEditOwner: AnyObject?
     var onCommitPendingTodayEdits: (() -> Void)?
     var onCancelTodayEdit: (() -> Bool)?
@@ -220,16 +221,19 @@ final class DrawerState: ObservableObject {
 
     func showGoalPage(store: NoteStore, editor: EditorInteractionState) {
         highlightedNoteID = nil
+        isShowingCompletedTodayList = false
         guard !isShowingGoalPage else { return }
         if !editor.hasMarkedText(), let range = editor.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         isShowingGoalPage = true
+        requestGoalDefaultFocus()
     }
 
     func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
         commitPendingTodayEditsIfNeeded()
         highlightedNoteID = nil
+        isShowingCompletedTodayList = false
         let wasShowingGoal = isShowingGoalPage
         if !wasShowingGoal && (store.activeTabID == id || editor.hasMarkedText()) {
             return
@@ -504,6 +508,7 @@ struct NotebookView: View {
                     drawerState.commitPendingTodayEditsIfNeeded()
                     rememberSelection()
                     drawerState.highlightedNoteID = nil
+                    drawerState.isShowingCompletedTodayList = false
                     drawerState.isShowingGoalPage = false
                     store.addTab()
                 },

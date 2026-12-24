@@ -295,6 +295,7 @@ struct FadingSecondaryVisual: Identifiable {
     let id: UUID
     let todoID: UUID
     let text: String
+    let originalSecondaryIndex: Int
     let startTime: Date
     let reduceMotion: Bool
 }
@@ -346,7 +347,10 @@ final class TodayAnimationCoordinator: ObservableObject {
         now: Date = Date()
     ) {
         // 1. Persist immediately BEFORE starting any visual animation (Req 3).
+        // If persistence fails, keep the in-memory change for retry & visible error notice,
+        // and do NOT pretend success with a tear-off animation.
         guard goalStore.completeTodo(id: item.id) else { return }
+        guard goalStore.lastSaveErrorMessage == nil else { return }
 
         promotionGeneration += 1
         let gen = promotionGeneration
@@ -424,18 +428,21 @@ final class TodayAnimationCoordinator: ObservableObject {
 
     func completeSecondary(
         item: GoalTodoItem,
+        secondaryIndex: Int = 0,
         in goalStore: GoalStore,
         reduceMotion: Bool,
         now: Date = Date()
     ) {
-        // Persist immediately BEFORE fade-out.
+        // Persist immediately BEFORE fade-out; do not play success fade if save failed.
         guard goalStore.completeTodo(id: item.id) else { return }
+        guard goalStore.lastSaveErrorMessage == nil else { return }
 
         let fadeID = UUID()
         let ghost = FadingSecondaryVisual(
             id: fadeID,
             todoID: item.id,
             text: item.text,
+            originalSecondaryIndex: max(0, secondaryIndex),
             startTime: now,
             reduceMotion: reduceMotion
         )

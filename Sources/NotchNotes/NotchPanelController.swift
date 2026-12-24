@@ -1109,7 +1109,8 @@ final class NotchPanelController: NSObject {
         self.goalStore = goalStore ?? GoalStore(
             baseDirectoryURL: store.storageDirectoryURL,
             calendar: calendar,
-            nowProvider: nowProvider
+            nowProvider: nowProvider,
+            defaults: store.recoveryDefaults
         )
         self.settingsStore = settingsStore
         self.imageStore = LocalImageStore(baseDirectoryURL: store.storageDirectoryURL)
@@ -1166,6 +1167,8 @@ final class NotchPanelController: NSObject {
             guard let self else { return }
             self.printPreviewController.dismiss(animated: false)
             self.pinnedPaperManager.closeAllWindowsWithoutDeleting()
+            self.drawerState.cancelTodayAnimationsIfNeeded()
+            self.drawerState.isShowingCompletedTodayList = false
             self.pinnedPaperStore.rebind(to: switchResult.directoryURL)
             self.goalStore.rebind(to: switchResult.directoryURL, flushPrevious: false)
             if self.startsEventMonitoring {
@@ -2037,6 +2040,7 @@ final class NotchPanelController: NSObject {
 
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -2046,6 +2050,7 @@ final class NotchPanelController: NSObject {
         }
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -2247,12 +2252,16 @@ final class NotchPanelController: NSObject {
             // Explicit note/new-note entry: run cross-day cleanup at most once without consuming
             // today's first-open routing.
             _ = goalStore.performCrossDayCleanupIfNeeded(now: nowProvider())
+            drawerState.isShowingCompletedTodayList = false
             drawerState.isShowingGoalPage = false
             return
         }
         let outcome = goalStore.handlePanelOpening(now: nowProvider())
         if outcome.isFirstOpenToday {
+            drawerState.isShowingCompletedTodayList = false
             drawerState.isShowingGoalPage = outcome.shouldRouteToTodayPage
+        } else if !goalStore.hasDoneTodos {
+            drawerState.isShowingCompletedTodayList = false
         }
     }
 
@@ -2283,6 +2292,7 @@ final class NotchPanelController: NSObject {
 
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -2344,6 +2354,7 @@ final class NotchPanelController: NSObject {
         }
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         store.flush(waitForDisk: false)
         isExpanded = false
@@ -3110,6 +3121,7 @@ final class NotchPanelController: NSObject {
         }
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -3570,7 +3582,11 @@ final class NotchPanelController: NSObject {
         goalStore.$todos
             .dropFirst()
             .sink { [weak self] _ in
-                guard let self, self.isExpanded, self.drawerState.isShowingGoalPage else { return }
+                guard let self else { return }
+                if !self.goalStore.hasDoneTodos && self.drawerState.isShowingCompletedTodayList {
+                    self.drawerState.isShowingCompletedTodayList = false
+                }
+                guard self.isExpanded, self.drawerState.isShowingGoalPage else { return }
                 let allowShrink = !self.drawerState.todayAnimationCoordinator.isHoldingHeroSlot
                 self.scheduleAutoGrow(allowShrink: allowShrink, ensureCaretVisible: false)
             }
@@ -3705,6 +3721,7 @@ final class NotchPanelController: NSObject {
         }
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -3744,6 +3761,7 @@ final class NotchPanelController: NSObject {
             drawerState.commitPendingTodayEditsIfNeeded()
             goalStore.flush()
             drawerState.highlightedNoteID = nil
+            drawerState.isShowingCompletedTodayList = false
             drawerState.isShowingGoalPage = false
         } else if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
@@ -3815,6 +3833,7 @@ final class NotchPanelController: NSObject {
 
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -3824,6 +3843,7 @@ final class NotchPanelController: NSObject {
         }
         drawerState.commitPendingTodayEditsIfNeeded()
         drawerState.cancelTodayAnimationsIfNeeded()
+        drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
         store.flush(waitForDisk: false)
 

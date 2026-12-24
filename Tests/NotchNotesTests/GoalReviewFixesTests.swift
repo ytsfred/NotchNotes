@@ -63,9 +63,7 @@ struct GoalReviewFixesTests {
             let settings = makeSettings(defaults: defaults)
             let goalStore = GoalStore(baseDirectoryURL: dir, calendar: cal, nowProvider: nowBox)
             goalStore.markOpenedTodayForTesting(now: day1)
-            if let first = goalStore.appendTodo(text: "已完成项") {
-                goalStore.completeTodo(id: first.id)
-            }
+            _ = goalStore.appendTodo(text: "已完成项", isDone: true)
             _ = goalStore.appendTodo(text: "未完成项")
             let display = makeDisplay()
             let controller = NotchPanelController(

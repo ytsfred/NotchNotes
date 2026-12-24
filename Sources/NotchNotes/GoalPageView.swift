@@ -180,7 +180,7 @@ struct GoalPageView: View {
     }
 
     private var showingCompletedList: Bool {
-        drawerState.isShowingCompletedTodayList
+        drawerState.isShowingCompletedTodayList && !goalStore.doneTodos.isEmpty
     }
 
     private var strings: AppStrings { settingsStore.strings }
@@ -263,6 +263,20 @@ struct GoalPageView: View {
                 )
                 .zIndex(10)
             }
+
+            if goalStore.lastSaveErrorMessage != nil {
+                Button {
+                    _ = goalStore.persistNow()
+                } label: {
+                    TodaySaveErrorToastView(message: strings.todaySaveFailedToast)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("todaySaveErrorToast")
+                .accessibilityLabel(strings.todaySaveFailedToast)
+                .padding(.bottom, done.isEmpty ? 10 : 34)
+                .frame(width: size.width, height: size.height, alignment: .bottom)
+                .zIndex(12)
+            }
         }
         .coordinateSpace(name: "todayPageRootSpace")
         .onPreferenceChange(TodayHeroRootFramePreferenceKey.self) { next in
@@ -280,11 +294,21 @@ struct GoalPageView: View {
                     handlePendingFocusRequestIfNeeded()
                 }
             )
+            if drawerState.isShowingCompletedTodayList && goalStore.doneTodos.isEmpty {
+                drawerState.isShowingCompletedTodayList = false
+            }
             drawerState.triggerTodayHeroCompleteForTesting = {
                 guard let hero = goalStore.heroTodo else { return false }
                 let m = TodayLayoutMetrics(size: size, hasDoneItems: goalStore.hasDoneTodos)
-                editController.commitPendingEdits(excludingTodoID: hero.id)
-                triggerHeroCompletion(hero: hero, metrics: m, heroAvailWidth: m.heroTextWidth(for: size.width))
+                completeHeroAndRestoreFocus(hero: hero, metrics: m, heroAvailWidth: m.heroTextWidth(for: size.width))
+                return true
+            }
+            drawerState.triggerTodaySecondaryCompleteForTesting = { id in
+                let secondaryList = animationCoordinator.isHoldingHeroSlot
+                    ? goalStore.undoneTodos
+                    : goalStore.secondaryUndoneTodos
+                guard let offset = secondaryList.firstIndex(where: { $0.id == id }) else { return false }
+                completeSecondaryAndRestoreFocus(item: secondaryList[offset], secondaryIndex: offset)
                 return true
             }
             handlePendingFocusRequestIfNeeded()
@@ -293,6 +317,7 @@ struct GoalPageView: View {
             editController.commitPendingEdits()
             animationCoordinator.cancelAllAnimations()
             drawerState.triggerTodayHeroCompleteForTesting = nil
+            drawerState.triggerTodaySecondaryCompleteForTesting = nil
             drawerState.unregisterTodayEditHandlers(owner: editController)
         }
         .onChange(of: drawerState.goalFocusRequestID) { _, _ in
@@ -355,8 +380,7 @@ struct GoalPageView: View {
                                 editController.focusAddRow(stealthCaret: false)
                             },
                             onComplete: {
-                                editController.commitPendingEdits(excludingTodoID: hero.id)
-                                triggerHeroCompletion(hero: hero, metrics: metrics, heroAvailWidth: heroAvailWidth)
+                                completeHeroAndRestoreFocus(hero: hero, metrics: metrics, heroAvailWidth: heroAvailWidth)
                             },
                             onDragChanged: { dy in
                                 updateReorderDrag(todoID: hero.id, translationY: dy, undone: undone)
@@ -387,17 +411,19 @@ struct GoalPageView: View {
                     }
 
                     VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
-                        ForEach(animationCoordinator.fadingSecondaryItems) { fading in
-                            FadingSecondaryRowView(
-                                visual: fading,
-                                font: secondaryFont,
-                                ringSize: metrics.restRingSize,
-                                gap: metrics.restGap,
-                                config: animationCoordinator.config
-                            )
-                        }
-
                         ForEach(Array(secondary.enumerated()), id: \.element.id) { offset, item in
+                            ForEach(
+                                animationCoordinator.fadingSecondaryItems.filter { $0.originalSecondaryIndex == offset }
+                            ) { fading in
+                                FadingSecondaryRowView(
+                                    visual: fading,
+                                    font: secondaryFont,
+                                    ringSize: metrics.restRingSize,
+                                    gap: metrics.restGap,
+                                    config: animationCoordinator.config
+                                )
+                            }
+
                             let undoneIndex = isHoldingHero ? offset : offset + 1
                             let isDraggingThis = draggingTodoID == item.id
                             TodaySecondaryRowView(
@@ -421,12 +447,7 @@ struct GoalPageView: View {
                                     editController.focusAddRow(stealthCaret: false)
                                 },
                                 onComplete: {
-                                    editController.commitPendingEdits(excludingTodoID: item.id)
-                                    animationCoordinator.completeSecondary(
-                                        item: item,
-                                        in: goalStore,
-                                        reduceMotion: effectiveReduceMotion
-                                    )
+                                    completeSecondaryAndRestoreFocus(item: item, secondaryIndex: offset)
                                 },
                                 onDragChanged: { dy in
                                     updateReorderDrag(todoID: item.id, translationY: dy, undone: undone)
@@ -453,6 +474,18 @@ struct GoalPageView: View {
                             .id(item.id)
                         }
 
+                        ForEach(
+                            animationCoordinator.fadingSecondaryItems.filter { $0.originalSecondaryIndex >= secondary.count }
+                        ) { fading in
+                            FadingSecondaryRowView(
+                                visual: fading,
+                                font: secondaryFont,
+                                ringSize: metrics.restRingSize,
+                                gap: metrics.restGap,
+                                config: animationCoordinator.config
+                            )
+                        }
+
                         TodayAddRowView(
                             draft: $addRowDraft,
                             placeholder: addRowPlaceholder,
@@ -467,7 +500,9 @@ struct GoalPageView: View {
                                 let trimmed = GoalStore.normalizedTodoText(submitted)
                                 guard !trimmed.isEmpty else { return }
                                 let wasEmpty = !goalStore.hasUndoneTodos
-                                if let created = goalStore.appendTodo(text: trimmed), wasEmpty {
+                                if let created = goalStore.appendTodo(text: trimmed),
+                                   wasEmpty,
+                                   goalStore.lastSaveErrorMessage == nil {
                                     animationCoordinator.triggerFirstHeroEntrance(
                                         todoID: created.id,
                                         reduceMotion: effectiveReduceMotion
@@ -656,6 +691,49 @@ struct GoalPageView: View {
             reduceMotion: effectiveReduceMotion,
             snapshot: snapshot
         )
+    }
+
+    private func completeHeroAndRestoreFocus(
+        hero: GoalTodoItem,
+        metrics: TodayLayoutMetrics,
+        heroAvailWidth: CGFloat
+    ) {
+        let wasEditingOther = editController.isEditingTodo(otherThan: hero.id)
+        editController.commitEditIfEditing(todoID: hero.id)
+        triggerHeroCompletion(hero: hero, metrics: metrics, heroAvailWidth: heroAvailWidth)
+        if !wasEditingOther {
+            refocusAddRowAfterCompletion()
+        }
+    }
+
+    private func completeSecondaryAndRestoreFocus(
+        item: GoalTodoItem,
+        secondaryIndex: Int
+    ) {
+        let wasEditingOther = editController.isEditingTodo(otherThan: item.id)
+        editController.commitEditIfEditing(todoID: item.id)
+        animationCoordinator.completeSecondary(
+            item: item,
+            secondaryIndex: secondaryIndex,
+            in: goalStore,
+            reduceMotion: effectiveReduceMotion
+        )
+        if !wasEditingOther {
+            refocusAddRowAfterCompletion()
+        }
+    }
+
+    private func refocusAddRowAfterCompletion() {
+        let stealth = addRowDraft.isEmpty
+        editController.focusAddRow(stealthCaret: stealth)
+        let controller = editController
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated {
+                guard !controller.isEditingTodo(otherThan: nil) else { return }
+                let stillEmpty = controller.addRowCoordinator?.textView?.string.isEmpty ?? stealth
+                controller.focusAddRow(stealthCaret: stillEmpty)
+            }
+        }
     }
 
     private func finishReorderDrag(undone: [GoalTodoItem]) {
@@ -894,24 +972,21 @@ private struct TodayHeroRowView: View {
             }
             .accessibilityLabel(strings.todayCompleteAction(item.text))
 
-            VStack(alignment: .leading, spacing: 2) {
-                if let promotion {
-                    TimelineView(.animation) { context in
-                        let elapsed = max(0, context.date.timeIntervalSince(promotion.startTime))
-                        let promo = animationConfig.sampleHeroPromotion(elapsed: elapsed)
-                        heroTextAndUnderline(
-                            textOffsetY: promo.textOffsetY,
-                            textScale: promo.textScale,
-                            textOpacity: promo.textOpacity,
-                            underlineTrimEnd: promo.underlineTrimEnd
-                        )
-                    }
-                } else {
+            // Keep a single stable TimelineView branch (paused when promotion == nil)
+            // with VStack(spacing: 2) INSIDE so TodayEditableTextView is never dismantled
+            // mid-IME when promotion finishes AND underline spacing stays exact (2pt).
+            TimelineView(.animation(paused: promotion == nil)) { context in
+                let promo = promotion.map {
+                    animationConfig.sampleHeroPromotion(
+                        elapsed: max(0, context.date.timeIntervalSince($0.startTime))
+                    )
+                }
+                VStack(alignment: .leading, spacing: 2) {
                     heroTextAndUnderline(
-                        textOffsetY: 0,
-                        textScale: 1,
-                        textOpacity: 1,
-                        underlineTrimEnd: 1
+                        textOffsetY: promo?.textOffsetY ?? 0,
+                        textScale: promo?.textScale ?? 1,
+                        textOpacity: promo?.textOpacity ?? 1,
+                        underlineTrimEnd: promo?.underlineTrimEnd ?? 1
                     )
                 }
             }
@@ -957,7 +1032,7 @@ private struct TodayHeroRowView: View {
             measuredWidth: $measuredTextWidth,
             onLiveTextChange: onTextChange,
             onCommit: onCommitText,
-            onSubmitEnter: onEnter,
+            onSubmitEnter: { _ in onEnter() },
             onRowDragChanged: onDragChanged,
             onRowDragEnded: onDragEnded
         )
@@ -1037,7 +1112,7 @@ private struct TodaySecondaryRowView: View {
                 measuredWidth: $measuredWidth,
                 onLiveTextChange: onTextChange,
                 onCommit: onCommitText,
-                onSubmitEnter: onEnter,
+                onSubmitEnter: { _ in onEnter() },
                 onRowDragChanged: onDragChanged,
                 onRowDragEnded: onDragEnded
             )
@@ -1130,8 +1205,8 @@ private struct TodayAddRowView: View {
                             draft = ""
                         }
                     },
-                    onSubmitEnter: {
-                        let trimmed = GoalStore.normalizedTodoText(draft)
+                    onSubmitEnter: { submitted in
+                        let trimmed = GoalStore.normalizedTodoText(submitted)
                         guard !trimmed.isEmpty else { return }
                         onSubmit(trimmed)
                     },
@@ -1203,6 +1278,28 @@ final class TodayPageEditController: ObservableObject {
         }
     }
 
+    func isEditingTodo(otherThan excludedID: UUID?) -> Bool {
+        guard let active = activeRowCoordinator,
+              active.parent.role != .addRow,
+              let tv = active.textView,
+              tv.window?.firstResponder === tv else {
+            return false
+        }
+        if let excludedID {
+            return active.parent.todoID != excludedID
+        }
+        return true
+    }
+
+    func commitEditIfEditing(todoID: UUID) {
+        guard let active = activeRowCoordinator,
+              active.parent.role != .addRow,
+              active.parent.todoID == todoID else {
+            return
+        }
+        active.commitPendingEdit(endEditing: true)
+    }
+
     func commitPendingEdits(excludingTodoID: UUID? = nil) {
         if let active = activeRowCoordinator {
             if excludingTodoID == nil || active.parent.todoID != excludingTodoID {
@@ -1249,7 +1346,7 @@ struct TodayEditableTextView: NSViewRepresentable {
     @Binding var measuredWidth: CGFloat
     let onLiveTextChange: (String) -> Void
     let onCommit: (String) -> Void
-    let onSubmitEnter: () -> Void
+    let onSubmitEnter: (String) -> Void
     var onComposingChanged: ((Bool) -> Void)? = nil
     var onRowDragChanged: ((CGFloat) -> Void)? = nil
     var onRowDragEnded: (() -> Void)? = nil
@@ -1548,11 +1645,26 @@ struct TodayEditableTextView: NSViewRepresentable {
                 || commandSelector == #selector(NSResponder.insertLineBreak(_:))
                 || commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) {
                 if parent.role == .addRow {
-                    parent.onSubmitEnter()
+                    guard let tv = self.textView else {
+                        parent.onSubmitEnter(parent.text)
+                        return true
+                    }
+                    // Synchronously capture & clear NSTextView before invoking submit so
+                    // an immediate collapse or next keystroke in the same turn never
+                    // duplicates the item or concatenates onto the old text.
+                    let submitted = committedString(from: tv)
+                    isProgrammaticUpdate = true
+                    parent.applyStyling(to: tv, text: "")
+                    tv.setSelectedRange(NSRange(location: 0, length: 0))
+                    savedText = ""
+                    isProgrammaticUpdate = false
+                    parent.onLiveTextChange("")
+                    parent.updateMetrics(for: tv)
+                    parent.onSubmitEnter(submitted)
                     return true
                 } else {
                     commitPendingEdit(endEditing: true)
-                    parent.onSubmitEnter()
+                    parent.onSubmitEnter("")
                     return true
                 }
             }
@@ -1815,5 +1927,28 @@ final class GoalRowNSTextView: NSTextView {
     override func unmarkText() {
         super.unmarkText()
         onMarkedTextStateChanged?(false)
+    }
+}
+
+/// Non-blocking save failure pill reusing the app's existing toast pill styling (`PrintToastPillView`).
+private struct TodaySaveErrorToastView: View {
+    let message: String
+
+    var body: some View {
+        Text(message)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(hex: 0x201E1B).opacity(0.94))
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+            }
+            .shadow(color: Color.black.opacity(0.24), radius: 10, x: 0, y: 4)
+            .accessibilityLabel(message)
     }
 }

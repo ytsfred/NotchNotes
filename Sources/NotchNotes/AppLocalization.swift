@@ -959,6 +959,14 @@ struct AppStrings: Sendable {
         localized(zh: "保存钉纸位置失败，已恢复原位", en: "Couldn’t Save Pinned Position", ko: "고정 위치 저장 실패")
     }
 
+    var todaySaveFailedToast: String {
+        localized(
+            zh: "待办保存失败，请检查存储权限或磁盘空间",
+            en: "Couldn’t save to-dos. Check storage permissions or disk space.",
+            ko: "할 일을 저장할 수 없습니다. 저장 권한 또는 디스크 공간을 확인하세요."
+        )
+    }
+
     func paperStyleTitle(_ style: PaperStyle) -> String {
         switch style {
         case .receipt:

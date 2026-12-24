@@ -33,6 +33,7 @@ final class NoteStore: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    var recoveryDefaults: UserDefaults { defaults }
     private(set) var archiveURL: URL?
     private let persistenceQueue = DispatchQueue(label: "io.github.oiloil.NotchNotes.persistence")
     private var pendingSave: DispatchWorkItem?
