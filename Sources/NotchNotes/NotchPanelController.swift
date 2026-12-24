@@ -645,8 +645,11 @@ class TransparentHitHostingView<Content: View>: FirstMouseHostingView<Content> {
 final class CompactFileDropHostingView<Content: View>: TransparentHitHostingView<Content> {
     var onFileDragTargeted: ((Bool) -> Void)?
     var onFilesDropped: (([URL]) -> Bool)?
+    var onDragSessionEnded: (() -> Void)?
+    var onHoverSignal: (() -> Void)?
 
     private var isFileDragTargeted = false
+    private var trackingArea: NSTrackingArea?
 
     required init(rootView: Content) {
         super.init(rootView: rootView)
@@ -656,6 +659,28 @@ final class CompactFileDropHostingView<Content: View>: TransparentHitHostingView
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverSignal?()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverSignal?()
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -674,6 +699,7 @@ final class CompactFileDropHostingView<Content: View>: TransparentHitHostingView
 
     override func draggingEnded(_ sender: NSDraggingInfo) {
         setFileDragTargeted(false)
+        onDragSessionEnded?()
     }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -792,6 +818,21 @@ final class NotchPanelController: NSObject {
     private var globalMouseUpMonitor: Any?
     private var edgeGlobalMouseMovedMonitor: Any?
     private var edgeLocalMouseMovedMonitor: Any?
+    private var notchGlobalMouseMovedMonitor: Any?
+    private var notchLocalMouseMovedMonitor: Any?
+    private var coalescedMouseMoveTask: DispatchWorkItem?
+    private var lastProcessedMouseMoveTime: TimeInterval = -.infinity
+    private var cachedActiveHotDisplayFrame: NSRect?
+    private var pendingPointerReevaluationTask: DispatchWorkItem?
+    private var isLeftMouseTrackingActive = false
+    private var fileDragExitTask: DispatchWorkItem?
+    private var fileDragSessionGeneration = 0
+    private var fileDragReleaseGraceDeadline: TimeInterval?
+    private var didDropInCurrentFileDrag = false
+    private static let mouseMoveTopBandMargin: CGFloat = 96
+    private static let mouseMoveCoalesceInterval: TimeInterval = 1.0 / 60.0
+    private static let fileDragReleaseGraceDuration: TimeInterval = 0.15
+    private static let fileDragExitGraceDuration: TimeInterval = 0.12
     private var edgeDisplayLink: CADisplayLink?
     private var lastEdgeDisplayLinkTimestamp: CFTimeInterval?
     private var rightEdgeMotion = RightEdgeDockMotion()
@@ -864,6 +905,9 @@ final class NotchPanelController: NSObject {
     let pinnedPaperManager: PinnedPaperManager
     let printPreviewController: PrintPreviewController
     private let pointerLocationProvider: () -> NSPoint
+    private let pressedMouseButtonsProvider: () -> Int
+    private let uptimeProvider: () -> TimeInterval
+    private let dragPasteboardProvider: () -> NSPasteboard
     private let displaysProvider: () -> [DisplayMetrics]
     private let fullScreenChecker: (CGDirectDisplayID) -> Bool
     private let usesCustomFullScreenChecker: Bool
@@ -956,9 +1000,12 @@ final class NotchPanelController: NSObject {
         rightEdgeMotion.phase
     }
 
-    var isMousePollingTimerActive: Bool {
-        mousePollingTimer != nil
-    }
+    var isMousePollingTimerActive: Bool { mousePollingTimer != nil }
+    var isNotchGlobalMouseMovedMonitorActive: Bool { notchGlobalMouseMovedMonitor != nil }
+    var isNotchLocalMouseMovedMonitorActive: Bool { notchLocalMouseMovedMonitor != nil }
+    var activeHotDisplayIDForTesting: CGDirectDisplayID? { activeHotDisplayID }
+    var isHotPanelVisibleForTesting: Bool { hotPanel.isVisible }
+    var hotHostingViewForTesting: CompactFileDropHostingView<CompactNotchView>? { hotHostingView }
 
     var currentHotFrame: NSRect {
         hotPanel.frame
@@ -1049,6 +1096,9 @@ final class NotchPanelController: NSObject {
         ipcSocketPath: String? = nil,
         startsEventMonitoring: Bool = true,
         pointerLocationProvider: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        pressedMouseButtonsProvider: @escaping () -> Int = { NSEvent.pressedMouseButtons },
+        uptimeProvider: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        dragPasteboardProvider: @escaping () -> NSPasteboard = { NSPasteboard(name: .drag) },
         displaysProvider: @escaping () -> [DisplayMetrics] = { NSScreen.screens.compactMap(\.displayMetrics) },
         fullScreenChecker: ((CGDirectDisplayID) -> Bool)? = nil
     ) {
@@ -1060,6 +1110,9 @@ final class NotchPanelController: NSObject {
         self.slashSession = slashSession
         self.startsEventMonitoring = startsEventMonitoring
         self.pointerLocationProvider = pointerLocationProvider
+        self.pressedMouseButtonsProvider = pressedMouseButtonsProvider
+        self.uptimeProvider = uptimeProvider
+        self.dragPasteboardProvider = dragPasteboardProvider
         self.displaysProvider = displaysProvider
         self.usesCustomFullScreenChecker = fullScreenChecker != nil
         self.fullScreenChecker = fullScreenChecker ?? Self.defaultFullScreenCheck(for:)
@@ -1148,9 +1201,10 @@ final class NotchPanelController: NSObject {
                     self.collapse(animated: true, returnFocus: true)
                 }
             }
+            self.schedulePointerReevaluation()
         }.store(in: &settingsCancellables)
         if startsEventMonitoring {
-            startMousePolling()
+            syncNotchIdleMonitoring()
             observeScreenChanges()
             observeApplicationChanges()
             observeActiveApplications()
@@ -1179,7 +1233,7 @@ final class NotchPanelController: NSObject {
         slashPopupController.hide()
         isExpanded = false
         activeExpandedDisplayID = nil
-        activeHotDisplayID = display?.displayID
+        setActiveHotDisplay(display)
         isRevealedForFileDrag = false
         drawerState.isExpanded = false
         drawerState.revealProgress = 0
@@ -1194,6 +1248,7 @@ final class NotchPanelController: NSObject {
         drawerPanel.placeAtNotch(drawerFrame(for: layout, on: display))
         drawerPanel.allowsKeyActivation = false
         drawerPanel.orderOut(nil)
+        syncNotchIdleMonitoring()
     }
 
     private var isDrawerOnCurrentSpace: Bool {
@@ -1262,10 +1317,12 @@ final class NotchPanelController: NSObject {
         }
         hotPanel.orderOut(nil)
         setDrawerExpanded(true, animated: animated)
+        syncNotchIdleMonitoring()
         if startsEventMonitoring {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isExpanded, !self.isPinned, self.presentationGeneration == generation else { return }
                 self.fullScreenSource = self.frontFullScreenWindow()
+                self.syncMousePollingState()
             }
         }
         guard activate else { return }
@@ -1313,6 +1370,7 @@ final class NotchPanelController: NSObject {
         guard !isExpanded || isPinned else { return }
         let display = isPinned ? (displayForFloatingPanel() ?? resolveDisplay()) : resolveDisplay()
         let layout = layout(for: display)
+        setActiveHotDisplay(display)
         rebuildHotContent(layout: layout)
         hotPanel.placeAtNotch(hotFrame(for: layout, on: display, timing: active))
         if startsEventMonitoring && settingsStore.triggerMode != .menuBar && (!isPinned || active) {
@@ -1414,6 +1472,7 @@ final class NotchPanelController: NSObject {
                     slashPopupController.sync()
                 }
             }
+            syncNotchIdleMonitoring()
         }
     }
 
@@ -1471,6 +1530,7 @@ final class NotchPanelController: NSObject {
             scheduleFloatingAutoFit()
         }
         slashPopupController.sync()
+        syncNotchIdleMonitoring()
     }
 
     // MARK: - Drag to Float & Snap Back to Notch
@@ -1505,6 +1565,7 @@ final class NotchPanelController: NSObject {
                 hasClearedNotchAfterDetach: true,
                 maxDownwardPull: 0
             )
+            syncNotchIdleMonitoring()
             return
         }
 
@@ -1533,6 +1594,7 @@ final class NotchPanelController: NSObject {
                 maxDownwardPull: 0
             )
         }
+        syncNotchIdleMonitoring()
     }
 
     func updateWindowDrag(to pointer: NSPoint) {
@@ -1660,6 +1722,7 @@ final class NotchPanelController: NSObject {
         guard let session = dragSession else { return }
         dragSession = nil
         drawerPanel.isDraggingFloatingWindow = false
+        defer { syncNotchIdleMonitoring() }
 
         if !session.isDetached {
             if case let .dockedNotch(pending) = session.origin, let pending {
@@ -1719,8 +1782,9 @@ final class NotchPanelController: NSObject {
         if let display = NotchGeometry.screenContaining(point: pointer, in: currentDisplays()) {
             activeExpandedDisplayID = display.displayID
         }
-        if startsEventMonitoring && (NSEvent.pressedMouseButtons & 1 == 1) {
+        if startsEventMonitoring && (pressedMouseButtonsProvider() & 1 == 1) {
             isTrackingBackgroundMove = true
+            syncMousePollingState()
             updateDragDockHints(pointer: pointer, floatingFrame: drawerPanel.frame)
         }
         slashPopupController.sync()
@@ -1729,6 +1793,7 @@ final class NotchPanelController: NSObject {
     private func finishBackgroundMoveIfNeeded(animated: Bool = true) {
         guard isTrackingBackgroundMove else { return }
         isTrackingBackgroundMove = false
+        syncMousePollingState()
         if let snapDisplayID = notchSnapTargetDisplayID {
             clearRightEdgeDockHint()
             snapFloatingWindowBackToNotch(displayID: snapDisplayID, animated: animated)
@@ -1960,7 +2025,7 @@ final class NotchPanelController: NSObject {
             }
             startEdgeDisplayLinkIfNeeded()
             syncEdgeMouseMovedMonitoring()
-            syncMousePollingState()
+            syncNotchIdleMonitoring()
         } else {
             rightEdgeMotion.snapCollapsed()
             isExpanded = false
@@ -1971,7 +2036,7 @@ final class NotchPanelController: NSObject {
             drawerPanel.orderOut(nil)
             syncEdgeHandlePanel()
             syncEdgeMouseMovedMonitoring()
-            syncMousePollingState()
+            syncNotchIdleMonitoring()
         }
     }
 
@@ -2954,6 +3019,7 @@ final class NotchPanelController: NSObject {
         setDrawerExpanded(false, animated: false)
         activeExpandedDisplayID = nil
         activeHotDisplayID = targetDisplayID
+        cachedActiveHotDisplayFrame = targetFrame
         drawerPanel.orderOut(nil)
         rebuildHotContent(layout: targetLayout, force: true)
         let baseHot = NotchGeometry.activationFrame(for: targetLayout, in: targetFrame)
@@ -2962,6 +3028,8 @@ final class NotchPanelController: NSObject {
         if startsEventMonitoring && settingsStore.triggerMode != .menuBar {
             hotPanel.orderFrontRegardless()
         }
+        syncNotchIdleMonitoring()
+        schedulePointerReevaluation()
     }
 
     private func settleFloatingWindowAfterDrag(pointer: NSPoint) {
@@ -3458,7 +3526,11 @@ final class NotchPanelController: NSObject {
         drawerPanel.makeFirstResponder(nil)
         isRevealedForFileDrag = false
         workspaceState.isShelfDropTargeted = false
+        fileDragExitTask?.cancel()
+        fileDragExitTask = nil
+        fileDragReleaseGraceDeadline = nil
         setDrawerExpanded(false, animated: animated)
+        syncNotchIdleMonitoring()
         let delay: TimeInterval = animated ? 0.13 : 0
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
@@ -3467,13 +3539,15 @@ final class NotchPanelController: NSObject {
             self.drawerState.dockedHeight = nil
             let display = self.resolveDisplay()
             let layout = self.layout(for: display)
-            self.activeHotDisplayID = display?.displayID
+            self.setActiveHotDisplay(display)
             self.drawerPanel.orderOut(nil)
             self.rebuildHotContent(layout: layout)
             self.hotPanel.placeAtNotch(self.hotFrame(for: layout, on: display))
             if self.startsEventMonitoring && self.settingsStore.triggerMode != .menuBar {
                 self.hotPanel.orderFrontRegardless()
             }
+            self.syncNotchIdleMonitoring()
+            self.schedulePointerReevaluation()
         }
     }
 
@@ -3778,6 +3852,12 @@ final class NotchPanelController: NSObject {
         host.onFilesDropped = { [weak self] urls in
             self?.receiveDroppedFiles(urls) ?? false
         }
+        host.onDragSessionEnded = { [weak self] in
+            self?.handleNativeFileDragEnded()
+        }
+        host.onHoverSignal = { [weak self] in
+            self?.handleNotchPointerTrackingCallback()
+        }
     }
 
     private func setDrawerExpanded(_ expanded: Bool, animated: Bool) {
@@ -3816,30 +3896,185 @@ final class NotchPanelController: NSObject {
         mousePollingTimer = nil
     }
 
-    /// Runs the 60Hz polling timer only outside right-edge docked mode.
-    /// In right-edge docked mode, idle wakeups drop to 0 via `NSTrackingArea`
-    /// and on-demand `mouseMoved` / `CADisplayLink` monitors.
+    /// Temporary 60Hz polling timer runs ONLY while left mouse button is held down
+    /// (covering window drag + Finder file drag), during bounded file-drag release grace,
+    /// while expanded unpinned over a native full-screen app, or while a click-mode
+    /// Space-transition opening click is confirming landing (<= 0.9s).
+    /// When collapsed and idle in all trigger modes, this returns `false` (0Hz).
+    private var shouldRunMousePollingTimer: Bool {
+        guard startsEventMonitoring, !isRightEdgeDocked else { return false }
+        if isLeftMouseTrackingActive { return true }
+        if dragSession != nil || isTrackingBackgroundMove { return true }
+        if isRevealedForFileDrag || workspaceState.isShelfDropTargeted || fileDragReleaseGraceDeadline != nil { return true }
+        if isExpanded && !isPinned && fullScreenSource != nil { return true }
+        if let click = pendingOpeningClick, !click.confirmedAtNotch { return true }
+        return false
+    }
+
     private func syncMousePollingState() {
-        guard startsEventMonitoring else {
-            stopMousePolling()
-            return
-        }
-        if isRightEdgeDocked {
-            stopMousePolling()
-        } else {
+        if shouldRunMousePollingTimer {
             startMousePolling()
+        } else {
+            stopMousePolling()
         }
+    }
+
+    private func shouldMonitorNotchMouseMoved(triggerMode: TriggerMode) -> Bool {
+        guard startsEventMonitoring, !isRightEdgeDocked else { return false }
+        if !isExpanded {
+            return triggerMode != .menuBar
+        }
+        return !isPinned && !isDrawerActivated && triggerMode == .hover
+    }
+
+    private func syncNotchMouseMovedMonitoring(triggerMode: TriggerMode? = nil) {
+        let effectiveMode = triggerMode ?? settingsStore.triggerMode
+        if shouldMonitorNotchMouseMoved(triggerMode: effectiveMode) {
+            if notchGlobalMouseMovedMonitor == nil {
+                notchGlobalMouseMovedMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+                    self?.handleNotchMouseMovedCallback()
+                }
+            }
+            if notchLocalMouseMovedMonitor == nil {
+                notchLocalMouseMovedMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+                    self?.handleNotchMouseMovedCallback()
+                    return event
+                }
+            }
+        } else {
+            coalescedMouseMoveTask?.cancel()
+            coalescedMouseMoveTask = nil
+            if let monitor = notchGlobalMouseMovedMonitor {
+                NSEvent.removeMonitor(monitor)
+                notchGlobalMouseMovedMonitor = nil
+            }
+            if let monitor = notchLocalMouseMovedMonitor {
+                NSEvent.removeMonitor(monitor)
+                notchLocalMouseMovedMonitor = nil
+            }
+        }
+    }
+
+    private func syncNotchIdleMonitoring(triggerMode: TriggerMode? = nil) {
+        syncMousePollingState()
+        syncNotchMouseMovedMonitoring(triggerMode: triggerMode)
+    }
+
+    private func setActiveHotDisplay(_ display: DisplayMetrics?) {
+        activeHotDisplayID = display?.displayID
+        cachedActiveHotDisplayFrame = display?.frame
+    }
+
+    /// Real callback invoked by both global and local `.mouseMoved` monitors.
+    /// Fast-paths middle-of-screen movement on the current display in O(1), and
+    /// coalesces dense (>60Hz) motion without ever dropping the final resting position.
+    func handleNotchMouseMovedCallback() {
+        guard !isRightEdgeDocked else { return }
+        let point = pointerLocationProvider()
+        if !isExpanded && !suppressHoverUntilExit {
+            if let activeFrame = cachedActiveHotDisplayFrame,
+               NotchGeometry.containsPoint(point, in: activeFrame, inclusiveMaxEdge: true),
+               activeFrame.maxY - point.y > Self.mouseMoveTopBandMargin {
+                return
+            }
+        }
+        let now = uptimeProvider()
+        let elapsed = now - lastProcessedMouseMoveTime
+        let shouldTriggerImmediately = !isExpanded
+            && settingsStore.triggerMode == .hover
+            && !suppressHoverUntilExit
+            && isInTrigger(point)
+        if elapsed >= Self.mouseMoveCoalesceInterval || shouldTriggerImmediately {
+            coalescedMouseMoveTask?.cancel()
+            coalescedMouseMoveTask = nil
+            processNotchPointerEvent(at: point, now: now)
+        } else {
+            guard coalescedMouseMoveTask == nil else { return }
+            let delay = max(0.001, Self.mouseMoveCoalesceInterval - elapsed)
+            let task = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.coalescedMouseMoveTask = nil
+                guard !self.isRightEdgeDocked else { return }
+                self.processNotchPointerEvent(
+                    at: self.pointerLocationProvider(),
+                    now: self.uptimeProvider()
+                )
+            }
+            coalescedMouseMoveTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
+        }
+    }
+
+    /// Unified second signal from `hotPanel`'s `NSTrackingArea` (`mouseEntered`/`mouseExited`).
+    func handleNotchPointerTrackingCallback() {
+        guard !isRightEdgeDocked else { return }
+        coalescedMouseMoveTask?.cancel()
+        coalescedMouseMoveTask = nil
+        processNotchPointerEvent(at: pointerLocationProvider(), now: uptimeProvider())
+    }
+
+    private func processNotchPointerEvent(at point: NSPoint, now: TimeInterval) {
+        lastProcessedMouseMoveTime = now
+        if settingsStore.triggerMode == .hover, isInTrigger(point), now - lastTriggerProbe >= 0.1 {
+            lastTriggerProbe = now
+            retireDisplacedDrawer()
+        }
+        handleMouseLocation(point, pressedMouseButtons: pressedMouseButtonsProvider())
+    }
+
+    /// Single-shot pointer re-evaluation scheduled after state changes where the mouse
+    /// may stay stationary (collapse animation completion, wake, Space change, screen
+    /// reconfiguration, settings change, timer start/stop, menu close).
+    private func schedulePointerReevaluation() {
+        guard startsEventMonitoring, !isRightEdgeDocked else { return }
+        pendingPointerReevaluationTask?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingPointerReevaluationTask = nil
+            guard !self.isRightEdgeDocked else { return }
+            self.processNotchPointerEvent(
+                at: self.pointerLocationProvider(),
+                now: self.uptimeProvider()
+            )
+        }
+        pendingPointerReevaluationTask = task
+        DispatchQueue.main.async(execute: task)
     }
 
     private func observeScreenChanges() {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workspaceDidChangeSpace(_:)),
                                                          name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(systemDidWake(_:)),
+                                                         name: NSWorkspace.didWakeNotification, object: nil)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(screenParametersChanged),
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+    }
+
+    @objc func systemDidWake(_ notification: Notification) {
+        refreshCachedDisplays()
+        if isRightEdgeDocked {
+            refreshFullScreenStateForEdgeDock()
+            if !isEdgeHandleHiddenForFullScreen && !isRightEdgeRevealed {
+                syncEdgeHandlePanel()
+            }
+            return
+        }
+        if !isExpanded {
+            let display = resolveDisplay()
+            let hotLayout = layout(for: display)
+            setActiveHotDisplay(display)
+            rebuildHotContent(layout: hotLayout)
+            hotPanel.placeAtNotch(hotFrame(for: hotLayout, on: display))
+            if startsEventMonitoring && settingsStore.triggerMode != .menuBar {
+                hotPanel.orderFrontRegardless()
+            }
+        }
+        syncNotchIdleMonitoring()
+        schedulePointerReevaluation()
     }
 
     private func observeApplicationChanges() {
@@ -3898,11 +4133,13 @@ final class NotchPanelController: NSObject {
         replaceDrawerBeforeOpening = true
         activeExpandedDisplayID = nil
         let display = resolveDisplay()
-        activeHotDisplayID = display?.displayID
+        setActiveHotDisplay(display)
         let hotLayout = layout(for: display)
         rebuildHotContent(layout: hotLayout)
         hotPanel.placeAtNotch(hotFrame(for: hotLayout, on: display))
         if startsEventMonitoring && settingsStore.triggerMode != .menuBar { hotPanel.orderFrontRegardless() }
+        syncNotchIdleMonitoring()
+        schedulePointerReevaluation()
     }
 
     private func prepareDrawerIfNeeded() {
@@ -3972,6 +4209,7 @@ final class NotchPanelController: NSObject {
         if settingsStore.triggerMode == .click {
             toggle(animated: true, onDisplay: resolveDisplay(for: point))
             pendingOpeningClick = isExpanded ? OpeningClick(time: timestamp) : nil
+            syncMousePollingState()
         } else {
             expand(animated: true, onDisplay: resolveDisplay(for: point))
         }
@@ -3986,6 +4224,8 @@ final class NotchPanelController: NSObject {
                 let clickLocation = self.screenLocation(for: event)
                 self.beginFileDragTracking(at: clickLocation)
                 guard self.settingsStore.triggerMode != .menuBar else { return }
+                self.isLeftMouseTrackingActive = true
+                self.syncMousePollingState()
                 let wasExpanded = self.isExpanded
                 self.handleTriggerClick(at: clickLocation, timestamp: event.timestamp)
                 if !wasExpanded && self.isExpanded && !self.isPinned {
@@ -4003,7 +4243,9 @@ final class NotchPanelController: NSObject {
                     self.endWindowDrag(at: location)
                 }
                 self.recoverTriggerPress(at: location, release: event.timestamp)
+                self.isLeftMouseTrackingActive = false
                 self.endFileDragTracking()
+                self.syncNotchIdleMonitoring()
             default:
                 break
             }
@@ -4049,7 +4291,10 @@ final class NotchPanelController: NSObject {
                 self.lastOutsideDown = event.timestamp
                 self.pendingOpeningClick = nil
                 self.beginFileDragTracking(at: location)
+                self.isLeftMouseTrackingActive = true
                 self.drawerPanel.allowsKeyActivation = true
+                self.cancelCollapse()
+                self.syncNotchIdleMonitoring()
                 self.drawerPanel.makeKeyAndOrderFront(nil)
             } else if event.type == .leftMouseDragged {
                 let location = self.screenLocation(for: event)
@@ -4064,9 +4309,11 @@ final class NotchPanelController: NSObject {
                 }
                 self.finishBackgroundMoveIfNeeded()
                 self.recoverTriggerPress(at: location, release: event.timestamp)
+                self.isLeftMouseTrackingActive = false
                 self.endFileDragTracking()
                 self.workspaceState.isDraggingShelfItem = false
-                self.resetFileDropState()
+                self.beginFileDragReleaseGraceIfNeeded()
+                self.syncNotchIdleMonitoring()
             }
             self.editorInteractionState.handleMouseEvent(event, searchingIn: self.hostingView)
         }
@@ -4129,6 +4376,14 @@ final class NotchPanelController: NSObject {
         handleGlobalMouseDown(at: location, isRightClick: isRightClick, timestamp: timestamp)
     }
 
+    func handleGlobalMouseDraggedForTesting(at location: NSPoint) {
+        if dragSession != nil {
+            updateWindowDrag(to: location)
+        }
+        noteFileDragMouseDragged(at: location)
+        editorInteractionState.noteGlobalMouseDragged()
+    }
+
     func handleGlobalMouseUpForTesting(at location: NSPoint, timestamp: TimeInterval) {
         handleGlobalMouseUp(at: location, timestamp: timestamp)
     }
@@ -4150,9 +4405,16 @@ final class NotchPanelController: NSObject {
         }
         guard !isRightClick else { return }
         beginFileDragTracking(at: location)
+        if isExpanded || settingsStore.triggerMode != .menuBar {
+            isLeftMouseTrackingActive = true
+            syncMousePollingState()
+        }
         if !isInTrigger(location) {
             lastOutsideDown = timestamp
-            pendingOpeningClick = nil
+            if pendingOpeningClick != nil {
+                pendingOpeningClick = nil
+                syncMousePollingState()
+            }
             // Show Desktop translates previously visible windows even after
             // they are ordered out. Keep the editor, retire its old window.
             if !isPinned,
@@ -4171,6 +4433,7 @@ final class NotchPanelController: NSObject {
             endWindowDrag(at: location)
         }
         finishBackgroundMoveIfNeeded()
+        isLeftMouseTrackingActive = false
         let isCurrentClickSequence = timestamp >= lastTriggerEvent
         if isCurrentClickSequence {
             recoverTriggerPress(at: location, release: timestamp)
@@ -4178,8 +4441,14 @@ final class NotchPanelController: NSObject {
         endFileDragTracking()
         editorInteractionState.noteGlobalMouseUp()
         workspaceState.isDraggingShelfItem = false
-        resetFileDropState()
-        finishFileDragRevealIfNeeded()
+        let hasActiveDropReceiver = isRevealedForFileDrag || workspaceState.isShelfDropTargeted
+        if hasActiveDropReceiver {
+            // Keep hotPanel alive briefly so AppKit can deliver performDragOperation / draggingEnded.
+            beginFileDragReleaseGraceIfNeeded()
+            syncNotchIdleMonitoring()
+            return
+        }
+        syncNotchIdleMonitoring()
         guard isCurrentClickSequence, !isModalPanelActive, !isPointInStatusItem(location) else { return }
         if isRightEdgeDocked {
             handleRightEdgeOutsideClick(at: location)
@@ -4193,7 +4462,7 @@ final class NotchPanelController: NSObject {
            !isPointInExpandedStayRegion(location) {
             collapse(animated: true)
         } else {
-            handleMouseLocation(location)
+            handleMouseLocation(location, pressedMouseButtons: pressedMouseButtonsProvider())
         }
     }
 
@@ -4226,19 +4495,22 @@ final class NotchPanelController: NSObject {
                 self.cancelCollapse()
                 self.endFileDragTracking()
                 self.pendingOpeningClick = nil
+                self.suppressHoverUntilExit = false
                 if mode == .menuBar {
                     self.hotPanel.orderOut(nil)
                     self.finishFileDragRevealIfNeeded()
                 } else if !self.isExpanded || (self.isPinned && self.focusTimer.active) {
                     let display = self.resolveDisplay()
                     let layout = self.layout(for: display)
-                    self.activeHotDisplayID = display?.displayID
+                    self.setActiveHotDisplay(display)
                     self.rebuildHotContent(layout: layout)
                     self.hotPanel.placeAtNotch(self.hotFrame(for: layout, on: display))
                     if self.startsEventMonitoring {
                         self.hotPanel.orderFrontRegardless()
                     }
                 }
+                self.syncNotchIdleMonitoring(triggerMode: mode)
+                self.schedulePointerReevaluation()
             }
             .store(in: &settingsCancellables)
 
@@ -4406,7 +4678,7 @@ final class NotchPanelController: NSObject {
             editorInteractionState.requestLayoutRefresh(searchingIn: hostingView)
             slashPopupController.sync()
         } else {
-            activeHotDisplayID = display?.displayID
+            setActiveHotDisplay(display)
             drawerPanel.orderOut(nil)
             hotPanel.placeAtNotch(hotFrame(for: layout, on: display))
             if (startsEventMonitoring || (wasRightEdgeDocked && simulatesLiveEdgeAnimationForTesting))
@@ -4417,6 +4689,8 @@ final class NotchPanelController: NSObject {
             }
             slashPopupController.hide()
         }
+        syncNotchIdleMonitoring()
+        schedulePointerReevaluation()
     }
 
     private func applyDrawerSizeChange(sizePreference: DrawerSizePreference) {
@@ -4540,12 +4814,13 @@ final class NotchPanelController: NSObject {
         if isExpanded {
             activeExpandedDisplayID = display?.displayID
         } else {
-            activeHotDisplayID = display?.displayID
+            setActiveHotDisplay(display)
         }
         if isExpanded && isPinned {
             activeExpandedDisplayID = displayForFloatingPanel()?.displayID ?? display?.displayID
             hotPanel.placeAtNotch(hotFrame(for: layout, on: display))
             slashPopupController.sync()
+            syncNotchIdleMonitoring()
             return
         }
         hotPanel.placeAtNotch(hotFrame(for: layout, on: display))
@@ -4554,6 +4829,8 @@ final class NotchPanelController: NSObject {
         }
         drawerPanel.placeAtNotch(drawerFrame(for: layout, on: display))
         slashPopupController.sync()
+        syncNotchIdleMonitoring()
+        schedulePointerReevaluation()
     }
 
     private func windowInfo(_ id: CGWindowID) -> [String: Any]? {
@@ -4599,6 +4876,7 @@ final class NotchPanelController: NSObject {
         // under a correctly positioned new drawer must not dismiss that drawer.
         drawerPanel.orderOut(nil)
         fullScreenSource = nil
+        syncMousePollingState()
     }
 
     func presentedDrawerBounds() -> CGRect? {
@@ -4610,9 +4888,13 @@ final class NotchPanelController: NSObject {
     }
 
     private func confirmOpeningPresentation(at now: TimeInterval) {
-        guard let click = pendingOpeningClick, !click.confirmedAtNotch,
-              drawerPanel.isVisible,
-              let rect = presentedDrawerBounds() else { return }
+        guard let click = pendingOpeningClick, !click.confirmedAtNotch else { return }
+        if !drawerPanel.isVisible || now - click.time > 0.90 {
+            pendingOpeningClick = nil
+            syncMousePollingState()
+            return
+        }
+        guard let rect = presentedDrawerBounds() else { return }
         // A normal click that was already presented at the notch belongs to
         // the source page, even if the user immediately starts switching.
         let arrived = abs(rect.midX - drawerPanel.frame.midX) <= 1 && drawerPanel.isOnActiveSpace
@@ -4620,6 +4902,9 @@ final class NotchPanelController: NSObject {
         // before AppKit announces the landing. Keep that click across the
         // notification, but remember an off-screen presentation immediately.
         recordOpeningPresentation(atNotch: arrived, timestamp: click.time, sampledAt: now)
+        if pendingOpeningClick?.confirmedAtNotch == true {
+            syncMousePollingState()
+        }
     }
 
     func recordOpeningPresentation(atNotch: Bool, timestamp: TimeInterval, sampledAt: TimeInterval) {
@@ -4642,10 +4927,11 @@ final class NotchPanelController: NSObject {
         retireDrawer()
     }
 
-    @objc private func mousePollingTick(_ timer: Timer) {
+    @objc func mousePollingTick(_ timer: Timer) {
         let point = pointerLocationProvider()
-        let now = ProcessInfo.processInfo.systemUptime
-        let leftButtonDown = (NSEvent.pressedMouseButtons & 1) == 1
+        let now = uptimeProvider()
+        let buttons = pressedMouseButtonsProvider()
+        let leftButtonDown = (buttons & 1) == 1
         if dragSession != nil {
             if leftButtonDown {
                 updateWindowDrag(to: point)
@@ -4654,6 +4940,18 @@ final class NotchPanelController: NSObject {
             }
         } else if isTrackingBackgroundMove && !leftButtonDown {
             finishBackgroundMoveIfNeeded()
+        }
+        if !leftButtonDown {
+            if isLeftMouseTrackingActive {
+                isLeftMouseTrackingActive = false
+                endFileDragTracking()
+                if isRevealedForFileDrag || workspaceState.isShelfDropTargeted {
+                    beginFileDragReleaseGraceIfNeeded(now: now)
+                }
+            }
+            if let deadline = fileDragReleaseGraceDeadline, now >= deadline {
+                cleanupExpiredFileDrag(at: point)
+            }
         }
         confirmOpeningPresentation(at: now)
         checkFullScreenSource(at: now)
@@ -4665,11 +4963,12 @@ final class NotchPanelController: NSObject {
         defer {
             previousDownCount = count
             previousPointer = point
+            syncNotchIdleMonitoring()
         }
         if count != previousDownCount {
             recoverTriggerPress(at: point)
         }
-        handleMouseLocation(point)
+        handleMouseLocation(point, pressedMouseButtons: buttons)
     }
 
     private func recoverTriggerPress(at point: NSPoint, release: TimeInterval? = nil) {
@@ -4727,10 +5026,10 @@ final class NotchPanelController: NSObject {
         }
     }
 
-    @objc private func menuTrackingDidEnd(_ notification: Notification) {
+    @objc func menuTrackingDidEnd(_ notification: Notification) {
         activeMenuTrackingCount = max(0, activeMenuTrackingCount - 1)
-        guard activeMenuTrackingCount == 0, isExpanded else { return }
-        handleMouseLocation(NSEvent.mouseLocation)
+        guard activeMenuTrackingCount == 0 else { return }
+        schedulePointerReevaluation()
     }
 
     func handleMouseLocation(_ point: NSPoint, pressedMouseButtons: Int = NSEvent.pressedMouseButtons) {
@@ -4816,6 +5115,8 @@ final class NotchPanelController: NSObject {
             guard !self.workspaceState.isDraggingShelfItem else { return }
             guard !self.isPointInExpandedStayRegion(self.pointerLocationProvider()) else { return }
             self.collapse(animated: true)
+            // Pointer already left the stay region; allow returning to the notch during the 0.13s close animation.
+            self.suppressHoverUntilExit = false
         }
 
         collapseTask = task
@@ -4854,22 +5155,34 @@ final class NotchPanelController: NSObject {
     }
 
     private func receiveDroppedFiles(_ urls: [URL]) -> Bool {
+        fileDragExitTask?.cancel()
+        fileDragExitTask = nil
+        fileDragReleaseGraceDeadline = nil
+        isLeftMouseTrackingActive = false
+        endFileDragTracking()
+        guard !didDropInCurrentFileDrag else { return false }
         guard fileShelfStore.acceptDrop(urls) else {
             resetFileDropState()
+            syncNotchIdleMonitoring()
             return false
         }
-
-        resetFileDropState()
+        didDropInCurrentFileDrag = true
+        workspaceState.isShelfDropTargeted = false
 
         // Do not replace the NSWindow that owns the active dragging destination
         // until AppKit has finished the drop callback and closed its tracking loop.
+        let generation = fileDragSessionGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if self.fileDragSessionGeneration == generation {
+                self.didDropInCurrentFileDrag = false
+            }
             if self.isExpanded {
                 self.finishFileDragRevealIfNeeded()
             } else {
                 self.expand(animated: true, activate: false)
             }
+            self.syncNotchIdleMonitoring()
         }
         return true
     }
@@ -4877,16 +5190,75 @@ final class NotchPanelController: NSObject {
     private func handleFileDragTargeted(_ isTargeted: Bool) {
         guard settingsStore.triggerMode != .menuBar else { return }
 
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
-            workspaceState.isShelfDropTargeted = isTargeted
-        }
-
         if isTargeted {
-            revealDrawerForFileDrag()
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.finishFileDragRevealIfNeeded()
+            fileDragSessionGeneration += 1
+            didDropInCurrentFileDrag = false
+            fileDragExitTask?.cancel()
+            fileDragExitTask = nil
+            fileDragReleaseGraceDeadline = nil
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                workspaceState.isShelfDropTargeted = true
             }
+            revealDrawerForFileDrag()
+            syncMousePollingState()
+        } else {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                workspaceState.isShelfDropTargeted = false
+            }
+            let generation = fileDragSessionGeneration
+            fileDragExitTask?.cancel()
+            let task = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.fileDragExitTask = nil
+                guard self.fileDragSessionGeneration == generation,
+                      !self.workspaceState.isShelfDropTargeted,
+                      !self.didDropInCurrentFileDrag else { return }
+                let leftDown = (self.pressedMouseButtonsProvider() & 1) == 1
+                if !leftDown {
+                    self.cleanupExpiredFileDrag(at: self.pointerLocationProvider())
+                }
+            }
+            fileDragExitTask = task
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.fileDragExitGraceDuration, execute: task)
+        }
+    }
+
+    private func handleNativeFileDragEnded() {
+        isLeftMouseTrackingActive = false
+        endFileDragTracking()
+        guard !didDropInCurrentFileDrag else {
+            syncNotchIdleMonitoring()
+            return
+        }
+        // Drag session ended without a drop (e.g. Esc cancel or dropped elsewhere).
+        cleanupExpiredFileDrag(at: pointerLocationProvider())
+    }
+
+    private func beginFileDragReleaseGraceIfNeeded(now: TimeInterval? = nil) {
+        guard isRevealedForFileDrag || workspaceState.isShelfDropTargeted else { return }
+        if fileDragReleaseGraceDeadline == nil {
+            fileDragReleaseGraceDeadline = (now ?? uptimeProvider()) + Self.fileDragReleaseGraceDuration
+        }
+        syncMousePollingState()
+    }
+
+    private func cleanupExpiredFileDrag(at point: NSPoint) {
+        fileDragExitTask?.cancel()
+        fileDragExitTask = nil
+        fileDragReleaseGraceDeadline = nil
+        isLeftMouseTrackingActive = false
+        endFileDragTracking()
+        workspaceState.isShelfDropTargeted = false
+        let wasRevealedForDrag = isRevealedForFileDrag
+        finishFileDragRevealIfNeeded()
+        if wasRevealedForDrag && !didDropInCurrentFileDrag && !isDrawerActivated && !isPinned && isExpanded {
+            collapse(animated: true)
+        } else if !isExpanded {
+            resetFileDropState()
+        }
+        syncNotchIdleMonitoring()
+        if !isExpanded {
+            handleMouseLocation(point, pressedMouseButtons: pressedMouseButtonsProvider())
         }
     }
 
@@ -4895,7 +5267,8 @@ final class NotchPanelController: NSObject {
         guard !isExpanded else { return }
         let display = resolveDisplay()
         let layout = layout(for: display)
-        activeHotDisplayID = display?.displayID
+        setActiveHotDisplay(display)
+        rebuildHotContent(layout: layout)
         hotPanel.placeAtNotch(hotFrame(for: layout, on: display))
     }
 
@@ -4917,6 +5290,7 @@ final class NotchPanelController: NSObject {
         drawerPanel.orderFrontRegardless()
         hotPanel.orderFrontRegardless()
         setDrawerExpanded(true, animated: true)
+        syncNotchIdleMonitoring()
     }
 
     private func finishFileDragRevealIfNeeded() {
@@ -4924,6 +5298,7 @@ final class NotchPanelController: NSObject {
         isRevealedForFileDrag = false
         hotPanel.orderOut(nil)
         drawerPanel.orderFrontRegardless()
+        syncNotchIdleMonitoring()
     }
 
     private func beginFileDragTracking(
@@ -4932,7 +5307,7 @@ final class NotchPanelController: NSObject {
     ) {
         fileDragTrackingState.mouseDown(
             at: location,
-            pasteboardChangeCount: pasteboardChangeCount ?? NSPasteboard(name: .drag).changeCount
+            pasteboardChangeCount: pasteboardChangeCount ?? dragPasteboardProvider().changeCount
         )
     }
 
@@ -4956,6 +5331,12 @@ final class NotchPanelController: NSObject {
         cancelEdgeCollapse()
         stopEdgeDisplayLink()
         stopMousePolling()
+        coalescedMouseMoveTask?.cancel()
+        coalescedMouseMoveTask = nil
+        pendingPointerReevaluationTask?.cancel()
+        pendingPointerReevaluationTask = nil
+        fileDragExitTask?.cancel()
+        fileDragExitTask = nil
         invalidatePendingFullScreenChecks()
         fullScreenRecoveryTimer?.invalidate()
         fullScreenRecoveryTimer = nil
@@ -4966,6 +5347,14 @@ final class NotchPanelController: NSObject {
         if let monitor = edgeLocalMouseMovedMonitor {
             NSEvent.removeMonitor(monitor)
             edgeLocalMouseMovedMonitor = nil
+        }
+        if let monitor = notchGlobalMouseMovedMonitor {
+            NSEvent.removeMonitor(monitor)
+            notchGlobalMouseMovedMonitor = nil
+        }
+        if let monitor = notchLocalMouseMovedMonitor {
+            NSEvent.removeMonitor(monitor)
+            notchLocalMouseMovedMonitor = nil
         }
         ipcServer?.stop()
         ipcServer = nil
@@ -4980,6 +5369,8 @@ final class NotchPanelController: NSObject {
 
     private func activateEditor() {
         drawerPanel.allowsKeyActivation = true
+        cancelCollapse()
+        syncNotchIdleMonitoring()
         guard startsEventMonitoring else { return }
         rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
         drawerPanel.makeKeyAndOrderFront(nil)
@@ -5075,7 +5466,7 @@ final class NotchPanelController: NSObject {
         let shouldBeVisible = startsEventMonitoring && settingsStore.triggerMode != .menuBar
         guard activeHotDisplayID != targetID || hotPanel.frame != targetFrame || (shouldBeVisible && !hotPanel.isVisible) else { return }
 
-        activeHotDisplayID = targetID
+        setActiveHotDisplay(display)
         rebuildHotContent(layout: targetLayout)
         hotPanel.placeAtNotch(targetFrame)
         if shouldBeVisible {
@@ -5111,8 +5502,8 @@ final class NotchPanelController: NSObject {
     private func isFileDrag(at point: NSPoint, on display: DisplayMetrics?, layout: NotchLayout) -> Bool {
         fileDragTrackingState.shouldTreatAsFileDrag(
             at: point,
-            isLeftMouseButtonDown: NSEvent.pressedMouseButtons & 1 == 1,
-            pasteboard: NSPasteboard(name: .drag),
+            isLeftMouseButtonDown: pressedMouseButtonsProvider() & 1 == 1,
+            pasteboard: dragPasteboardProvider(),
             fileDropFrame: fileDropFrame(for: layout, on: display)
         )
     }
