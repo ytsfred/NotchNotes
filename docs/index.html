@@ -1070,12 +1070,6 @@
       background: rgba(255, 255, 255, 0.055);
     }
 
-    .keep-awake.is-active {
-      color: rgba(255, 255, 255, 0.96);
-      background: rgba(255, 255, 255, 0.11);
-      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-    }
-
     .caption {
       margin-top: 14px;
       color: var(--quiet);
@@ -1210,7 +1204,7 @@
     <section class="hero" aria-label="NotchNotes landing page hero">
       <div class="eyebrow">Notes, tucked into the notch</div>
       <h1>Quick notes, right where your eyes already are.</h1>
-      <p class="subhead">A focused Markdown notebook and file shelf that unfolds from the MacBook notch, with a one-click keep-awake switch.</p>
+      <p class="subhead">A focused Markdown notebook and file shelf that unfolds from the MacBook notch.</p>
 
       <div class="actions">
         <a class="button primary" href="https://github.com/oil-oil/NotchNotes/releases/latest/download/NotchNotes.zip">
@@ -1260,10 +1254,6 @@
                 <path d="m2.45 9 .58.58 1.18-1.25M7 9h8"/>
                 <circle cx="3.3" cy="13.6" r="1.7"/>
                 <path d="M7 13.6h8"/>
-              </symbol>
-              <symbol id="symbol-coffee" viewBox="0 0 18 18">
-                <path d="M4 6.2h8.8v3.25a4.15 4.15 0 0 1-8.3 0V6.2Z"/>
-                <path d="M12.8 7.2h.9a1.85 1.85 0 0 1 0 3.7h-1.35M2.4 14.2h13.2"/>
               </symbol>
               <symbol id="symbol-gear" viewBox="0 0 18 18">
                 <path d="m9 1.55 1.05 1.62 1.88-.36.62 1.82 1.82.62-.36 1.88L15.63 9l-1.62 1.05.36 1.88-1.82.62-.62 1.82-1.88-.36L9 15.63l-1.05-1.62-1.88.36-.62-1.82-1.82-.62.36-1.88L2.37 9l1.62-1.05-.36-1.88 1.82-.62.62-1.82 1.88.36L9 1.55Z"/>
@@ -1385,9 +1375,6 @@
                     <button class="tool-button" type="button" aria-label="Todo list"><svg class="sf-symbol" aria-hidden="true"><use href="#symbol-checklist"/></svg></button>
                   </div>
                   <div class="trailing-actions">
-                    <button class="tool-button keep-awake" type="button" aria-label="Keep Mac awake" title="Keep Mac awake">
-                      <svg class="sf-symbol" aria-hidden="true"><use href="#symbol-coffee"/></svg>
-                    </button>
                     <span class="tool-button settings-tool" aria-label="Settings" title="Settings">
                       <svg class="sf-symbol" aria-hidden="true"><use href="#symbol-gear"/></svg>
                     </span>
@@ -1406,7 +1393,7 @@
         <div class="base" aria-hidden="true"></div>
       </section>
 
-      <p class="caption">Open by hover or click · drag files in and out without moving the originals · tap the coffee cup to keep your Mac awake.</p>
+      <p class="caption">Open by hover or click · drag files in and out without moving the originals.</p>
     </section>
   </main>
 
@@ -1416,7 +1403,6 @@
     const panel = screenEl.querySelector(".panel");
     const noteBody = screenEl.querySelector(".note-body");
     const tabDots = Array.from(screenEl.querySelectorAll(".dot[data-tab]"));
-    const keepAwakeButton = screenEl.querySelector(".keep-awake");
     const clock = document.getElementById("clock");
     let isManual = false;
     let manualTimer;
@@ -1582,14 +1568,6 @@
         setOpen(true);
         window.setTimeout(pulseCursor, 760);
       });
-    });
-
-    keepAwakeButton.addEventListener("click", () => {
-      const isActive = keepAwakeButton.classList.toggle("is-active");
-      const label = isActive ? "Stop keeping Mac awake" : "Keep Mac awake";
-      keepAwakeButton.setAttribute("aria-label", label);
-      keepAwakeButton.setAttribute("aria-pressed", String(isActive));
-      keepAwakeButton.title = label;
     });
 
     window.addEventListener("resize", () => {

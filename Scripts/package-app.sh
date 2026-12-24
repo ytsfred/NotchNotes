@@ -13,9 +13,11 @@ CHECKSUM_PATH="$ZIP_PATH.sha256"
 CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
-HELPER_DIR="$CONTENTS_DIR/Library/LaunchServices"
+# 过渡版本临时保留 LaunchDaemons plist，仅用于 LegacySleepGuardCleaner 在老版本升级后
+# 调用 SMAppService.daemon(plistName:).unregister() 清理旧登记；绝不再编译或打入助手二进制。
+# 待老用户完成升级清理后，可连同 Resources/io.github.oiloil.NotchNotes.SleepGuard.plist
+# 和 Sources/NotchNotes/LegacySleepGuardCleaner.swift 一起删除。
 DAEMON_DIR="$CONTENTS_DIR/Library/LaunchDaemons"
-HELPER_NAME="NotchNotesSleepHelper"
 CLI_NAME="notch-notes"
 SOURCE_ICON="$ROOT_DIR/Resources/AppIcon.png"
 SOURCE_ICNS="$ROOT_DIR/Resources/AppIcon.icns"
@@ -57,10 +59,10 @@ fi
 
 rm -rf "$APP_DIR"
 rm -f "$ZIP_PATH" "$CHECKSUM_PATH"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$HELPER_DIR" "$DAEMON_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$DAEMON_DIR"
 cp "$BINARY_PATH" "$MACOS_DIR/$APP_NAME"
 cp "$CLI_BINARY_PATH" "$MACOS_DIR/$CLI_NAME"
-cp "$BUILD_DIR/apple/Products/Release/$HELPER_NAME" "$HELPER_DIR/$HELPER_NAME"
+# 仅保留 plist 供升级清理旧登记，不含助手可执行文件，也不会调用 register()。
 cp "$ROOT_DIR/Resources/io.github.oiloil.NotchNotes.SleepGuard.plist" "$DAEMON_DIR/"
 cp "$SOURCE_PLIST" "$CONTENTS_DIR/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$APP_VERSION" "$CONTENTS_DIR/Info.plist"
@@ -93,11 +95,9 @@ fi
 
 xattr -cr "$APP_DIR"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
-  codesign --force --sign - --identifier io.github.oiloil.NotchNotes.SleepGuard "$HELPER_DIR/$HELPER_NAME"
   codesign --force --sign - --identifier io.github.oiloil.NotchNotes.cli "$MACOS_DIR/$CLI_NAME"
   codesign --force --sign - "$APP_DIR"
 else
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --identifier io.github.oiloil.NotchNotes.SleepGuard "$HELPER_DIR/$HELPER_NAME"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --identifier io.github.oiloil.NotchNotes.cli "$MACOS_DIR/$CLI_NAME"
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
 fi

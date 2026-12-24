@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  过渡版本临时保留：防休眠（咖啡杯）功能与 NotchNotesSleepHelper 已移除。
+  仅因 SMAppService.daemon(plistName:).unregister() 要求 plist 仍在
+  Contents/Library/LaunchDaemons/ 才能注销老版本遗留的后台登记，本版暂留此文件。
+  应用绝不会再次调用 register()。待老用户完成升级清理后，可与
+  LegacySleepGuardCleaner.swift 及 Scripts/package-app.sh 中的复制步骤一并删除。
+-->
 <plist version="1.0">
 <dict>
     <key>Label</key>
