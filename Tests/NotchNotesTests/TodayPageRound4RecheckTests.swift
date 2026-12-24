@@ -306,7 +306,8 @@ struct TodayPageRound4RecheckTests {
 
         // Wait asynchronously until the tearing slip finishes falling AND promotion has deferred
         // (polling avoids timing flakiness under 38-suite parallel MainActor contention).
-        let tearDeadline = Date().addingTimeInterval(6.0)
+        // Measured: an empty 1s MainActor task can fire after 5.6s in the full parallel run, so 6s was too tight.
+        let tearDeadline = Date().addingTimeInterval(30.0)
         while (!drawerState.todayAnimationCoordinator.activeTearingSlips.isEmpty
                || drawerState.todayAnimationCoordinator.deferredPromotionTodoID == nil)
               && Date() < tearDeadline {
