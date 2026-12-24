@@ -307,6 +307,22 @@ struct FocusMenu: View {
 
 // MARK: - Full-screen rest
 
+struct RestScreenDescriptor: Equatable, Sendable {
+    let displayID: CGDirectDisplayID
+    let frame: NSRect
+}
+
+@MainActor
+final class RestSkipHoldState: ObservableObject {
+    @Published var progress: CGFloat = 0
+    @Published var isPressing = false
+
+    func reset() {
+        isPressing = false
+        progress = 0
+    }
+}
+
 /// Covers every screen during rest and restores the previously frontmost app when rest ends.
 @MainActor
 final class FocusOverlayController {
@@ -314,8 +330,13 @@ final class FocusOverlayController {
     private let strings: () -> AppStrings
     private let allowsWindowPresentation: Bool
     private let onBeforeRest: (() -> Void)?
+    private let screensProvider: () -> [RestScreenDescriptor]
+    private let pointerLocationProvider: () -> NSPoint
+    private let activatesAppOnPresentation: Bool
+    private let presentsWindowsOnScreen: Bool
     private var cancellables = Set<AnyCancellable>()
-    private var restWindows: [NSWindow] = []
+    private(set) var restWindowsByDisplayID: [CGDirectDisplayID: NSWindow] = [:]
+    let skipHoldState = RestSkipHoldState()
     private var previousApp: NSRunningApplication?
     private(set) var isShowingRest = false
 
@@ -323,69 +344,151 @@ final class FocusOverlayController {
         timer: FocusTimer,
         strings: @escaping () -> AppStrings,
         allowsWindowPresentation: Bool = true,
-        onBeforeRest: (() -> Void)? = nil
+        onBeforeRest: (() -> Void)? = nil,
+        screensProvider: @escaping @MainActor () -> [RestScreenDescriptor] = { FocusOverlayController.currentScreens() },
+        pointerLocationProvider: @escaping @MainActor () -> NSPoint = { NSEvent.mouseLocation },
+        activatesAppOnPresentation: Bool = true,
+        presentsWindowsOnScreen: Bool = true
     ) {
         self.timer = timer
         self.strings = strings
         self.allowsWindowPresentation = allowsWindowPresentation
         self.onBeforeRest = onBeforeRest
+        self.screensProvider = screensProvider
+        self.pointerLocationProvider = pointerLocationProvider
+        self.activatesAppOnPresentation = activatesAppOnPresentation
+        self.presentsWindowsOnScreen = presentsWindowsOnScreen
         Publishers.CombineLatest(timer.$active, timer.$resting)
             .map { $0 && $1 }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] resting in resting ? self?.showRest() : self?.hideRest() }
             .store(in: &cancellables)
+        NotificationCenter.default
+            .publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.handleScreenParametersChanged()
+            }
+            .store(in: &cancellables)
     }
 
-    private static var pointerScreen: NSScreen? {
-        NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+    static func currentScreens() -> [RestScreenDescriptor] {
+        NSScreen.screens.enumerated().map { index, screen in
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)
+                .map { CGDirectDisplayID($0.uint32Value) } ?? CGDirectDisplayID(index + 1)
+            return RestScreenDescriptor(displayID: id, frame: screen.frame)
+        }
+    }
+
+    private func handleScreenParametersChanged() {
+        guard isShowingRest, allowsWindowPresentation else { return }
+        reconcileRestWindows(animated: false)
     }
 
     private func showRest() {
         guard !isShowingRest else { return }
         isShowingRest = true
+        skipHoldState.reset()
         onBeforeRest?()
         guard allowsWindowPresentation else { return }
-        let front = NSWorkspace.shared.frontmostApplication
-        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
-        let keyScreen = Self.pointerScreen
-        for screen in NSScreen.screens {
-            let window = RestWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            window.level = .screenSaver
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.hasShadow = false
-            window.isReleasedWhenClosed = false
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            window.contentView = NSHostingView(rootView: RestOverlayView(timer: timer, strings: strings()))
-            window.setFrame(screen.frame, display: false)
-            window.alphaValue = 0
-            if screen == keyScreen { window.makeKeyAndOrderFront(nil) } else { window.orderFrontRegardless() }
-            restWindows.append(window)
+        if activatesAppOnPresentation {
+            let front = NSWorkspace.shared.frontmostApplication
+            previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
         }
-        // Take the keyboard too, so typing can't carry on underneath.
-        NSApp.activate(ignoringOtherApps: true)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.5
-            restWindows.forEach { $0.animator().alphaValue = 1 }
+        reconcileRestWindows(animated: true)
+        if activatesAppOnPresentation && presentsWindowsOnScreen {
+            // Take the keyboard too, so typing can't carry on underneath.
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func reconcileRestWindows(animated: Bool) {
+        let screens = screensProvider()
+        guard !screens.isEmpty else { return }
+
+        let pointer = pointerLocationProvider()
+        let keyDisplayID = screens.first { NSMouseInRect(pointer, $0.frame, false) }?.displayID
+            ?? screens.first?.displayID
+
+        let currentIDs = Set(screens.map(\.displayID))
+        for (displayID, window) in restWindowsByDisplayID where !currentIDs.contains(displayID) {
+            window.orderOut(nil)
+            restWindowsByDisplayID.removeValue(forKey: displayID)
+        }
+
+        var newlyCreatedWindows: [NSWindow] = []
+        for screen in screens {
+            if let existing = restWindowsByDisplayID[screen.displayID] {
+                if existing.frame != screen.frame {
+                    existing.setFrame(screen.frame, display: true)
+                }
+            } else {
+                let window = RestWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.level = .screenSaver
+                window.isOpaque = false
+                window.backgroundColor = .clear
+                window.hasShadow = false
+                window.isReleasedWhenClosed = false
+                window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+                window.contentView = NSHostingView(
+                    rootView: RestOverlayView(
+                        timer: timer,
+                        strings: strings(),
+                        skipHoldState: skipHoldState
+                    )
+                )
+                window.setFrame(screen.frame, display: false)
+                window.alphaValue = (animated && presentsWindowsOnScreen) ? 0 : 1
+                if presentsWindowsOnScreen {
+                    if screen.displayID == keyDisplayID {
+                        window.makeKeyAndOrderFront(nil)
+                    } else {
+                        window.orderFrontRegardless()
+                    }
+                }
+                restWindowsByDisplayID[screen.displayID] = window
+                newlyCreatedWindows.append(window)
+            }
+        }
+
+        if presentsWindowsOnScreen,
+           !restWindowsByDisplayID.values.contains(where: { $0.isKeyWindow }),
+           let keyDisplayID,
+           let keyWindow = restWindowsByDisplayID[keyDisplayID] {
+            keyWindow.makeKeyAndOrderFront(nil)
+        }
+
+        if animated && presentsWindowsOnScreen && !newlyCreatedWindows.isEmpty {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.5
+                newlyCreatedWindows.forEach { $0.animator().alphaValue = 1 }
+            }
         }
     }
 
     private func hideRest() {
         guard isShowingRest else { return }
         isShowingRest = false
-        guard !restWindows.isEmpty else { return }
-        let windows = restWindows
-        restWindows = []
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.3
-            windows.forEach { $0.animator().alphaValue = 0 }
-        }) {
-            MainActor.assumeIsolated {
-                windows.forEach { $0.orderOut(nil) }
+        skipHoldState.reset()
+        guard !restWindowsByDisplayID.isEmpty else { return }
+        let windows = Array(restWindowsByDisplayID.values)
+        restWindowsByDisplayID.removeAll()
+        if presentsWindowsOnScreen {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.3
+                windows.forEach { $0.animator().alphaValue = 0 }
+            }) {
+                MainActor.assumeIsolated {
+                    windows.forEach { $0.orderOut(nil) }
+                }
             }
+        } else {
+            windows.forEach { $0.orderOut(nil) }
         }
-        previousApp?.activate()
+        if activatesAppOnPresentation {
+            previousApp?.activate()
+        }
         previousApp = nil
     }
 }
@@ -402,6 +505,17 @@ final class RestWindow: NSWindow {
 struct RestOverlayView: View {
     @ObservedObject var timer: FocusTimer
     let strings: AppStrings
+    @ObservedObject var skipHoldState: RestSkipHoldState
+
+    init(
+        timer: FocusTimer,
+        strings: AppStrings,
+        skipHoldState: RestSkipHoldState = RestSkipHoldState()
+    ) {
+        self.timer = timer
+        self.strings = strings
+        self.skipHoldState = skipHoldState
+    }
 
     var body: some View {
         ZStack {
@@ -434,8 +548,10 @@ struct RestOverlayView: View {
                     Text(strings.focusRestHint)
                         .font(.system(size: 17))
                         .foregroundStyle(.white.opacity(0.6))
-                    HoldToSkipButton(title: strings.focusHoldToSkip) { timer.stop() }
-                        .padding(.top, 64)
+                    HoldToSkipButton(title: strings.focusHoldToSkip, skipHoldState: skipHoldState) {
+                        timer.stop()
+                    }
+                    .padding(.top, 64)
                 }
             }
             .padding(40)
@@ -463,8 +579,8 @@ private struct RestButtonStyle: ButtonStyle {
 /// Only a deliberate 1.5-second press skips the rest.
 private struct HoldToSkipButton: View {
     let title: String
+    @ObservedObject var skipHoldState: RestSkipHoldState
     let action: () -> Void
-    @State private var progress: CGFloat = 0
 
     var body: some View {
         Text(title)
@@ -474,17 +590,20 @@ private struct HoldToSkipButton: View {
             .frame(height: 34)
             .background(alignment: .leading) {
                 GeometryReader { proxy in
-                    Rectangle().fill(.white.opacity(0.16)).frame(width: proxy.size.width * progress)
+                    Rectangle().fill(.white.opacity(0.16)).frame(width: proxy.size.width * skipHoldState.progress)
                 }
             }
             .clipShape(Capsule())
             .overlay { Capsule().strokeBorder(.white.opacity(0.22)) }
             .contentShape(Capsule())
             .onLongPressGesture(minimumDuration: 1.5, maximumDistance: 40) {
+                skipHoldState.reset()
                 action()
             } onPressingChanged: { pressing in
-                withAnimation(pressing ? .linear(duration: 1.5) : .easeOut(duration: 0.2)) {
-                    progress = pressing ? 1 : 0
+                skipHoldState.isPressing = pressing
+                let remaining = max(0.05, 1.5 * Double(1 - skipHoldState.progress))
+                withAnimation(pressing ? .linear(duration: remaining) : .easeOut(duration: 0.2)) {
+                    skipHoldState.progress = pressing ? 1 : 0
                 }
             }
     }
