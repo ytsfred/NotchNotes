@@ -153,6 +153,7 @@ struct NotebookContentLayoutMetrics: Equatable {
 final class DrawerState: ObservableObject {
     @Published var highlightedNoteID: UUID?
     @Published var isShowingGoalPage = false
+    @Published var isShowingCompletedTodayList = false
     @Published var goalFocusRequestID: Int = 0
     private weak var todayEditOwner: AnyObject?
     var onCommitPendingTodayEdits: (() -> Void)?

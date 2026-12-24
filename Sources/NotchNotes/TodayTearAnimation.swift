@@ -522,12 +522,18 @@ struct TearingHeroSlipOverlayView: View {
         let paperHeight = snap.contentHeight + slipTop + slipBottom
 
         return ZStack(alignment: .topLeading) {
-            // Torn paper slip unrolling downward from top edge
+            // Torn paper slip unrolling downward from top edge (shadow on paper only, keeping ink crisp)
             TornPaperSlipShape(
                 sawtoothPairs: config.slipSawtoothPairs,
                 sawtoothDepth: config.slipSawtoothDepth
             )
             .fill(palette.todayPaperFill)
+            .shadow(
+                color: palette.todayPaperShadow.opacity(frame.slipOpacity),
+                radius: config.slipShadowRadius,
+                x: 0,
+                y: config.slipShadowOffsetY
+            )
             .frame(width: paperWidth, height: paperHeight)
             .scaleEffect(x: 1, y: max(0.001, frame.slipScaleY), anchor: .top)
             .opacity(frame.slipOpacity)
@@ -585,12 +591,6 @@ struct TearingHeroSlipOverlayView: View {
             .padding(.top, slipTop)
         }
         .frame(width: paperWidth, height: paperHeight, alignment: .topLeading)
-        .shadow(
-            color: palette.todayPaperShadow.opacity(frame.slipOpacity),
-            radius: config.slipShadowRadius,
-            x: 0,
-            y: config.slipShadowOffsetY
-        )
         // Transform-origin = top-right (1.0, 0.0) so negative rotation peels from the LEFT edge!
         .rotationEffect(.degrees(frame.rotationDegrees), anchor: .topTrailing)
         .offset(

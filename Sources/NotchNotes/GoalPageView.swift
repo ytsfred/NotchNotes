@@ -154,7 +154,6 @@ struct GoalPageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var editController = TodayPageEditController()
     @State private var addRowDraft: String = ""
-    @State private var showingCompletedList = false
     @State private var lastHandledFocusRequestID = 0
     @State private var isFooterHovered = false
     @State private var heroMeasuredWidth: CGFloat = 0
@@ -168,6 +167,10 @@ struct GoalPageView: View {
 
     private var effectiveReduceMotion: Bool {
         reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private var showingCompletedList: Bool {
+        drawerState.isShowingCompletedTodayList
     }
 
     private var strings: AppStrings { settingsStore.strings }
@@ -260,8 +263,8 @@ struct GoalPageView: View {
             handlePendingFocusRequestIfNeeded()
         }
         .onChange(of: goalStore.doneTodos.count) { _, newCount in
-            if newCount == 0 && showingCompletedList {
-                showingCompletedList = false
+            if newCount == 0 && drawerState.isShowingCompletedTodayList {
+                drawerState.isShowingCompletedTodayList = false
             }
         }
     }
@@ -612,7 +615,7 @@ struct GoalPageView: View {
                         Button {
                             goalStore.restoreTodo(id: item.id)
                             if goalStore.doneTodos.isEmpty {
-                                showingCompletedList = false
+                                drawerState.isShowingCompletedTodayList = false
                             }
                         } label: {
                             ZStack {
@@ -657,8 +660,8 @@ struct GoalPageView: View {
     private func completedFooterButton(doneCount: Int, metrics: TodayLayoutMetrics) -> some View {
         Button {
             editController.commitPendingEdits()
-            showingCompletedList.toggle()
-            if !showingCompletedList {
+            drawerState.isShowingCompletedTodayList.toggle()
+            if !drawerState.isShowingCompletedTodayList {
                 DispatchQueue.main.async {
                     editController.focusAddRow(stealthCaret: true)
                 }
