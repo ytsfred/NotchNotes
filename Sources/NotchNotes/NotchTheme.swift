@@ -118,6 +118,16 @@ struct NotchVisualPalette: Sendable {
     let goalCheckboxFill: Color
     let goalCheckboxCheckmark: Color
 
+    let todayHeroText: Color
+    let todaySecondaryText: Color
+    let todayFaintText: Color
+    let todayRingMuted: Color
+    let todayGold: Color
+    let todayPaperFill: Color
+    let todayPaperInk: Color
+    let todayPaperShadow: Color
+    let todayCompletedCheckmark: Color
+
     let handleShadow: Color
     private let focusTint: Color
     private let restTint: Color
@@ -203,6 +213,15 @@ struct NotchVisualPalette: Sendable {
             goalCheckboxBorder: Color(hex: 0x6B665C),
             goalCheckboxFill: Color(hex: 0xC9964A),
             goalCheckboxCheckmark: Color(red: 0.102, green: 0.086, blue: 0.071),
+            todayHeroText: Color(hex: 0xF5EDDD),
+            todaySecondaryText: Color(hex: 0xA99F8E),
+            todayFaintText: Color(hex: 0x857B6C),
+            todayRingMuted: Color(hex: 0x7D7466),
+            todayGold: Color(hex: 0xD9A24F),
+            todayPaperFill: Color(hex: 0xF6EEDD),
+            todayPaperInk: Color(hex: 0x2C2720),
+            todayPaperShadow: Color.black.opacity(0.55),
+            todayCompletedCheckmark: Color(hex: 0x1A1815),
             handleShadow: .black.opacity(0.32),
             focusTint: FocusTimer.focusColor,
             restTint: FocusTimer.restColor,
@@ -258,6 +277,15 @@ struct NotchVisualPalette: Sendable {
             goalCheckboxBorder: Color(hex: 0xB3A996),
             goalCheckboxFill: Color(hex: 0xBD8B41),
             goalCheckboxCheckmark: .white,
+            todayHeroText: Color(hex: 0x2E2A24),
+            todaySecondaryText: Color(hex: 0x71685A),
+            todayFaintText: Color(hex: 0x8B8171),
+            todayRingMuted: Color(hex: 0xA99D8A),
+            todayGold: Color(hex: 0xB9812F),
+            todayPaperFill: Color(hex: 0xFFFEFA),
+            todayPaperInk: Color(hex: 0x2C2720),
+            todayPaperShadow: Color(red: 80.0 / 255.0, green: 58.0 / 255.0, blue: 24.0 / 255.0, opacity: 0.38),
+            todayCompletedCheckmark: Color(hex: 0xEFE8DA),
             handleShadow: p.shadow.opacity(0.22),
             focusTint: p.focus,
             restTint: p.rest,
