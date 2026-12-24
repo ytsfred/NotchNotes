@@ -1218,7 +1218,10 @@ final class EditorInteractionState: ObservableObject {
 
     private func refreshTextView(searchingIn rootView: NSView?) {
         guard let rootView,
-              let freshTextView = rootView.firstDescendant(ofType: NSTextView.self) else {
+              let freshTextView = rootView.firstDescendant(
+                ofType: NSTextView.self,
+                where: { !($0 is GoalRowNSTextView) && !($0.delegate is NSTextField) }
+              ) else {
             return
         }
 
@@ -1268,13 +1271,16 @@ struct EditorFocusBinder: NSViewRepresentable {
 }
 
 private extension NSView {
-    func firstDescendant<T: NSView>(ofType type: T.Type) -> T? {
-        if let match = self as? T {
+    func firstDescendant<T: NSView>(
+        ofType type: T.Type,
+        where predicate: (T) -> Bool = { _ in true }
+    ) -> T? {
+        if let match = self as? T, predicate(match) {
             return match
         }
 
         for subview in subviews {
-            if let match = subview.firstDescendant(ofType: type) {
+            if let match = subview.firstDescendant(ofType: type, where: predicate) {
                 return match
             }
         }

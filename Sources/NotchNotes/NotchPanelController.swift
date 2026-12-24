@@ -2209,7 +2209,9 @@ final class NotchPanelController: NSObject {
 
         applyFixedEdgeHostFrame(hostFrame)
         hostingView?.layoutSubtreeIfNeeded()
-        editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+        if !drawerState.isShowingGoalPage {
+            editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+        }
 
         if animated && shouldAnimateRightEdgeMotion {
             rightEdgeMotion.beginReveal()
@@ -4477,7 +4479,9 @@ final class NotchPanelController: NSObject {
                 self.resetFileDropState()
                 self.syncNotchIdleMonitoring()
             }
-            self.editorInteractionState.handleMouseEvent(event, searchingIn: self.hostingView)
+            if !self.drawerState.isShowingGoalPage {
+                self.editorInteractionState.handleMouseEvent(event, searchingIn: self.hostingView)
+            }
         }
 
         edgeHandlePanel.onMouseEvent = { [weak self] event in
