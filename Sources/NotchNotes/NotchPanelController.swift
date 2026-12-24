@@ -2034,6 +2034,7 @@ final class NotchPanelController: NSObject {
         cancelPendingDrawerWindowAnimations()
 
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -2042,6 +2043,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -2276,6 +2278,7 @@ final class NotchPanelController: NSObject {
         }
 
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -2336,6 +2339,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         isExpanded = false
@@ -3101,6 +3105,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -3640,6 +3645,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -3749,6 +3755,7 @@ final class NotchPanelController: NSObject {
         guard let targetDisplay = resolveShareDisplay() else { return }
 
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -3757,6 +3764,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingTodayEditsIfNeeded()
+        drawerState.cancelTodayAnimationsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
 

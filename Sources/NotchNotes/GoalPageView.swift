@@ -121,11 +121,34 @@ private struct TodayRowFramesPreferenceKey: PreferenceKey {
     }
 }
 
+private struct TodayHeroRootFramePreferenceKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
 struct GoalPageView: View {
     @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var drawerState: DrawerState
     let size: CGSize
+    @ObservedObject var animationCoordinator: TodayAnimationCoordinator
+
+    init(
+        goalStore: GoalStore,
+        settingsStore: AppSettingsStore,
+        drawerState: DrawerState,
+        size: CGSize,
+        animationCoordinator: TodayAnimationCoordinator? = nil
+    ) {
+        self.goalStore = goalStore
+        self.settingsStore = settingsStore
+        self.drawerState = drawerState
+        self.size = size
+        self.animationCoordinator = animationCoordinator ?? drawerState.todayAnimationCoordinator
+    }
 
     @Environment(\.notchPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -135,12 +158,17 @@ struct GoalPageView: View {
     @State private var lastHandledFocusRequestID = 0
     @State private var isFooterHovered = false
     @State private var heroMeasuredWidth: CGFloat = 0
+    @State private var heroRootFrame: CGRect = .zero
 
     // Drag-to-reorder state
     @State private var rowFrames: [UUID: CGRect] = [:]
     @State private var draggingTodoID: UUID?
     @State private var dragTranslationY: CGFloat = 0
     @State private var dragTargetIndex: Int?
+
+    private var effectiveReduceMotion: Bool {
+        reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     private var strings: AppStrings { settingsStore.strings }
 
@@ -168,20 +196,47 @@ struct GoalPageView: View {
         let done = goalStore.doneTodos
         let currentMetrics = metrics
 
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .topLeading) {
             if showingCompletedList {
                 completedListContent(done: done, metrics: currentMetrics)
             } else {
                 activeListContent(undone: undone, done: done, metrics: currentMetrics)
             }
 
-            if !showingCompletedList && undone.isEmpty && !done.isEmpty {
+            if !showingCompletedList && !animationCoordinator.isHoldingHeroSlot && undone.isEmpty && !done.isEmpty {
                 allDoneOverlay
                     .allowsHitTesting(false)
             }
 
             if !done.isEmpty {
                 completedFooterButton(doneCount: done.count, metrics: currentMetrics)
+                    .frame(width: size.width, height: size.height, alignment: .bottomLeading)
+                    .zIndex(2)
+            }
+
+            // Unclipped tearing paper slip overlay above ScrollView (falls smoothly behind bottom toolbar).
+            ForEach(animationCoordinator.activeTearingSlips) { slip in
+                TearingHeroSlipOverlayView(
+                    visual: slip,
+                    config: animationCoordinator.config,
+                    pinnedElapsed: animationCoordinator.pinnedElapsedForTesting,
+                    onFrameRendered: animationCoordinator.onOverlayFrameRendered
+                )
+                .zIndex(10)
+            }
+
+            if let reducedFade = animationCoordinator.reducedMotionFadingHero {
+                ReducedMotionFadingHeroOverlayView(
+                    visual: reducedFade,
+                    config: animationCoordinator.config
+                )
+                .zIndex(10)
+            }
+        }
+        .coordinateSpace(name: "todayPageRootSpace")
+        .onPreferenceChange(TodayHeroRootFramePreferenceKey.self) { next in
+            if next != .zero {
+                heroRootFrame = next
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -198,6 +253,7 @@ struct GoalPageView: View {
         }
         .onDisappear {
             editController.commitPendingEdits()
+            animationCoordinator.cancelAllAnimations()
             drawerState.unregisterTodayEditHandlers(owner: editController)
         }
         .onChange(of: drawerState.goalFocusRequestID) { _, _ in
@@ -218,15 +274,23 @@ struct GoalPageView: View {
         done: [GoalTodoItem],
         metrics: TodayLayoutMetrics
     ) -> some View {
-        let hero = undone.first
-        let secondary = Array(undone.dropFirst())
+        let isHoldingHero = animationCoordinator.isHoldingHeroSlot
+        let hero: GoalTodoItem? = isHoldingHero ? nil : undone.first
+        let secondary: [GoalTodoItem] = isHoldingHero ? undone : Array(undone.dropFirst())
         let heroAvailWidth = metrics.heroTextWidth(for: size.width)
         let restAvailWidth = metrics.restTextWidth(for: size.width)
-        let canReorder = undone.count > 1
+        let canReorder = !isHoldingHero && undone.count > 1
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
-                if let hero {
+                if isHoldingHero {
+                    Color.clear
+                        .frame(height: max(54, animationCoordinator.holdingHeroSlotHeight))
+                        .allowsHitTesting(false)
+                } else if let hero {
+                    let activePromo = animationCoordinator.activeHeroPromotion?.todoID == hero.id
+                        ? animationCoordinator.activeHeroPromotion
+                        : nil
                     VStack(alignment: .leading, spacing: 0) {
                         dropIndicatorBar(visible: draggingTodoID != nil && draggingTodoID != hero.id && dragTargetIndex == 0)
                             .padding(.bottom, 6)
@@ -241,6 +305,8 @@ struct GoalPageView: View {
                             availableWidth: heroAvailWidth,
                             canReorder: canReorder,
                             isDragging: draggingTodoID == hero.id,
+                            promotion: activePromo,
+                            animationConfig: animationCoordinator.config,
                             strings: strings,
                             editController: editController,
                             onTextChange: { next in
@@ -254,7 +320,7 @@ struct GoalPageView: View {
                             },
                             onComplete: {
                                 editController.commitPendingEdits(excludingTodoID: hero.id)
-                                goalStore.completeTodo(id: hero.id)
+                                triggerHeroCompletion(hero: hero, metrics: metrics, heroAvailWidth: heroAvailWidth)
                             },
                             onDragChanged: { dy in
                                 updateReorderDrag(todoID: hero.id, translationY: dy, undone: undone)
@@ -263,6 +329,14 @@ struct GoalPageView: View {
                                 finishReorderDrag(undone: undone)
                             },
                             measuredTextWidth: $heroMeasuredWidth
+                        )
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: TodayHeroRootFramePreferenceKey.self,
+                                    value: proxy.frame(in: .named("todayPageRootSpace"))
+                                )
+                            }
                         )
                     }
                     .background(rowFrameReader(id: hero.id))
@@ -274,8 +348,18 @@ struct GoalPageView: View {
                 }
 
                 VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
+                    ForEach(animationCoordinator.fadingSecondaryItems) { fading in
+                        FadingSecondaryRowView(
+                            visual: fading,
+                            font: secondaryFont,
+                            ringSize: metrics.restRingSize,
+                            gap: metrics.restGap,
+                            config: animationCoordinator.config
+                        )
+                    }
+
                     ForEach(Array(secondary.enumerated()), id: \.element.id) { offset, item in
-                        let undoneIndex = offset + 1
+                        let undoneIndex = isHoldingHero ? offset : offset + 1
                         let isDraggingThis = draggingTodoID == item.id
                         VStack(alignment: .leading, spacing: 4) {
                             dropIndicatorBar(visible: shouldShowDropBefore(undoneIndex: undoneIndex, undone: undone))
@@ -302,7 +386,11 @@ struct GoalPageView: View {
                                 },
                                 onComplete: {
                                     editController.commitPendingEdits(excludingTodoID: item.id)
-                                    goalStore.completeTodo(id: item.id)
+                                    animationCoordinator.completeSecondary(
+                                        item: item,
+                                        in: goalStore,
+                                        reduceMotion: effectiveReduceMotion
+                                    )
                                 },
                                 onDragChanged: { dy in
                                     updateReorderDrag(todoID: item.id, translationY: dy, undone: undone)
@@ -337,13 +425,19 @@ struct GoalPageView: View {
                         onSubmit: { submitted in
                             let trimmed = GoalStore.normalizedTodoText(submitted)
                             guard !trimmed.isEmpty else { return }
-                            _ = goalStore.appendTodo(text: trimmed)
+                            let wasEmpty = !goalStore.hasUndoneTodos
+                            if let created = goalStore.appendTodo(text: trimmed), wasEmpty {
+                                animationCoordinator.triggerFirstHeroEntrance(
+                                    todoID: created.id,
+                                    reduceMotion: effectiveReduceMotion
+                                )
+                            }
                             addRowDraft = ""
                             editController.focusAddRow(stealthCaret: false)
                         }
                     )
                 }
-                .padding(.top, hero == nil ? 0 : metrics.restTopMargin)
+                .padding(.top, (hero == nil && !isHoldingHero) ? 0 : metrics.restTopMargin)
                 .padding(.leading, metrics.restLeadingOffset)
 
                 // Clickable breathing area below the list so clicking empty space focuses the add row.
@@ -436,6 +530,40 @@ struct GoalPageView: View {
             sourceIndex: sourceIndex,
             translationY: translationY,
             rowFrames: orderedFrames
+        )
+    }
+
+    private func triggerHeroCompletion(hero: GoalTodoItem, metrics: TodayLayoutMetrics, heroAvailWidth: CGFloat) {
+        let fallbackTextWidth = ceil(
+            (hero.text as NSString).boundingRect(
+                with: NSSize(width: heroAvailWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: heroFont]
+            ).width
+        )
+        let textWidth = min(max((heroMeasuredWidth > 1 ? heroMeasuredWidth : fallbackTextWidth) + 2, 36), heroAvailWidth)
+        let contentWidth = min(metrics.heroRingSize + metrics.heroGap + textWidth, metrics.heroRingSize + metrics.heroGap + heroAvailWidth)
+        let origin = heroRootFrame != .zero
+            ? heroRootFrame.origin
+            : CGPoint(x: metrics.horizontalPadding, y: metrics.topPadding)
+        let height = heroRootFrame.height > 10 ? heroRootFrame.height : (metrics.heroLineHeight + 19)
+
+        let snapshot = TodayHeroTearSnapshot(
+            originInRoot: origin,
+            contentWidth: contentWidth,
+            contentHeight: height,
+            underlineWidth: textWidth,
+            ringSize: metrics.heroRingSize,
+            ringTopOffset: metrics.heroRingTopOffset,
+            gap: metrics.heroGap,
+            font: heroFont,
+            lineHeight: metrics.heroLineHeight
+        )
+        animationCoordinator.completeHero(
+            item: hero,
+            in: goalStore,
+            reduceMotion: effectiveReduceMotion,
+            snapshot: snapshot
         )
     }
 
@@ -627,6 +755,8 @@ private struct TodayHeroRowView: View {
     let availableWidth: CGFloat
     let canReorder: Bool
     let isDragging: Bool
+    let promotion: HeroPromotionVisual?
+    let animationConfig: TodayTearAnimationConfig
     let strings: AppStrings
     let editController: TodayPageEditController
     let onTextChange: (String) -> Void
@@ -674,38 +804,25 @@ private struct TodayHeroRowView: View {
             .accessibilityLabel(strings.todayCompleteAction(item.text))
 
             VStack(alignment: .leading, spacing: 2) {
-                TodayEditableTextView(
-                    todoID: item.id,
-                    role: .hero,
-                    text: item.text,
-                    font: font,
-                    lineHeight: lineHeight,
-                    textColor: NSColor(palette.todayHeroText),
-                    caretColor: NSColor(palette.todayGold),
-                    availableWidth: availableWidth,
-                    canReorder: canReorder,
-                    accessibilityLabel: strings.todayTodoAccessibility,
-                    editController: editController,
-                    measuredHeight: $measuredHeight,
-                    measuredWidth: $measuredTextWidth,
-                    onLiveTextChange: onTextChange,
-                    onCommit: onCommitText,
-                    onSubmitEnter: onEnter,
-                    onRowDragChanged: onDragChanged,
-                    onRowDragEnded: onDragEnded
-                )
-                .frame(
-                    width: availableWidth + TodayEditableTextView.horizontalPaddingTotal,
-                    alignment: .topLeading
-                )
-                .padding(.leading, -TodayEditableTextView.leadingCompensation)
-
-                GoalUnderlineShape()
-                    .stroke(
-                        palette.todayGold,
-                        style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
+                if let promotion {
+                    TimelineView(.animation) { context in
+                        let elapsed = max(0, context.date.timeIntervalSince(promotion.startTime))
+                        let promo = animationConfig.sampleHeroPromotion(elapsed: elapsed)
+                        heroTextAndUnderline(
+                            textOffsetY: promo.textOffsetY,
+                            textScale: promo.textScale,
+                            textOpacity: promo.textOpacity,
+                            underlineTrimEnd: promo.underlineTrimEnd
+                        )
+                    }
+                } else {
+                    heroTextAndUnderline(
+                        textOffsetY: 0,
+                        textScale: 1,
+                        textOpacity: 1,
+                        underlineTrimEnd: 1
                     )
-                    .frame(width: effectiveUnderlineWidth, height: 11)
+                }
             }
             .frame(width: availableWidth, alignment: .leading)
         }
@@ -724,6 +841,51 @@ private struct TodayHeroRowView: View {
             isRowHovered = hovering
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func heroTextAndUnderline(
+        textOffsetY: CGFloat,
+        textScale: CGFloat,
+        textOpacity: Double,
+        underlineTrimEnd: CGFloat
+    ) -> some View {
+        TodayEditableTextView(
+            todoID: item.id,
+            role: .hero,
+            text: item.text,
+            font: font,
+            lineHeight: lineHeight,
+            textColor: NSColor(palette.todayHeroText),
+            caretColor: NSColor(palette.todayGold),
+            availableWidth: availableWidth,
+            canReorder: canReorder,
+            accessibilityLabel: strings.todayTodoAccessibility,
+            editController: editController,
+            measuredHeight: $measuredHeight,
+            measuredWidth: $measuredTextWidth,
+            onLiveTextChange: onTextChange,
+            onCommit: onCommitText,
+            onSubmitEnter: onEnter,
+            onRowDragChanged: onDragChanged,
+            onRowDragEnded: onDragEnded
+        )
+        .frame(
+            width: availableWidth + TodayEditableTextView.horizontalPaddingTotal,
+            alignment: .topLeading
+        )
+        .padding(.leading, -TodayEditableTextView.leadingCompensation)
+        .scaleEffect(textScale, anchor: UnitPoint(x: 0.0, y: 0.6))
+        .offset(y: textOffsetY)
+        .opacity(textOpacity)
+
+        GoalUnderlineShape()
+            .trim(from: 0, to: underlineTrimEnd)
+            .stroke(
+                palette.todayGold,
+                style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
+            )
+            .frame(width: effectiveUnderlineWidth, height: 11)
     }
 }
 

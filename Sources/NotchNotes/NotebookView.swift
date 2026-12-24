@@ -198,6 +198,10 @@ final class DrawerState: ObservableObject {
         onCommitPendingTodayEdits?()
     }
 
+    func cancelTodayAnimationsIfNeeded() {
+        todayAnimationCoordinator.cancelAllAnimations()
+    }
+
     func cancelPendingTodayEditIfEditing() -> Bool {
         if let cancel = onCancelTodayEdit, cancel() {
             return true
@@ -230,10 +234,12 @@ final class DrawerState: ObservableObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         isShowingGoalPage = false
+        todayAnimationCoordinator.cancelAllAnimations()
         store.selectTab(id)
     }
 
     let focusTimer: FocusTimer
+    let todayAnimationCoordinator = TodayAnimationCoordinator()
 
     init(focusTimer: FocusTimer = FocusTimer()) {
         self.focusTimer = focusTimer
@@ -957,6 +963,7 @@ struct MarkdownEditorPanel: View {
                     size: CGSize(width: size.width, height: editorHeight)
                 )
                 .frame(width: size.width, height: editorHeight)
+                .zIndex(1)
             } else {
                 MarkdownNoteEditor(
                     store: store,
@@ -969,11 +976,13 @@ struct MarkdownEditorPanel: View {
                     editorSize: CGSize(width: size.width, height: editorHeight)
                 )
                 .frame(width: size.width, height: editorHeight)
+                .zIndex(1)
             }
 
             Rectangle()
                 .fill(palette.dividerColor)
                 .frame(width: size.width, height: separatorHeight)
+                .zIndex(5)
 
             MarkdownShortcutToolbar(
                 store: store,
@@ -987,6 +996,7 @@ struct MarkdownEditorPanel: View {
             )
                 .frame(width: size.width, height: toolbarHeight)
                 .background(palette.footerSurface)
+                .zIndex(6)
         }
     }
 
@@ -1334,6 +1344,7 @@ private extension NotebookView {
 
 struct CompactNotchView: View {
     let focusTimer: FocusTimer
+    let todayAnimationCoordinator = TodayAnimationCoordinator()
     let layout: NotchLayout
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var drawerState: DrawerState
