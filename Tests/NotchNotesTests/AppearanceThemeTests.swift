@@ -260,6 +260,33 @@ final class AppearanceThemeTests: XCTestCase {
         }
     }
 
+    func testDarkThemeWebLinksUseAmberColorAndMeetContrast() throws {
+        let editor = NotchTheme.dark.editorTheme
+        let palette = NotchTheme.dark.palette
+        let urlColor = try XCTUnwrap(editor.urlLinkColor, "Dark theme must specify urlLinkColor instead of falling back to system blue")
+        XCTAssertEqual(urlColor, editor.link)
+        for surface in [palette.surfaceTop, palette.surfaceBottom, palette.floatingTop, palette.floatingBottom] {
+            assertContrast(urlColor, on: surface, .dark, "dark url link")
+        }
+
+        let fixture = try makeHostedNotebook(text: "访问 [官网](https://example.com) 查看说明")
+        defer { fixture.cleanup() }
+        let textView = try XCTUnwrap(fixture.textView())
+        let tlm = try XCTUnwrap(textView.textLayoutManager)
+        let tcs = try XCTUnwrap(tlm.textContentManager as? NSTextContentStorage)
+        let linkOffset = (textView.string as NSString).range(of: "官网").location
+        XCTAssertNotEqual(linkOffset, NSNotFound)
+        let linkLocation = try XCTUnwrap(tcs.location(tcs.documentRange.location, offsetBy: linkOffset))
+        let rendered = tlm.delegate?.textLayoutManager?(
+            tlm,
+            renderingAttributesForLink: URL(string: "https://example.com")!,
+            at: linkLocation,
+            defaultAttributes: [.foregroundColor: NSColor.linkColor]
+        )
+        let renderedColor = try XCTUnwrap(rendered?[.foregroundColor] as? NSColor)
+        XCTAssertEqual(renderedColor, urlColor)
+    }
+
     // MARK: - Helpers
 
     private func assertContrast(

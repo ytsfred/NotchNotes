@@ -293,7 +293,8 @@ extension NotchTheme {
             checkboxCheckmark: NSColor(calibratedRed: 0.102, green: 0.086, blue: 0.071, alpha: 1.0),
             checkboxBorder: ivory.withAlphaComponent(0.30),
             codeBlockBorder: warmRim.withAlphaComponent(0.075),
-            isCircularCheckbox: true
+            isCircularCheckbox: true,
+            urlLinkColor: amber
         )
     }()
 
