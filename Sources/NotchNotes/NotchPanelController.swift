@@ -4979,6 +4979,10 @@ final class NotchPanelController: NSObject {
     }
 
     private func frontFullScreenWindow() -> (id: CGWindowID, owner: pid_t)? {
+        if usesCustomFullScreenChecker {
+            let displayID = activeExpandedDisplayID ?? activeExpandedDisplay()?.displayID
+            guard let displayID, fullScreenChecker(displayID) else { return nil }
+        }
         guard let target = activeExpandedScreen(), let display = target.displayID else { return nil }
         let screen = CGDisplayBounds(display)
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
