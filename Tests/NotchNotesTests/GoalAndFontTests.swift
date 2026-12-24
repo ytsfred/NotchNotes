@@ -349,10 +349,10 @@ struct EditorFontResolverAndPaperTests {
         let boldFont = try #require(storage.attribute(.font, at: boldRange.location, effectiveRange: nil) as? NSFont)
         #expect(boldFont.fontName == "HannotateSC-W7")
 
-        // Italic has synthetic obliqueness because Hannotate SC lacks a native italic face
+        // Italic uses an affine shear transform matrix so TextKit 2 renders genuine slanted glyphs
         let italicRange = ns.range(of: "斜体")
-        let obliqueness = storage.attribute(.obliqueness, at: italicRange.location, effectiveRange: nil) as? NSNumber
-        #expect((obliqueness?.doubleValue ?? 0) > 0.1)
+        let italicFont = try #require(storage.attribute(.font, at: italicRange.location, effectiveRange: nil) as? NSFont)
+        #expect(italicFont.matrix[2] > 1.0)
 
         // Inline code keeps monospaced font
         let codeRange = ns.range(of: "code")

@@ -1107,15 +1107,20 @@ final class NotchPanelController: NSObject {
             imageStore?.updateBaseDirectory(newDirectory)
         }
         store.onWillMigrateStorageDirectory = { [weak self] _, destinationDirectory in
+            self?.drawerState.commitPendingGoalTitleEditIfNeeded()
             try self?.pinnedPaperStore.prepareMigration(to: destinationDirectory)
-            try self?.goalStore.prepareMigration(to: destinationDirectory)
+            try self?.goalStore.prepareMigration(to: destinationDirectory, memoryOnly: false)
+        }
+        store.onWillMigrateMemoryOnlyStorageDirectory = { [weak self] destinationDirectory in
+            self?.drawerState.commitPendingGoalTitleEditIfNeeded()
+            try self?.goalStore.prepareMigration(to: destinationDirectory, memoryOnly: true)
         }
         store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
             guard let self else { return }
             self.printPreviewController.dismiss(animated: false)
             self.pinnedPaperManager.closeAllWindowsWithoutDeleting()
             self.pinnedPaperStore.rebind(to: switchResult.directoryURL)
-            self.goalStore.rebind(to: switchResult.directoryURL)
+            self.goalStore.rebind(to: switchResult.directoryURL, flushPrevious: false)
             if self.startsEventMonitoring {
                 self.pinnedPaperManager.restoreAll(in: self.currentDisplays())
             }
@@ -1216,11 +1221,26 @@ final class NotchPanelController: NSObject {
         !startsEventMonitoring || (drawerPanel.isVisible && drawerPanel.isOnActiveSpace)
     }
 
-    func expand(animated: Bool, activate: Bool = true, on explicitScreen: NSScreen? = nil) {
-        expand(animated: animated, activate: activate, onDisplay: explicitScreen?.displayMetrics)
+    func expand(
+        animated: Bool,
+        activate: Bool = true,
+        on explicitScreen: NSScreen? = nil,
+        routingToGoalIfFirstOpenToday: Bool = true
+    ) {
+        expand(
+            animated: animated,
+            activate: activate,
+            onDisplay: explicitScreen?.displayMetrics,
+            routingToGoalIfFirstOpenToday: routingToGoalIfFirstOpenToday
+        )
     }
 
-    private func expand(animated: Bool, activate: Bool = true, onDisplay explicitDisplay: DisplayMetrics?) {
+    private func expand(
+        animated: Bool,
+        activate: Bool = true,
+        onDisplay explicitDisplay: DisplayMetrics?,
+        routingToGoalIfFirstOpenToday: Bool = true
+    ) {
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: false)
         }
@@ -1229,7 +1249,11 @@ final class NotchPanelController: NSObject {
             if activate && isEdgeHandleHiddenForFullScreen {
                 updateEdgeDockFullScreenState(isFullScreen: false)
             }
-            revealEdgeDockedPanel(animated: animated, activate: activate)
+            revealEdgeDockedPanel(
+                animated: animated,
+                activate: activate,
+                routingToGoalIfFirstOpenToday: routingToGoalIfFirstOpenToday
+            )
             return
         }
         if isExpanded && !isDrawerOnCurrentSpace { retireDrawer() }
@@ -1255,7 +1279,10 @@ final class NotchPanelController: NSObject {
         let layout = layout(for: display)
         fullScreenSource = nil
         cancelCollapse()
-        let pendingWriteGen = prepareGoalPageForOpening(animated: animated)
+        let pendingWriteGen = prepareGoalPageForOpening(
+            animated: animated,
+            routingToGoal: routingToGoalIfFirstOpenToday
+        )
         isExpanded = true
         isRevealedForFileDrag = false
         drawerState.dockedHeight = nil
@@ -1355,6 +1382,7 @@ final class NotchPanelController: NSObject {
     }
 
     func setPinned(_ pinned: Bool, animated: Bool = true) {
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: false)
         }
@@ -1923,12 +1951,16 @@ final class NotchPanelController: NSObject {
         isTrackingBackgroundMove = false
         cancelPendingDrawerWindowAnimations()
 
+        drawerState.commitPendingGoalTitleEditIfNeeded()
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -1997,7 +2029,11 @@ final class NotchPanelController: NSObject {
         }
     }
 
-    func revealEdgeDockedPanel(animated: Bool = true, activate: Bool = false) {
+    func revealEdgeDockedPanel(
+        animated: Bool = true,
+        activate: Bool = false,
+        routingToGoalIfFirstOpenToday: Bool = true
+    ) {
         guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen else { return }
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: false)
@@ -2054,7 +2090,10 @@ final class NotchPanelController: NSObject {
             break
         }
 
-        let pendingWriteGen = prepareGoalPageForOpening(animated: animated)
+        let pendingWriteGen = prepareGoalPageForOpening(
+            animated: animated,
+            routingToGoal: routingToGoalIfFirstOpenToday
+        )
 
         let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
         let targetHeight: CGFloat
@@ -2119,7 +2158,15 @@ final class NotchPanelController: NSObject {
         scheduleGoalWriteAnimationStart(generation: pendingWriteGen, animated: animated && shouldAnimateRightEdgeMotion)
     }
 
-    private func prepareGoalPageForOpening(animated: Bool) -> Int? {
+    private func prepareGoalPageForOpening(animated: Bool, routingToGoal: Bool = true) -> Int? {
+        guard routingToGoal else {
+            // Explicit note/new-note entry: run cross-day cleanup at most once without consuming
+            // today's first Goal-page display or playing the Goal write animation.
+            _ = goalStore.performCrossDayCleanupIfNeeded(now: nowProvider())
+            drawerState.finishGoalWriteAnimationImmediately()
+            drawerState.isShowingGoalPage = false
+            return nil
+        }
         let outcome = goalStore.handlePanelOpening(
             now: nowProvider(),
             reduceMotion: reduceMotionProvider()
@@ -2176,6 +2223,9 @@ final class NotchPanelController: NSObject {
             return
         }
 
+        drawerState.commitPendingGoalTitleEditIfNeeded()
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
@@ -2234,6 +2284,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -3000,6 +3051,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -3532,6 +3584,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -3626,12 +3679,16 @@ final class NotchPanelController: NSObject {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let targetDisplay = resolveShareDisplay() else { return }
 
+        drawerState.commitPendingGoalTitleEditIfNeeded()
+        drawerState.finishGoalWriteAnimationImmediately()
+        goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -3674,8 +3731,7 @@ final class NotchPanelController: NSObject {
 
     @discardableResult
     func handleDrawerEscape() -> Bool {
-        if drawerState.isEditingGoalTitle {
-            drawerState.onCancelGoalTitleEdit?()
+        if drawerState.cancelPendingGoalTitleEditIfEditing() {
             return true
         }
         if printPreviewController.isPresenting {
@@ -3714,13 +3770,14 @@ final class NotchPanelController: NSObject {
     }
 
     func createNote() {
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         if !drawerState.isShowingGoalPage, let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.finishGoalWriteAnimationImmediately()
         drawerState.isShowingGoalPage = false
         store.addTab()
-        expand(animated: true, activate: true)
+        expand(animated: true, activate: true, routingToGoalIfFirstOpenToday: false)
     }
 
     private func configureEdgeHandlePanel() {
@@ -5067,6 +5124,7 @@ final class NotchPanelController: NSObject {
         ipcServer = nil
         printPreviewController.dismiss(animated: false)
         pinnedPaperManager.closeAllWindowsWithoutDeleting()
+        drawerState.commitPendingGoalTitleEditIfNeeded()
         pinnedPaperStore.flush()
         goalStore.flush()
         hotPanel.orderOut(nil)

@@ -45,7 +45,7 @@ struct GoalPageView: View {
     @State private var draftGoal: String = ""
     @State private var isEditingGoal = false
     @State private var goalFocusNonce = 0
-    @State private var cancelGoalNonce = 0
+    @State private var editBridge = GoalHeadlineEditBridge()
     @State private var focusedTodoID: UUID?
     @State private var todoFocusNonce = 0
 
@@ -151,14 +151,19 @@ struct GoalPageView: View {
                 goalStore.ensureTrailingEmptyTodo()
             }
             syncAnimationPhase(drawerState.goalWriteAnimationPhase)
-            drawerState.onCancelGoalTitleEdit = { [self] in
-                cancelGoalNonce += 1
+            drawerState.onCommitPendingGoalTitleEdit = { [editBridge] in
+                editBridge.commitPending?()
+            }
+            drawerState.onCancelGoalTitleEdit = { [editBridge] in
+                editBridge.cancelEditing?() ?? false
             }
         }
         .onDisappear {
+            editBridge.commitPending?()
             animationTask?.cancel()
             animationTask = nil
             drawerState.isEditingGoalTitle = false
+            drawerState.onCommitPendingGoalTitleEdit = nil
             drawerState.onCancelGoalTitleEdit = nil
             drawerState.finishGoalWriteAnimationImmediately()
         }
@@ -190,12 +195,13 @@ struct GoalPageView: View {
                         draftGoal = newValue
                     }
                 ),
+                savedGoal: goalStore.goal,
                 placeholder: strings.goalPlaceholder,
                 textColor: NSColor(palette.goalTitleText),
                 placeholderColor: NSColor(palette.goalPlaceholderText),
                 caretColor: NSColor(palette.goalUnderlineStroke),
                 focusNonce: goalFocusNonce,
-                cancelNonce: cancelGoalNonce,
+                editBridge: editBridge,
                 onEditingChanged: { editing in
                     isEditingGoal = editing
                     drawerState.isEditingGoalTitle = editing
@@ -363,14 +369,21 @@ struct GoalPageView: View {
 
 // MARK: - Goal Headline Field (AppKit NSTextField, borderless, IME-safe)
 
+@MainActor
+private final class GoalHeadlineEditBridge {
+    var commitPending: (() -> Void)?
+    var cancelEditing: (() -> Bool)?
+}
+
 private struct GoalHeadlineField: NSViewRepresentable {
     @Binding var text: String
+    let savedGoal: String
     let placeholder: String
     let textColor: NSColor
     let placeholderColor: NSColor
     let caretColor: NSColor
     let focusNonce: Int
-    let cancelNonce: Int
+    let editBridge: GoalHeadlineEditBridge
     let onEditingChanged: (Bool) -> Void
     let onCommit: (_ committedText: String, _ moveToTodo: Bool) -> Void
     let onCancel: () -> Void
@@ -398,11 +411,15 @@ private struct GoalHeadlineField: NSViewRepresentable {
         field.setAccessibilityLabel(placeholder)
         applyPlaceholder(to: field)
         context.coordinator.textField = field
+        bindBridge(coordinator: context.coordinator)
         return field
     }
 
     func updateNSView(_ nsView: GoalTitleTextField, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.textField = nsView
+        bindBridge(coordinator: context.coordinator)
+
         let font = EditorFontResolver.resolveGoalTitleNSFont()
         if nsView.font != font {
             nsView.font = font
@@ -428,10 +445,14 @@ private struct GoalHeadlineField: NSViewRepresentable {
                 }
             }
         }
+    }
 
-        if context.coordinator.lastCancelNonce != cancelNonce {
-            context.coordinator.lastCancelNonce = cancelNonce
-            context.coordinator.cancelEditing(in: nsView)
+    private func bindBridge(coordinator: Coordinator) {
+        editBridge.commitPending = { [weak coordinator] in
+            coordinator?.commitPendingEdit()
+        }
+        editBridge.cancelEditing = { [weak coordinator] in
+            coordinator?.cancelEditing() ?? false
         }
     }
 
@@ -451,14 +472,16 @@ private struct GoalHeadlineField: NSViewRepresentable {
         var parent: GoalHeadlineField
         weak var textField: GoalTitleTextField?
         var lastFocusNonce = 0
-        var lastCancelNonce = 0
         private var suppressEndEditingCommit = false
+        private var isActivelyEditing = false
 
         init(parent: GoalHeadlineField) {
             self.parent = parent
         }
 
         func controlTextDidBeginEditing(_ obj: Notification) {
+            isActivelyEditing = true
+            suppressEndEditingCommit = false
             if let field = obj.object as? GoalTitleTextField,
                let editor = field.currentEditor() as? NSTextView {
                 editor.insertionPointColor = field.caretColor
@@ -468,17 +491,23 @@ private struct GoalHeadlineField: NSViewRepresentable {
 
         func controlTextDidChange(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else { return }
-            parent.text = field.stringValue
+            if !isActivelyEditing {
+                isActivelyEditing = true
+                parent.onEditingChanged(true)
+            }
+            parent.text = committedString(from: field)
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else { return }
+            isActivelyEditing = false
             if suppressEndEditingCommit {
                 suppressEndEditingCommit = false
                 parent.onEditingChanged(false)
                 return
             }
-            let committed = field.stringValue
+            let committed = committedString(from: field)
+            field.stringValue = committed
             parent.onCommit(committed, false)
         }
 
@@ -487,30 +516,83 @@ private struct GoalHeadlineField: NSViewRepresentable {
                 return false
             }
             if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                suppressEndEditingCommit = true
-                let committed = control.stringValue
-                control.window?.makeFirstResponder(nil)
-                parent.onCommit(committed, true)
+                commitPendingEdit(moveToTodo: true)
                 return true
             }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                cancelEditing(in: control as? NSTextField)
-                return true
+                return cancelEditing()
             }
             return false
         }
 
-        func cancelEditing(in field: NSTextField?) {
-            guard let field else { return }
-            if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
-                return
-            }
+        /// Synchronously extracts committed (non-marked IME) text and saves immediately so
+        /// page flips, collapses, pin toggles, edge hides, directory migrations, or quit never drop edits.
+        func commitPendingEdit(moveToTodo: Bool = false) {
+            guard let field = textField else { return }
+            let editor = field.currentEditor() as? NSTextView
+            guard isActivelyEditing || editor != nil else { return }
+
+            let committed = committedString(from: field)
             suppressEndEditingCommit = true
-            parent.onCancel()
-            field.stringValue = parent.text
+            isActivelyEditing = false
+
+            if let editor {
+                if editor.hasMarkedText() {
+                    editor.unmarkText()
+                }
+                if editor.string != committed {
+                    editor.string = committed
+                }
+            }
+            field.stringValue = committed
             if field.currentEditor() != nil {
                 field.window?.makeFirstResponder(nil)
             }
+            parent.onCommit(committed, moveToTodo)
+        }
+
+        @discardableResult
+        func cancelEditing() -> Bool {
+            guard let field = textField else { return false }
+            guard isActivelyEditing || field.currentEditor() != nil else { return false }
+            if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+                return false
+            }
+            suppressEndEditingCommit = true
+            isActivelyEditing = false
+            let reverted = parent.savedGoal
+            if let editor = field.currentEditor() as? NSTextView {
+                editor.string = reverted
+            }
+            field.stringValue = reverted
+            parent.onCancel()
+            if field.currentEditor() != nil {
+                field.window?.makeFirstResponder(nil)
+            }
+            return true
+        }
+
+        /// Returns the text excluding any uncommitted IME composition (`markedRange`) so
+        /// collapsing mid-composition keeps already-committed characters without saving raw pinyin.
+        private func committedString(from field: NSTextField) -> String {
+            guard let editor = field.currentEditor() as? NSTextView else {
+                return field.stringValue
+            }
+            let raw = editor.string
+            guard editor.hasMarkedText() else {
+                return raw
+            }
+            let marked = editor.markedRange()
+            let ns = raw as NSString
+            guard marked.location != NSNotFound,
+                  marked.length > 0,
+                  marked.location >= 0,
+                  NSMaxRange(marked) <= ns.length else {
+                return raw
+            }
+            let prefix = ns.substring(to: marked.location)
+            let suffix = ns.substring(from: NSMaxRange(marked))
+            return prefix + suffix
         }
     }
 }

@@ -13,6 +13,7 @@ final class NoteStore: ObservableObject {
 
     var onStorageDirectoryChanged: ((URL) -> Void)?
     var onWillMigrateStorageDirectory: ((_ from: URL?, _ to: URL) throws -> Void)?
+    var onWillMigrateMemoryOnlyStorageDirectory: ((_ to: URL) throws -> Void)?
     var onStorageDirectorySwitched: ((StorageDirectorySwitchResult, URL?) -> Void)?
 
     private static let saveDelay: TimeInterval = 0.35
@@ -331,6 +332,7 @@ final class NoteStore: ObservableObject {
                     throw StorageDirectoryError.migrationFailed("目标已有笔记。请另选空文件夹保存当前笔记，原文件不会被覆盖。")
                 }
                 _ = try PinnedPaperStore.checkedArchive(in: validatedDirectory)
+                _ = try GoalStore.checkedArchive(in: validatedDirectory)
                 let existingSnapshot = try NoteStorage.readArchiveSnapshot(at: targetArchiveURL)
                 let resolvedActiveID = existingSnapshot.tabs.contains(where: { $0.id == existingSnapshot.activeTabID })
                     ? existingSnapshot.activeTabID
@@ -374,11 +376,16 @@ final class NoteStore: ObservableObject {
                 if FileManager.default.fileExists(atPath: validatedDirectory.appendingPathComponent("pinned-papers.json").path) {
                     throw StorageDirectoryError.migrationFailed("目标已有独立的 pinned-papers.json，请选择其他目录")
                 }
+                if FileManager.default.fileExists(atPath: validatedDirectory.appendingPathComponent(GoalStore.archiveFileName).path) {
+                    throw StorageDirectoryError.migrationFailed("目标已有独立的 goal.json，请选择其他目录")
+                }
                 let migration = try StorageMigration(destination: validatedDirectory, defaults: defaults)
                 do {
                     if !memoryOnly {
                         try onWillMigrateStorageDirectory?(previousDirectoryURL, migration.staging)
                         try migration.stageImages(from: previousDirectoryURL)
+                    } else {
+                        try onWillMigrateMemoryOnlyStorageDirectory?(migration.staging)
                     }
                     let stagedNotes = migration.staging.appendingPathComponent("notes.json")
                     try archiveData.write(to: stagedNotes, options: .withoutOverwriting)

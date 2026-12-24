@@ -69,6 +69,10 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
         // 6. Normal text
         super.draw(at: point, in: context)
 
+        // 6b. Code-block border drawn AFTER super.draw so TextKit's per-glyph .backgroundColor
+        // fill on the closing ``` fence never paints over the 1pt bottom border.
+        drawCodeBlockBorder(at: point, in: context)
+
         // 7. Unordered list bullet dots (on top of hidden - / * markers)
         drawBulletDots(at: point, in: context)
 
@@ -202,6 +206,40 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             context.addPath(combined)
             context.fillPath(using: .evenOdd)
         }
+    }
+
+    private func drawCodeBlockBorder(at point: CGPoint, in context: CGContext) {
+        guard let ts = textStorage, let range = fragmentNSRange, range.length > 0 else { return }
+        guard let color = ts.attribute(.backgroundColor, at: range.location, effectiveRange: nil) as? NSColor,
+              isCodeBlockBackgroundColor(color) else { return }
+
+        let containerWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        var effectiveHeight = layoutFragmentFrame.height
+        if textLineFragments.count > 1,
+           let lastLF = textLineFragments.last,
+           lastLF.characterRange.length == 0 {
+            effectiveHeight -= lastLF.typographicBounds.height
+        }
+        let scale = textLayoutManager?.textContainer?.textView?.window?.backingScaleFactor
+            ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let snappedY = (point.y * scale).rounded() / scale
+        let snappedMaxY = ((point.y + effectiveHeight) * scale).rounded() / scale
+        let (isFirst, isLast) = codeBlockBoundaryFlags(for: range, in: ts)
+        let bgRect = CGRect(
+            x: point.x - layoutFragmentFrame.origin.x,
+            y: snappedY,
+            width: containerWidth,
+            height: max(0, snappedMaxY - snappedY)
+        )
+        guard bgRect.width > 0, bgRect.height > 0 else { return }
+
+        let cornerRadius = min(6.0, bgRect.width / 2, bgRect.height / 2)
+        let topRadius: CGFloat = isFirst ? cornerRadius : 0
+        let bottomRadius: CGFloat = isLast ? cornerRadius : 0
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
 
         let borderPath = Self.codeBlockBorderPath(
             in: bgRect,

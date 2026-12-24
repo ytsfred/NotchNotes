@@ -155,10 +155,23 @@ final class DrawerState: ObservableObject {
     @Published var isShowingGoalPage = false
     @Published var goalWriteAnimationPhase: GoalWriteAnimationPhase = .idle
     @Published var isEditingGoalTitle = false
-    var onCancelGoalTitleEdit: (() -> Void)?
+    var onCommitPendingGoalTitleEdit: (() -> Void)?
+    var onCancelGoalTitleEdit: (() -> Bool)?
     private var goalWriteAnimationGeneration = 0
 
+    func commitPendingGoalTitleEditIfNeeded() {
+        onCommitPendingGoalTitleEdit?()
+    }
+
+    func cancelPendingGoalTitleEditIfEditing() -> Bool {
+        if let cancel = onCancelGoalTitleEdit, cancel() {
+            return true
+        }
+        return false
+    }
+
     func showNotes(_ store: NoteStore) {
+        commitPendingGoalTitleEditIfNeeded()
         highlightedNoteID = store.activeTabID
     }
 
@@ -173,6 +186,7 @@ final class DrawerState: ObservableObject {
     }
 
     func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
+        commitPendingGoalTitleEditIfNeeded()
         highlightedNoteID = nil
         let wasShowingGoal = isShowingGoalPage
         if !wasShowingGoal && (store.activeTabID == id || editor.hasMarkedText()) {
@@ -459,6 +473,7 @@ struct NotebookView: View {
                 toggleList: toggleNoteList,
                 closeList: { drawerState.highlightedNoteID = nil },
                 addNote: {
+                    drawerState.commitPendingGoalTitleEditIfNeeded()
                     rememberSelection()
                     drawerState.highlightedNoteID = nil
                     drawerState.finishGoalWriteAnimationImmediately()

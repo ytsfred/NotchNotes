@@ -156,7 +156,20 @@ extension MarkdownStyler {
         return attrs
     }
 
-    private static let synthesizedItalicObliqueness: CGFloat = 0.22
+    private static let synthesizedItalicShear: CGFloat = 0.24
+
+    private static func slantedFont(from font: NSFont) -> NSFont {
+        let s = font.pointSize
+        let transform = AffineTransform(
+            m11: s,
+            m12: 0,
+            m21: s * synthesizedItalicShear,
+            m22: s,
+            tX: 0,
+            tY: 0
+        )
+        return NSFont(descriptor: font.fontDescriptor, textTransform: transform) ?? font
+    }
 
     private static func emphasisAttributes(
         baseFont: NSFont,
@@ -176,7 +189,6 @@ extension MarkdownStyler {
             }
         }
 
-        var attributes: [NSAttributedString.Key: Any] = [:]
         if italic {
             let converted = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
             if converted.fontDescriptor.symbolicTraits.contains(.italic) {
@@ -187,13 +199,13 @@ extension MarkdownStyler {
             ), descFont.fontDescriptor.symbolicTraits.contains(.italic) {
                 font = descFont
             } else {
-                // Fonts without a native italic face (e.g. Hannotate SC) use synthetic obliqueness.
-                attributes[.obliqueness] = NSNumber(value: Double(synthesizedItalicObliqueness))
+                // Fonts without a native italic face (e.g. Hannotate SC) use an affine shear font matrix,
+                // which TextKit 2 renders as true slanted glyphs (unlike .obliqueness which TextKit 2 ignores).
+                font = slantedFont(from: font)
             }
         }
 
-        attributes[.font] = font
-        return attributes
+        return [.font: font]
     }
 
     /// Returns heading-sized emphasis attributes when the location sits inside a heading, else `nil` so emphasis doesn't shrink mid-line.

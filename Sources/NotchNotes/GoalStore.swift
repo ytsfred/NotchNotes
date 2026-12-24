@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NotchNotesCore
 
@@ -18,6 +19,7 @@ struct PersistedGoalState: Codable, Equatable, Sendable {
     var goal: String
     var todos: [GoalTodoItem]
     var lastOpenedDay: String?
+    var lastCleanupDay: String?
     var updatedAt: Date
 
     init(
@@ -25,13 +27,29 @@ struct PersistedGoalState: Codable, Equatable, Sendable {
         goal: String = "",
         todos: [GoalTodoItem] = [],
         lastOpenedDay: String? = nil,
+        lastCleanupDay: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.version = version
         self.goal = goal
         self.todos = todos
         self.lastOpenedDay = lastOpenedDay
+        self.lastCleanupDay = lastCleanupDay ?? lastOpenedDay
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, goal, todos, lastOpenedDay, lastCleanupDay, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        goal = try container.decode(String.self, forKey: .goal)
+        todos = try container.decode([GoalTodoItem].self, forKey: .todos)
+        lastOpenedDay = try container.decodeIfPresent(String.self, forKey: .lastOpenedDay)
+        lastCleanupDay = try container.decodeIfPresent(String.self, forKey: .lastCleanupDay) ?? lastOpenedDay
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
 
@@ -43,12 +61,15 @@ struct GoalOpenOutcome: Equatable, Sendable {
 
 enum GoalStoreError: LocalizedError, Sendable {
     case archiveUnreadable
+    case directoryUnavailable(String)
     case persistFailed(String)
 
     var errorDescription: String? {
         switch self {
         case .archiveUnreadable:
             return "Existing goal archive could not be read or backed up; refusing to overwrite."
+        case let .directoryUnavailable(path):
+            return "Storage directory is unavailable: \(path)"
         case let .persistFailed(reason):
             return "Failed to save goal page: \(reason)"
         }
@@ -62,6 +83,7 @@ final class GoalStore: ObservableObject {
     @Published private(set) var goal: String = ""
     @Published private(set) var todos: [GoalTodoItem] = []
     @Published private(set) var lastOpenedDay: String?
+    @Published private(set) var lastCleanupDay: String?
     @Published private(set) var isWriteBlockedDueToLoadError = false
     @Published private(set) var lastLoadWarningMessage: String?
     @Published private(set) var lastSaveErrorMessage: String?
@@ -71,6 +93,10 @@ final class GoalStore: ObservableObject {
     private let calendar: Calendar
     private let nowProvider: () -> Date
     private let isEphemeral: Bool
+    private var allowsCreatingMissingBaseDirectory: Bool
+    private var wasDirectoryMissingAtLoad = false
+    private var sawDirectoryMissingSinceLoad = false
+    private var hasUserEditedInMemory = false
     private var pendingSave: DispatchWorkItem?
     private var isDirty = false
     private static let saveDelay: TimeInterval = 0.25
@@ -79,10 +105,12 @@ final class GoalStore: ObservableObject {
         baseDirectoryURL: URL? = nil,
         calendar: Calendar = .current,
         nowProvider: @escaping () -> Date = Date.init,
-        isEphemeral: Bool = false
+        isEphemeral: Bool = false,
+        allowsCreatingMissingBaseDirectory: Bool? = nil
     ) {
+        let builtInDefault = NoteStorage.builtInDefaultDataDirectoryURL()?.standardizedFileURL
         let resolvedBase = (baseDirectoryURL
-            ?? NoteStorage.builtInDefaultDataDirectoryURL()
+            ?? builtInDefault
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("NotchNotes", isDirectory: true))
             .standardizedFileURL
         self.baseDirectoryURL = resolvedBase
@@ -90,6 +118,14 @@ final class GoalStore: ObservableObject {
         self.calendar = calendar
         self.nowProvider = nowProvider
         self.isEphemeral = isEphemeral
+        if let explicit = allowsCreatingMissingBaseDirectory {
+            self.allowsCreatingMissingBaseDirectory = explicit
+        } else if let builtInDefault {
+            self.allowsCreatingMissingBaseDirectory = resolvedBase.resolvingSymlinksInPath().path
+                == builtInDefault.resolvingSymlinksInPath().path
+        } else {
+            self.allowsCreatingMissingBaseDirectory = false
+        }
         if !isEphemeral {
             loadFromCurrentArchive()
         }
@@ -123,24 +159,21 @@ final class GoalStore: ObservableObject {
         return String(format: "%04d-%02d-%02d", year, month, day)
     }
 
-    /// Evaluates whether this panel open is the first open on the current local calendar day.
-    /// - Never runs on a timer; only invoked when the panel opens so midnight rollover never
-    ///   interrupts active typing.
+    /// Performs cross-day cleanup at most once per local calendar day, without consuming
+    /// today's first-open Goal page routing (`lastOpenedDay`).
     @discardableResult
-    func handlePanelOpening(now: Date? = nil, reduceMotion: Bool = false) -> GoalOpenOutcome {
+    func performCrossDayCleanupIfNeeded(now: Date? = nil) -> Bool {
+        reconcileDiskIfDirectoryReturned()
         let currentDate = now ?? nowProvider()
         let today = Self.localDayKey(for: currentDate, calendar: calendar)
-        guard lastOpenedDay != today else {
-            return GoalOpenOutcome(
-                isFirstOpenToday: false,
-                didCleanupCompletedTodos: false,
-                shouldAnimateGoal: false
-            )
+        let effectiveLastCleanup = lastCleanupDay ?? lastOpenedDay
+
+        guard effectiveLastCleanup != today else {
+            return false
         }
 
-        let isCrossDay = lastOpenedDay != nil
         var didCleanup = false
-        if isCrossDay {
+        if effectiveLastCleanup != nil {
             let hadDone = todos.contains(where: \.isDone)
             let surviving = todos.filter {
                 !$0.isDone && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -153,11 +186,39 @@ final class GoalStore: ObservableObject {
                 nextTodos.append(GoalTodoItem(text: "", isDone: false))
             }
             todos = nextTodos
-        } else if hasGoal {
+            lastCleanupDay = today
+            persistNow()
+        } else {
+            // Never opened before; record cleanup day only if we have a writable directory or data.
+            lastCleanupDay = today
+        }
+        return didCleanup
+    }
+
+    /// Evaluates whether this ordinary panel open is the first Goal-page open on the current local calendar day.
+    /// - Never runs on a timer; only invoked when the panel opens so midnight rollover never
+    ///   interrupts active typing.
+    @discardableResult
+    func handlePanelOpening(now: Date? = nil, reduceMotion: Bool = false) -> GoalOpenOutcome {
+        reconcileDiskIfDirectoryReturned()
+        let currentDate = now ?? nowProvider()
+        let today = Self.localDayKey(for: currentDate, calendar: calendar)
+        let didCleanup = performCrossDayCleanupIfNeeded(now: currentDate)
+
+        guard lastOpenedDay != today else {
+            return GoalOpenOutcome(
+                isFirstOpenToday: false,
+                didCleanupCompletedTodos: didCleanup,
+                shouldAnimateGoal: false
+            )
+        }
+
+        if hasGoal {
             ensureTrailingEmptyTodoInMemory()
         }
 
         lastOpenedDay = today
+        lastCleanupDay = today
         persistNow()
 
         let shouldAnimate = hasGoal && !reduceMotion
@@ -172,7 +233,9 @@ final class GoalStore: ObservableObject {
     /// focus on note-tab features rather than daily first-open routing).
     func markOpenedTodayForTesting(now: Date? = nil) {
         let currentDate = now ?? nowProvider()
-        lastOpenedDay = Self.localDayKey(for: currentDate, calendar: calendar)
+        let today = Self.localDayKey(for: currentDate, calendar: calendar)
+        lastOpenedDay = today
+        lastCleanupDay = today
         if hasGoal {
             ensureTrailingEmptyTodoInMemory()
         }
@@ -180,6 +243,7 @@ final class GoalStore: ObservableObject {
     }
 
     func updateGoal(_ rawText: String) {
+        reconcileDiskIfDirectoryReturned()
         let normalized = rawText
             .replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
@@ -190,6 +254,7 @@ final class GoalStore: ObservableObject {
             return
         }
         goal = normalized
+        hasUserEditedInMemory = true
         if hasGoal {
             ensureTrailingEmptyTodoInMemory()
         }
@@ -197,9 +262,11 @@ final class GoalStore: ObservableObject {
     }
 
     func updateTodoText(_ text: String, for id: UUID) {
+        reconcileDiskIfDirectoryReturned()
         guard let index = todos.firstIndex(where: { $0.id == id }) else { return }
         guard todos[index].text != text else { return }
         todos[index].text = text
+        hasUserEditedInMemory = true
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && todos[index].isDone {
             todos[index].isDone = false
         }
@@ -207,11 +274,13 @@ final class GoalStore: ObservableObject {
     }
 
     func toggleTodoDone(for id: UUID) {
+        reconcileDiskIfDirectoryReturned()
         guard let index = todos.firstIndex(where: { $0.id == id }) else { return }
         guard !todos[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
         }
         todos[index].isDone.toggle()
+        hasUserEditedInMemory = true
         persistNow()
     }
 
@@ -219,20 +288,24 @@ final class GoalStore: ObservableObject {
     /// so it renders on the same frame with zero delay.
     @discardableResult
     func insertTodo(after id: UUID?) -> GoalTodoItem {
+        reconcileDiskIfDirectoryReturned()
         let newItem = GoalTodoItem(text: "", isDone: false)
         if let id, let index = todos.firstIndex(where: { $0.id == id }) {
             todos.insert(newItem, at: index + 1)
         } else {
             todos.append(newItem)
         }
+        hasUserEditedInMemory = true
         persistNow()
         return newItem
     }
 
     @discardableResult
     func appendTodo(text: String, isDone: Bool = false) -> GoalTodoItem {
+        reconcileDiskIfDirectoryReturned()
         let item = GoalTodoItem(text: text, isDone: isDone)
         todos.append(item)
+        hasUserEditedInMemory = true
         persistNow()
         return item
     }
@@ -241,7 +314,9 @@ final class GoalStore: ObservableObject {
     /// Returns the ID of the neighbor item that should receive focus next.
     @discardableResult
     func removeTodo(id: UUID) -> UUID? {
+        reconcileDiskIfDirectoryReturned()
         guard let index = todos.firstIndex(where: { $0.id == id }) else { return nil }
+        hasUserEditedInMemory = true
         if todos.count == 1 {
             todos[0].text = ""
             todos[0].isDone = false
@@ -278,13 +353,26 @@ final class GoalStore: ObservableObject {
         }
     }
 
-    func rebind(to newBaseDirectoryURL: URL) {
+    func rebind(to newBaseDirectoryURL: URL, flushPrevious: Bool = true) {
         let resolved = newBaseDirectoryURL.standardizedFileURL
         guard resolved != baseDirectoryURL else { return }
-        flush()
+        pendingSave?.cancel()
+        pendingSave = nil
+        if flushPrevious && directoryExistsOnDisk() {
+            flush()
+        }
         baseDirectoryURL = resolved
         archiveURL = resolved.appendingPathComponent(Self.archiveFileName)
+        if let builtInDefault = NoteStorage.builtInDefaultDataDirectoryURL()?.standardizedFileURL {
+            allowsCreatingMissingBaseDirectory = resolved.resolvingSymlinksInPath().path
+                == builtInDefault.resolvingSymlinksInPath().path
+        } else {
+            allowsCreatingMissingBaseDirectory = false
+        }
         isDirty = false
+        wasDirectoryMissingAtLoad = false
+        sawDirectoryMissingSinceLoad = false
+        hasUserEditedInMemory = false
         loadFromCurrentArchive()
     }
 
@@ -303,8 +391,32 @@ final class GoalStore: ObservableObject {
         return state
     }
 
-    func prepareMigration(to staging: URL) throws {
-        flush()
+    func prepareMigration(to staging: URL, memoryOnly: Bool = false) throws {
+        pendingSave?.cancel()
+        pendingSave = nil
+
+        if memoryOnly {
+            guard !isWriteBlockedDueToLoadError else {
+                throw StorageDirectoryError.migrationFailed("目标页存档不可读 " + archiveURL.path)
+            }
+            guard hasGoal || !todos.isEmpty || lastOpenedDay != nil || lastCleanupDay != nil else {
+                return
+            }
+            let snapshot = currentSnapshot()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(snapshot)
+            let target = staging.appendingPathComponent(Self.archiveFileName)
+            try data.write(to: target, options: .withoutOverwriting)
+            guard try Self.checkedArchive(in: staging) == snapshot else {
+                throw StorageDirectoryError.migrationFailed("目标页存档校验失败 " + target.path)
+            }
+            return
+        }
+
+        if isDirty {
+            persistNow()
+        }
         let saved = try Self.checkedArchive(in: baseDirectoryURL)
         guard !isWriteBlockedDueToLoadError else {
             throw StorageDirectoryError.migrationFailed("目标页存档不可读 " + archiveURL.path)
@@ -316,6 +428,17 @@ final class GoalStore: ObservableObject {
         guard try Self.checkedArchive(in: staging) == saved else {
             throw StorageDirectoryError.migrationFailed("目标页存档校验失败 " + archiveURL.path)
         }
+    }
+
+    private func currentSnapshot() -> PersistedGoalState {
+        PersistedGoalState(
+            version: 1,
+            goal: goal,
+            todos: todos,
+            lastOpenedDay: lastOpenedDay,
+            lastCleanupDay: lastCleanupDay,
+            updatedAt: nowProvider()
+        )
     }
 
     private func scheduleSave() {
@@ -337,24 +460,40 @@ final class GoalStore: ObservableObject {
             isDirty = false
             return true
         }
+        reconcileDiskIfDirectoryReturned()
         guard !isWriteBlockedDueToLoadError else {
             lastSaveErrorMessage = GoalStoreError.archiveUnreadable.errorDescription
             return false
         }
-        let snapshot = PersistedGoalState(
-            version: 1,
-            goal: goal,
-            todos: todos,
-            lastOpenedDay: lastOpenedDay,
-            updatedAt: nowProvider()
-        )
+
+        if !directoryExistsOnDisk() {
+            if allowsCreatingMissingBaseDirectory {
+                do {
+                    try FileManager.default.createDirectory(at: baseDirectoryURL, withIntermediateDirectories: true)
+                } catch {
+                    isDirty = true
+                    lastSaveErrorMessage = GoalStoreError.persistFailed(error.localizedDescription).errorDescription
+                    return false
+                }
+            } else {
+                // Directory is offline or missing (e.g. unmounted external drive):
+                // never recreate it and never discard in-memory edits.
+                sawDirectoryMissingSinceLoad = true
+                isDirty = true
+                lastSaveErrorMessage = GoalStoreError.directoryUnavailable(baseDirectoryURL.path).errorDescription
+                return false
+            }
+        }
+
+        let snapshot = currentSnapshot()
         do {
-            try FileManager.default.createDirectory(at: baseDirectoryURL, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(snapshot)
             try data.write(to: archiveURL, options: .atomic)
             isDirty = false
+            wasDirectoryMissingAtLoad = false
+            sawDirectoryMissingSinceLoad = false
             lastSaveErrorMessage = nil
             return true
         } catch {
@@ -365,9 +504,89 @@ final class GoalStore: ObservableObject {
         }
     }
 
+    private func directoryExistsOnDisk() -> Bool {
+        var info = stat()
+        guard stat(baseDirectoryURL.path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    /// When a previously offline/missing storage directory becomes available again,
+    /// inspect disk before writing so an empty or stale in-memory state never overwrites real disk data.
+    private func reconcileDiskIfDirectoryReturned() {
+        guard !isEphemeral, (wasDirectoryMissingAtLoad || sawDirectoryMissingSinceLoad) else { return }
+        guard directoryExistsOnDisk() else { return }
+
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: archiveURL)
+        } catch {
+            if Self.isFileNotFoundError(error) {
+                // Reconnected folder has no goal.json yet; safe to resume normal persistence.
+                wasDirectoryMissingAtLoad = false
+                sawDirectoryMissingSinceLoad = false
+                return
+            }
+            // Directory returned, but goal.json cannot be read -> protect it read-only.
+            isWriteBlockedDueToLoadError = true
+            lastLoadWarningMessage = "Could not read reconnected goal.json (\(error.localizedDescription)); store kept read-only."
+            return
+        }
+
+        let decoder = JSONDecoder()
+        guard let diskState = try? decoder.decode(PersistedGoalState.self, from: rawData) else {
+            let backedUp = backupCorruptArchive(rawData)
+            isWriteBlockedDueToLoadError = !backedUp
+            lastLoadWarningMessage = backedUp
+                ? "Corrupted goal.json was backed up after storage returned."
+                : "Corrupted goal.json could not be backed up; store kept read-only."
+            wasDirectoryMissingAtLoad = false
+            sawDirectoryMissingSinceLoad = false
+            return
+        }
+
+        // If we started offline (empty memory) or haven't edited in memory, adopt the real disk state.
+        if !hasUserEditedInMemory {
+            goal = diskState.goal
+            todos = diskState.todos
+            lastOpenedDay = diskState.lastOpenedDay
+            lastCleanupDay = diskState.lastCleanupDay
+            isWriteBlockedDueToLoadError = false
+            wasDirectoryMissingAtLoad = false
+            sawDirectoryMissingSinceLoad = false
+            return
+        }
+
+        // Both disk and offline memory contain divergent edits: never silently clobber disk!
+        if diskState.goal != goal || diskState.todos != todos {
+            _ = backupCorruptArchive(rawData, prefix: "goal.conflict")
+            if !hasGoal && !diskState.goal.isEmpty {
+                goal = diskState.goal
+                todos = diskState.todos
+                lastOpenedDay = diskState.lastOpenedDay
+                lastCleanupDay = diskState.lastCleanupDay
+            } else {
+                isWriteBlockedDueToLoadError = true
+                lastLoadWarningMessage = "Disk goal.json changed while directory was offline; kept read-only to avoid overwriting."
+            }
+        }
+        wasDirectoryMissingAtLoad = false
+        sawDirectoryMissingSinceLoad = false
+    }
+
     private func loadFromCurrentArchive() {
         lastLoadWarningMessage = nil
         lastSaveErrorMessage = nil
+
+        if !directoryExistsOnDisk() {
+            goal = ""
+            todos = []
+            lastOpenedDay = nil
+            lastCleanupDay = nil
+            isWriteBlockedDueToLoadError = false
+            wasDirectoryMissingAtLoad = !allowsCreatingMissingBaseDirectory
+            sawDirectoryMissingSinceLoad = false
+            return
+        }
 
         let rawData: Data
         do {
@@ -377,12 +596,16 @@ final class GoalStore: ObservableObject {
                 goal = ""
                 todos = []
                 lastOpenedDay = nil
+                lastCleanupDay = nil
                 isWriteBlockedDueToLoadError = false
+                wasDirectoryMissingAtLoad = false
+                sawDirectoryMissingSinceLoad = false
                 return
             }
             goal = ""
             todos = []
             lastOpenedDay = nil
+            lastCleanupDay = nil
             isWriteBlockedDueToLoadError = true
             lastLoadWarningMessage = "Could not read goal.json (\(error.localizedDescription)); store kept read-only."
             return
@@ -393,7 +616,10 @@ final class GoalStore: ObservableObject {
             goal = decoded.goal
             todos = decoded.todos
             lastOpenedDay = decoded.lastOpenedDay
+            lastCleanupDay = decoded.lastCleanupDay
             isWriteBlockedDueToLoadError = false
+            wasDirectoryMissingAtLoad = false
+            sawDirectoryMissingSinceLoad = false
             return
         }
 
@@ -402,6 +628,7 @@ final class GoalStore: ObservableObject {
         goal = ""
         todos = []
         lastOpenedDay = nil
+        lastCleanupDay = nil
         isWriteBlockedDueToLoadError = !backedUp
         if backedUp {
             lastLoadWarningMessage = "Corrupted goal.json was backed up before starting fresh."
@@ -411,10 +638,10 @@ final class GoalStore: ObservableObject {
     }
 
     @discardableResult
-    private func backupCorruptArchive(_ rawData: Data) -> Bool {
+    private func backupCorruptArchive(_ rawData: Data, prefix: String = "goal.corrupt") -> Bool {
         let stamp = Int(nowProvider().timeIntervalSince1970)
         let backupURL = baseDirectoryURL.appendingPathComponent(
-            "goal.corrupt-\(stamp)-\(UUID().uuidString.prefix(4)).json"
+            "\(prefix)-\(stamp)-\(UUID().uuidString.prefix(4)).json"
         )
         do {
             try rawData.write(to: backupURL, options: .atomic)
