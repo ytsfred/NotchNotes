@@ -346,7 +346,7 @@ final class ListRenderTests: XCTestCase {
                 f.window.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
                 f.window.makeFirstResponder(tv)
                 tv.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
-                if light && name == "三级" { f.drawer.focusTimer.start(title: "测试") }
+                if light && name == "三级" { f.drawer.focusTimer.start() }
                 defer { f.drawer.focusTimer.stop() }
                 for step in 1...(name == "回车" ? 3 : 1) {
                     if step > 1 { f.pressReturn(tv) }

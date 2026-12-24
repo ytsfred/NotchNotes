@@ -237,7 +237,11 @@ final class DrawerState: ObservableObject {
         }
     }
 
-    let focusTimer = FocusTimer()
+    let focusTimer: FocusTimer
+
+    init(focusTimer: FocusTimer = FocusTimer()) {
+        self.focusTimer = focusTimer
+    }
     @Published var isExpanded = false
     @Published var revealProgress: CGFloat = 0
     @Published var isPinned = false
@@ -1220,7 +1224,6 @@ struct MarkdownEditorPanel: View {
                     language: settingsStore.language,
                     theme: settingsStore.theme,
                     fontStyle: settingsStore.editorFontStyle,
-                    focusTimer: drawerState.focusTimer,
                     editorSize: CGSize(width: size.width, height: editorHeight)
                 )
                 .frame(width: size.width, height: editorHeight)
@@ -1281,9 +1284,9 @@ struct MarkdownShortcutToolbar: View {
     @Environment(\.notchPalette) private var palette
 
     /// Minimum toolbar width that fits all 9 formatting buttons, right-side controls
-    /// (including an active Pomodoro countdown and share icon), and the right-aligned character count.
+    /// (including an active Pomodoro countdown / stop confirmation and share icon), and the right-aligned character count.
     static func characterCountMinWidth(isPinned: Bool) -> CGFloat {
-        isPinned ? 515 : 485
+        isPinned ? 560 : 530
     }
 
     private var showsCharacterCount: Bool {
@@ -1363,8 +1366,12 @@ struct MarkdownShortcutToolbar: View {
             )
             .accessibilityLabel(settingsStore.strings.shareNote)
 
-            FocusMenu(timer: drawerState.focusTimer, settings: settingsStore,
-                      store: store, editor: editorInteractionState)
+            FocusMenu(
+                timer: drawerState.focusTimer,
+                settings: settingsStore,
+                drawerWidth: drawerSize.width,
+                isPinned: drawerState.isPinned
+            )
 
             KeepAwakeButton(settingsStore: settingsStore)
                 .fixedSize()
@@ -1830,8 +1837,6 @@ struct MarkdownNoteEditor: View {
     var language: AppLanguage = .english
     var theme: NotchTheme = .dark
     var fontStyle: EditorFontStyle = .handwritten
-    @State private var hoveredTask: (title: String, y: CGFloat)?
-    let focusTimer: FocusTimer
     let editorSize: CGSize
     @Environment(\.notchPalette) private var palette
     /// The theme and font the text view is drawn with. They trail live settings while an input
@@ -1878,38 +1883,8 @@ struct MarkdownNoteEditor: View {
                     .padding(.vertical, 14)
                     .allowsHitTesting(false)
             }
-
-            if let task = hoveredTask {
-                Button {
-                    guard !focusTimer.active else { return }
-                    focusTimer.start(title: task.title, noteID: store.activeTabID)
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(palette.accentText)
-                        .frame(width: 21, height: 21)
-                        .background(palette.playButtonFill, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help(AppStrings(language: language).startFocus + " · " + AppStrings(language: language).minutes(FocusTimer.focusMinutes))
-                .position(x: editorSize.width - 16, y: task.y)
-            }
-        }
-        .onContinuousHover { phase in
-            guard case .active(let point) = phase, !focusTimer.active, !slashSession.isPresented else {
-                if hoveredTask != nil { hoveredTask = nil }
-                return
-            }
-            if let task = hoveredTask, abs(point.y - task.y) <= 10 { return }
-            let next = editorInteractionState.hoveredTask(at: point)
-            if next != nil || hoveredTask != nil { hoveredTask = next }
-        }
-        .onReceive(focusTimer.$active) { if $0 { hoveredTask = nil } }
-        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in
-            if hoveredTask != nil { hoveredTask = nil }
         }
         .onChange(of: store.text) { _, _ in
-            hoveredTask = nil
             if editorTheme != theme || editorFontStyle != fontStyle { syncEditorAppearance() }
         }
         .onAppear { syncEditorAppearance() }
@@ -2153,7 +2128,7 @@ private struct RoundedHoverButtonBody: View {
     }
 }
 
-private extension View {
+extension View {
     func pointingHandCursor(isEnabled: Bool = true) -> some View {
         modifier(PointingHandCursorModifier(isEnabled: isEnabled))
     }

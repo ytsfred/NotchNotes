@@ -425,7 +425,7 @@ struct NoNotchTopLayoutTests {
         let drawer = DrawerState()
         drawer.isNotchSnapTargeted = snapTargeted
         if timerActive {
-            drawer.focusTimer.start(title: "专注计时")
+            drawer.focusTimer.start()
         }
         defer { drawer.focusTimer.stop() }
 
@@ -570,7 +570,7 @@ struct NoNotchTopLayoutTests {
         #expect(c.currentHotFrame.maxY == d.frame.maxY)
         #expect(c.currentHotFrame.minY == d.visibleFrame.maxY)
 
-        c.focusTimer.start(title: "专注计时")
+        c.focusTimer.start()
         #expect(c.currentHotFrame.height == 24)
         #expect(c.currentHotFrame.width == 210 + 2 * FocusTimer.wingWidth)
         #expect(c.currentHotFrame.minY == d.visibleFrame.maxY)

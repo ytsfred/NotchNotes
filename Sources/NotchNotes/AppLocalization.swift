@@ -63,12 +63,18 @@ struct AppStrings: Sendable {
     var switchNote: String { localized(zh: "切换笔记", en: "Switch Note", ko: "메모 전환") }
     var focus: String { localized(zh: "番茄钟", en: "Focus Timer", ko: "집중 타이머") }
     var startFocus: String { localized(zh: "开始专注", en: "Start Focus", ko: "집중 시작") }
+    var focusRunning: String { localized(zh: "专注中", en: "Focusing", ko: "집중 중") }
+    var focusPaused: String { localized(zh: "已暂停", en: "Paused", ko: "일시 정지") }
     var focusBreak: String { localized(zh: "休息", en: "Break", ko: "휴식") }
     var focusDone: String { localized(zh: "休息结束", en: "Break’s over", ko: "휴식 끝") }
     var focusPause: String { localized(zh: "暂停", en: "Pause", ko: "일시 정지") }
     var focusResume: String { localized(zh: "继续", en: "Resume", ko: "계속") }
     var focusStop: String { localized(zh: "结束计时", en: "End Timer", ko: "타이머 종료") }
-    var focusCompleteTask: String { localized(zh: "完成这条待办", en: "Complete Task", ko: "할 일 완료") }
+    var focusConfirmStop: String { localized(zh: "结束?", en: "End?", ko: "종료?") }
+    var focusConfirmStopHelp: String { localized(zh: "再点一次确认结束", en: "Click again to end timer", ko: "다시 클릭하여 종료 확인") }
+    var focusDurationHelp: String { localized(zh: "切换番茄钟时长", en: "Change Focus Duration", ko: "집중 시간 변경") }
+    var focusClickToPause: String { localized(zh: "点击暂停", en: "Click to Pause", ko: "클릭하여 일시 정지") }
+    var focusClickToResume: String { localized(zh: "点击继续", en: "Click to Resume", ko: "클릭하여 계속") }
     var focusAgain: String { localized(zh: "再来一个番茄", en: "One More Round", ko: "한 번 더 집중") }
     var focusLater: String { localized(zh: "先停下", en: "Stop for Now", ko: "그만하기") }
     var focusRestTitle: String { localized(zh: "休息一下", en: "Take a Break", ko: "잠깐 쉬세요") }
