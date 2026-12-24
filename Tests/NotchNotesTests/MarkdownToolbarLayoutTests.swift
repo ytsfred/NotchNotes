@@ -99,7 +99,7 @@ struct MarkdownToolbarLayoutTests {
         fixture.drawer.isPinned = isPinned
         fixture.drawer.floatingSize = isPinned ? CGSize(width: width, height: 260) : nil
         if timerActive {
-            fixture.drawer.focusTimer.start(title: "测试任务")
+            fixture.drawer.focusTimer.start()
         } else {
             fixture.drawer.focusTimer.stop()
         }
@@ -232,7 +232,7 @@ struct MarkdownToolbarLayoutTests {
         let floatContent = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 420, isPinned: true, text: "悬浮窗测试内容", timerActive: false)
         let floatTimer = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 420, isPinned: true, text: "悬浮窗测试内容", timerActive: true)
         #expect(floatEmpty.naturalFittingSize.width == floatContent.naturalFittingSize.width)
-        #expect(floatTimer.naturalFittingSize.width > floatContent.naturalFittingSize.width + 20)
+        #expect(floatTimer.naturalFittingSize.width > floatContent.naturalFittingSize.width)
         #expect(floatTimer.naturalFittingSize.width <= 420)
 
         // Notch 420 and minimum custom width 400: idle and with Pomodoro countdown running.
@@ -242,8 +242,69 @@ struct MarkdownToolbarLayoutTests {
         let notch400Timer = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 400, isPinned: false, text: "刘海态最窄测试内容", timerActive: true)
         #expect(notch420Idle.naturalFittingSize.width == notch400Idle.naturalFittingSize.width)
         #expect(notch420Timer.naturalFittingSize.width == notch400Timer.naturalFittingSize.width)
-        #expect(notch400Timer.naturalFittingSize.width > notch400Idle.naturalFittingSize.width + 20)
+        #expect(notch400Timer.naturalFittingSize.width > notch400Idle.naturalFittingSize.width)
         #expect(notch400Timer.naturalFittingSize.width <= 400)
+    }
+
+    @Test func narrowToolbarNeverClipsSettingsDuringPauseOrStopConfirmation() throws {
+        for (width, isPinned) in [(CGFloat(400), false), (CGFloat(420), true), (CGFloat(480), false)] {
+            for mode in [AppearanceMode.dark, .light] {
+                let fixture = try makeFixture(text: "# 窄底栏测试", mode: mode, language: .chinese)
+                defer {
+                    fixture.drawer.focusTimer.stop()
+                    fixture.cleanup()
+                }
+                fixture.drawer.isExpanded = true
+                fixture.drawer.revealProgress = 1
+                fixture.drawer.isPinned = isPinned
+                fixture.drawer.floatingSize = isPinned ? CGSize(width: width, height: 260) : nil
+                fixture.drawer.focusTimer.start()
+                fixture.drawer.focusTimer.togglePause()
+                fixture.drawer.focusTimer.requestStop()
+                #expect(fixture.drawer.focusTimer.isConfirmingStop)
+
+                let size = NSSize(width: width, height: NotebookContentLayoutMetrics.markdownToolbarHeight)
+                let toolbar = MarkdownShortcutToolbar(
+                    store: fixture.store,
+                    settingsStore: fixture.settings,
+                    workspaceState: fixture.workspace,
+                    drawerState: fixture.drawer,
+                    editorInteractionState: fixture.editor,
+                    drawerSize: size
+                )
+                .background(fixture.settings.theme.palette.footerSurface)
+                .notchTheme(fixture.settings.theme)
+                .environment(\.locale, fixture.settings.language.locale)
+
+                let controller = NSHostingController(rootView: AnyView(toolbar))
+                let host = controller.view
+                host.frame = NSRect(origin: .zero, size: size)
+                let window = NSWindow(
+                    contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
+                    styleMask: [.borderless],
+                    backing: .buffered,
+                    defer: false
+                )
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: fixture.settings.theme.appearanceName)
+                window.contentView = host
+                defer { window.contentView = nil }
+
+                host.layoutSubtreeIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+                host.layoutSubtreeIfNeeded()
+
+                #expect(
+                    host.fittingSize.width <= width,
+                    "Confirming stop overflowed width \(width) (pinned=\(isPinned), mode=\(mode)): \(host.fittingSize.width)"
+                )
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let settingsSlot = CGRect(x: width - 40, y: 2, width: 28, height: size.height - 4)
+                let settingsInk = visibleInkPixelCount(in: rep, boundsSize: size, rect: settingsSlot)
+                #expect(settingsInk > 0, "Settings button clipped during stop confirmation at width \(width)")
+            }
+        }
     }
 
     @Test func characterCountAppearsOnlyWhenWideEnoughWithoutSqueezingButtons() throws {
@@ -322,7 +383,7 @@ struct MarkdownToolbarLayoutTests {
         let panelSize = CGSize(width: width, height: height)
         drawer.floatingSize = isPinned ? panelSize : nil
         if timerActive {
-            drawer.focusTimer.start(title: "整理设计稿")
+            drawer.focusTimer.start()
         }
 
         let notebook = NotebookView(

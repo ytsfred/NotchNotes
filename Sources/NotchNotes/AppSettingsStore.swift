@@ -220,6 +220,16 @@ final class AppSettingsStore: ObservableObject {
             defaults.set(editorFontStyle.rawValue, forKey: Self.editorFontStyleKey)
         }
     }
+    @Published var focusMinutes: Int {
+        didSet {
+            let resolved = FocusTimer.resolvedFocusMinutes(focusMinutes)
+            if focusMinutes != resolved {
+                focusMinutes = resolved
+                return
+            }
+            defaults.set(resolved, forKey: Self.focusMinutesKey)
+        }
+    }
     var resolvedEditorFont: ResolvedEditorFont {
         EditorFontResolver.resolve(style: editorFontStyle)
     }
@@ -252,6 +262,7 @@ final class AppSettingsStore: ObservableObject {
     private static let appearanceModeKey = "notchNotes.appearanceMode"
     private static let printPaperStyleKey = "notchNotes.printPaperStyle"
     private static let editorFontStyleKey = "notchNotes.editorFontStyle"
+    static let focusMinutesKey = "notchNotes.focusMinutes"
     private static let interruptedByRevocationKey = "notchNotes.interruptedByBackgroundPermission"
     var hasRevocationNotice: Bool { defaults.bool(forKey: Self.interruptedByRevocationKey) }
     // The system can deliver the quit requested for this process after access
@@ -311,6 +322,20 @@ final class AppSettingsStore: ObservableObject {
     private static func currentSystemAppearanceIsDark() -> Bool {
         guard let app = NSApp else { return true }
         return isDark(app.effectiveAppearance)
+    }
+
+    private static func loadFocusMinutes(from defaults: UserDefaults) -> Int {
+        guard let raw = defaults.object(forKey: focusMinutesKey) as? NSNumber else {
+            return FocusTimer.defaultFocusMinutes
+        }
+        if CFGetTypeID(raw) == CFBooleanGetTypeID() {
+            return FocusTimer.defaultFocusMinutes
+        }
+        let intVal = raw.intValue
+        guard raw.doubleValue == Double(intVal) else {
+            return FocusTimer.defaultFocusMinutes
+        }
+        return FocusTimer.resolvedFocusMinutes(intVal)
     }
 
     nonisolated private static func isDark(_ appearance: NSAppearance) -> Bool {
@@ -402,6 +427,7 @@ final class AppSettingsStore: ObservableObject {
             .flatMap(PaperStyle.init(rawValue:)) ?? .receipt
         editorFontStyle = defaults.string(forKey: Self.editorFontStyleKey)
             .flatMap(EditorFontStyle.init(rawValue:)) ?? .handwritten
+        focusMinutes = Self.loadFocusMinutes(from: defaults)
         let systemIsDark = systemAppearanceIsDark ?? Self.currentSystemAppearanceIsDark()
         appearanceMode = initialAppearance
         self.systemAppearanceIsDark = systemIsDark

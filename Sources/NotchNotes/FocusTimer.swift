@@ -1,26 +1,34 @@
 import AppKit
 import Combine
 
-/// A fixed pomodoro: 25 minutes of focus, then a 5-minute rest that starts by itself.
+/// An independent Pomodoro timer: selectable 15 / 25 / 45-minute focus followed by a 5-minute rest.
 @MainActor
 final class FocusTimer: NSObject, ObservableObject {
     static let wingWidth: CGFloat = 96
-    static let focusMinutes = 25
+    static let durationPresets = [15, 25, 45]
+    static let defaultFocusMinutes = 25
     static let restMinutes = 5
+    static let defaultConfirmStopTimeout: TimeInterval = 3.5
     static let tomato = "🍅"
-    private static let openTodoPrefixes = ["- [ ] ", "* [ ] ", "+ [ ] "]
+
+    static func resolvedFocusMinutes(_ value: Int?) -> Int {
+        guard let value, durationPresets.contains(value) else {
+            return defaultFocusMinutes
+        }
+        return value
+    }
 
     private let now: () -> Date
     private let chime: () -> Void
+    private let confirmStopTimeout: TimeInterval
     private var ticker: AnyCancellable?
+    private var confirmResetWorkItem: DispatchWorkItem?
     private var startedAt: Date?
     private var accumulated: TimeInterval = 0
     private var duration: TimeInterval = 0
-    /// Where finished rounds put their 🍅 and where "Complete Task" checks the todo off.
-    weak var store: NoteStore?
-    /// The note the timer was started from; its matching open todo gets the tomatoes.
-    private(set) var noteID: UUID?
-    @Published private(set) var title = ""
+
+    /// Selected focus duration in minutes (15, 25, or 45).
+    @Published private(set) var focusMinutes: Int
     /// True from the first focus round until the timer is stopped, rest included.
     @Published private(set) var active = false
     @Published private(set) var resting = false
@@ -30,34 +38,48 @@ final class FocusTimer: NSObject, ObservableObject {
     @Published private(set) var seconds = 0
     /// Focus rounds finished since the timer was started.
     @Published private(set) var rounds = 0
-    /// Bumped each time a focus round begins, so the start can be announced once.
-    @Published private(set) var focusStarts = 0
+    /// True after the first click on the bottom-bar × button, awaiting a second confirming click.
+    @Published private(set) var isConfirmingStop = false
 
-    var progress: Double { max(0, min(1, 1 - Double(seconds) / duration)) }
-    var clock: String { String(format: "%02d:%02d", seconds / 60, seconds % 60) }
-
-    init(now: @escaping () -> Date = Date.init, chime: @escaping () -> Void = {
-        NSSound(named: "Glass")?.play()
-    }) {
-        self.now = now
-        self.chime = chime
+    var progress: Double {
+        guard duration > 0 else { return 0 }
+        return max(0, min(1, 1 - Double(seconds) / duration))
     }
 
-    func start(title: String, noteID: UUID? = nil) {
-        self.title = Self.label(title)
-        self.noteID = noteID
+    var clock: String { String(format: "%02d:%02d", seconds / 60, seconds % 60) }
+
+    init(
+        focusMinutes: Int = defaultFocusMinutes,
+        now: @escaping () -> Date = Date.init,
+        chime: @escaping () -> Void = { NSSound(named: "Glass")?.play() },
+        confirmStopTimeout: TimeInterval = defaultConfirmStopTimeout
+    ) {
+        self.focusMinutes = Self.resolvedFocusMinutes(focusMinutes)
+        self.now = now
+        self.chime = chime
+        self.confirmStopTimeout = max(0.05, confirmStopTimeout)
+    }
+
+    func selectDuration(_ minutes: Int) {
+        let resolved = Self.resolvedFocusMinutes(minutes)
+        if focusMinutes != resolved {
+            focusMinutes = resolved
+        }
+    }
+
+    func start() {
         rounds = 0
         repeatFocus()
     }
 
     func repeatFocus() {
-        focusStarts += 1
         begin(rest: false)
     }
 
     private func begin(rest: Bool) {
+        cancelStopConfirmation()
         resting = rest
-        duration = Double((rest ? Self.restMinutes : Self.focusMinutes) * 60)
+        duration = Double((rest ? Self.restMinutes : focusMinutes) * 60)
         accumulated = 0
         finished = false
         paused = false
@@ -68,43 +90,49 @@ final class FocusTimer: NSObject, ObservableObject {
     }
 
     func stop() {
+        cancelStopConfirmation()
         ticker = nil
         startedAt = nil
+        accumulated = 0
+        duration = 0
         active = false
         finished = false
         paused = false
         resting = false
         seconds = 0
         rounds = 0
-        title = ""
-        noteID = nil
     }
 
-    var canCompleteTask: Bool { checkedOffText() != nil }
-
-    /// Checks off the todo this focus was about and ends the timer.
-    @discardableResult
-    func completeTask() -> Bool {
-        guard let store, let (id, text) = checkedOffText() else { return false }
-        store.updateText(text, for: id)
-        stop()
-        return true
+    /// Two-step stop confirmation for the bottom bar: first click arms confirmation,
+    /// second click stops the timer; automatically recovers after `confirmStopTimeout`.
+    func requestStop() {
+        guard active, !resting else { return }
+        if isConfirmingStop {
+            stop()
+            return
+        }
+        isConfirmingStop = true
+        confirmResetWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.isConfirmingStop = false
+            self?.confirmResetWorkItem = nil
+        }
+        confirmResetWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + confirmStopTimeout, execute: workItem)
     }
 
-    private func checkedOffText() -> (UUID, String)? {
-        guard active, !resting, let text = taskNoteText(),
-              let checked = Self.checkingOff(task: title, in: text.1) else { return nil }
-        return (text.0, checked)
-    }
-
-    private func taskNoteText() -> (UUID, String)? {
-        guard let noteID, let tab = store?.tabs.first(where: { $0.id == noteID }) else { return nil }
-        return (noteID, tab.text)
+    func cancelStopConfirmation() {
+        confirmResetWorkItem?.cancel()
+        confirmResetWorkItem = nil
+        if isConfirmingStop {
+            isConfirmingStop = false
+        }
     }
 
     /// Focus can be paused; rest cannot.
     func togglePause() {
         guard active, !resting else { return }
+        cancelStopConfirmation()
         if let startedAt {
             refresh()
             guard active, !resting else { return }
@@ -139,62 +167,7 @@ final class FocusTimer: NSObject, ObservableObject {
             finished = true
         } else {
             rounds += 1
-            if let (id, text) = taskNoteText(), let marked = Self.addingTomato(task: title, in: text) {
-                store?.updateText(marked, for: id)
-            }
             begin(rest: true)
         }
-    }
-
-    /// The open todo label on the line at `index`, without its tomatoes.
-    static func task(in text: String, at index: Int) -> String? {
-        let source = text as NSString
-        guard index >= 0, index <= source.length else { return nil }
-        let range = source.lineRange(for: NSRange(location: index, length: 0))
-        let line = source.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard openTodoPrefixes.contains(where: line.hasPrefix) else { return nil }
-        let name = label(line.dropFirst(6))
-        return name.isEmpty ? nil : name
-    }
-
-    /// Returns `text` with the first open todo labelled `task` checked, or nil if none.
-    static func checkingOff(task: String, in text: String) -> String? {
-        editingFirstOpenTodo(task, in: text) { indent, body in
-            indent + body.prefix(3) + "x" + body.dropFirst(4)
-        }
-    }
-
-    /// Returns `text` with one more 🍅 after the first open todo labelled `task`, or nil if none.
-    static func addingTomato(task: String, in text: String) -> String? {
-        editingFirstOpenTodo(task, in: text) { indent, body in
-            var line = String(indent + body)
-            while line.last?.isWhitespace == true { line.removeLast() }
-            return line + (line.hasSuffix(tomato) ? "" : " ") + tomato
-        }
-    }
-
-    private static func editingFirstOpenTodo(
-        _ task: String, in text: String, edit: (Substring, Substring) -> String
-    ) -> String? {
-        let task = label(task)
-        var lines = text.components(separatedBy: "\n")
-        for (i, line) in lines.enumerated() {
-            let indent = line.prefix(while: { $0 == " " || $0 == "\t" })
-            let body = line.dropFirst(indent.count)
-            guard openTodoPrefixes.contains(where: body.hasPrefix),
-                  label(body.dropFirst(6)) == task else { continue }
-            lines[i] = edit(indent, body)
-            return lines.joined(separator: "\n")
-        }
-        return nil
-    }
-
-    /// A todo label without surrounding spaces or the tomatoes earned so far.
-    private static func label<S: StringProtocol>(_ raw: S) -> String {
-        var label = raw.trimmingCharacters(in: .whitespaces)
-        while label.hasSuffix(tomato) {
-            label = String(label.dropLast()).trimmingCharacters(in: .whitespaces)
-        }
-        return label
     }
 }

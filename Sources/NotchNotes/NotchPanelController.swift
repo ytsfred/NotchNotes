@@ -776,7 +776,7 @@ final class NotchPanelController: NSObject {
     private let imageStore: LocalImageStore
     private let fileShelfStore: FileShelfStore
     let workspaceState = NotebookWorkspaceState()
-    let drawerState = DrawerState()
+    let drawerState: DrawerState
     private let editorInteractionState: EditorInteractionState
     private let slashSession: SlashCommandSession
     let slashPopupController: SlashCommandPopupController
@@ -1099,8 +1099,10 @@ final class NotchPanelController: NSObject {
         fullScreenChecker: ((CGDirectDisplayID) -> Bool)? = nil,
         calendar: Calendar = .current,
         nowProvider: @escaping () -> Date = Date.init,
-        reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
+        focusTimer: FocusTimer? = nil
     ) {
+        self.drawerState = focusTimer.map(DrawerState.init(focusTimer:)) ?? DrawerState()
         self.store = store
         self.nowProvider = nowProvider
         self.reduceMotionProvider = reduceMotionProvider
@@ -1184,9 +1186,37 @@ final class NotchPanelController: NSObject {
         editorInteractionState.onEditorContentChanged = { [weak self] hasMarkedText in
             self?.scheduleAutoGrow(allowShrink: !hasMarkedText, ensureCaretVisible: true)
         }
-        focusTimer.store = store
+        let activeFocusTimer = self.focusTimer
+        activeFocusTimer.selectDuration(settingsStore.focusMinutes)
+        settingsStore.$focusMinutes
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] minutes in
+                self?.focusTimer.selectDuration(minutes)
+            }
+            .store(in: &settingsCancellables)
+        Publishers.CombineLatest(activeFocusTimer.$active, activeFocusTimer.$resting)
+            .map { $0 && $1 }
+            .removeDuplicates()
+            .filter { $0 }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.printPreviewController.isPresenting {
+                    self.printPreviewController.dismiss(animated: false)
+                }
+            }
+            .store(in: &settingsCancellables)
         if startsEventMonitoring {
-            focusOverlay = FocusOverlayController(timer: focusTimer) { [settingsStore] in settingsStore.strings }
+            focusOverlay = FocusOverlayController(
+                timer: activeFocusTimer,
+                strings: { [settingsStore] in settingsStore.strings },
+                onBeforeRest: { [weak self] in
+                    guard let self else { return }
+                    if self.printPreviewController.isPresenting {
+                        self.printPreviewController.dismiss(animated: false)
+                    }
+                }
+            )
             settingsStore.startObservingSystemAppearance()
             PrintPaperExporter.cleanupStaleTemporaryShares()
             pinnedPaperManager.restoreAll(in: currentDisplays())
@@ -1200,7 +1230,7 @@ final class NotchPanelController: NSObject {
                 allDisplays: self.currentDisplays()
             )
         }
-        focusTimer.$active.removeDuplicates().dropFirst().sink { [weak self] active in
+        activeFocusTimer.$active.removeDuplicates().dropFirst().sink { [weak self] active in
             guard let self else { return }
             if self.isRightEdgeDocked {
                 self.hotPanel.orderOut(nil)
@@ -1208,12 +1238,6 @@ final class NotchPanelController: NSObject {
                 return
             }
             self.updateTimerPanel(active: active)
-            if active && self.startsEventMonitoring && self.isExpanded && !self.isPinned {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.focusTimer.active, !self.isPinned else { return }
-                    self.collapse(animated: true, returnFocus: true)
-                }
-            }
             self.schedulePointerReevaluation()
         }.store(in: &settingsCancellables)
         if startsEventMonitoring {

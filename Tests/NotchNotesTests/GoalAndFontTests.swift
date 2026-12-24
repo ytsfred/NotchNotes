@@ -565,7 +565,7 @@ struct EditorFontResolverAndPaperTests {
         #expect(restoredBack.editorFontStyle == .handwritten)
     }
 
-    @Test func goalTodosHaveNoFocusTimerEntryWhileNoteTodosKeepOriginalBehavior() throws {
+    @Test func goalAndNoteTodosHaveNoFocusTimerEntryAndTimerRunsIndependentlyOnGoalPage() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("GoalFocusDecoupleTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -634,13 +634,10 @@ struct EditorFontResolverAndPaperTests {
         #expect(drawer.focusTimer.active == false)
         goalWindow.contentView = nil
 
-        // 2. Regular note page keeps its existing hover-to-focus todo behavior untouched.
+        // 2. Regular note editor also has no per-todo focus hover button.
         let fixture = try ListEnterFixture.make(text: "- [ ] 写文章", theme: .dark, fontStyle: .handwritten, usePanel: true)
         defer { fixture.cleanup() }
-        let tv = try #require(fixture.textView())
-        fixture.editorState.bind(containerView: tv.enclosingScrollView, textView: tv)
-        let glyph = try #require(fixture.editorState.viewportRect(forCharacterRange: NSRange(location: 6, length: 1)))
-        let hovered = fixture.editorState.hoveredTask(at: NSPoint(x: glyph.midX, y: glyph.midY))
-        #expect(hovered?.title == "写文章")
+        let noteMeta = collectAccessibilityStrings(fixture.window.contentView!)
+        #expect(!noteMeta.contains(where: { $0.contains("开始专注") || $0.contains("Start Focus") }))
     }
 }

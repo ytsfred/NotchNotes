@@ -235,7 +235,7 @@ struct LightThemeRenderSnapshots {
             fixture.drawer.focusTimer.stop()
             fixture.cleanup()
         }
-        if timing { fixture.drawer.focusTimer.start(title: "定浅色主题") }
+        if timing { fixture.drawer.focusTimer.start() }
         fixture.drawer.isPinned = true
         fixture.drawer.isRightEdgeDocked = true
         let size = timing ? NotchGeometry.edgeHandleTimingSize : NotchGeometry.edgeHandleIdleSize
@@ -367,7 +367,7 @@ struct LightThemeRenderSnapshots {
             fixture.drawer.dotsHover.hoveredIndex = 2
         }
         try renderPanel("11-浅色-番茄钟进行中", placement: .floating, floatingSize: CGSize(width: 600, height: 330)) { fixture in
-            fixture.drawer.focusTimer.start(title: "定浅色主题")
+            fixture.drawer.focusTimer.start()
         }
         try renderSnapHint("12-浅色-吸回刘海提示")
         try renderPanel("13-浅色-空白笔记占位", current: 3, placement: .floating)

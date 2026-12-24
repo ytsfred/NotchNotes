@@ -856,7 +856,7 @@ struct NotchPanelActivationTests {
         c.showDocked()
         let original = c.currentHotFrame
         let text = c.noteStore.text
-        c.focusTimer.start(title: "写作")
+        c.focusTimer.start()
         #expect(c.currentHotFrame.width > original.width)
         #expect(c.currentHotFrame.midX == original.midX)
         c.focusTimer.stop()
@@ -904,28 +904,18 @@ struct NotchPanelActivationTests {
         #expect(c.drawerState.highlightedNoteID == nil)
     }
 
-    @Test func floatingEditorOffersFocusActionOnTask() async throws {
+    @Test func startingTimerDoesNotAutoCollapseExpandedPanelAndLeavesTodosUntouched() async throws {
         let env = try makeIsolatedController()
         defer { env.cleanup() }
         let c = env.controller
         c.noteStore.updateText("- [ ] 写文章")
         c.expand(animated: false)
-        c.setPinned(true, animated: false)
-        c.handleMouseLocation(NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY), pressedMouseButtons: 0)
-        c.drawerPanel.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(90))
-        let root = try #require(c.drawerPanel.contentView)
-        let editor = try #require(findEditor(root))
-        #expect(editor.isEditable)
-        let glyph = try #require(env.editorInteractionState.viewportRect(forCharacterRange: NSRange(location: 6, length: 1)))
-        let task = env.editorInteractionState.hoveredTask(at: NSPoint(x: glyph.midX, y: glyph.midY))
-        #expect(task?.title == "写文章")
-        #expect(env.editorInteractionState.hoveredTask(at: NSPoint(x: glyph.midX, y: glyph.maxY + 60)) == nil)
-        c.focusTimer.start(title: try #require(task?.title), noteID: c.noteStore.activeTabID)
-        #expect(c.focusTimer.title == "写文章" && c.focusTimer.active)
-        #expect(c.focusTimer.noteID == c.noteStore.activeTabID)
+        c.focusTimer.start()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(c.isExpanded)
+        #expect(c.focusTimer.active)
         c.focusTimer.stop()
-        #expect(editor.string == "- [ ] 写文章")
+        #expect(c.noteStore.text == "- [ ] 写文章")
     }
 
     @Test func sixNoteSwitcherPreservesFloatingEditorPosition() async throws {
@@ -1236,7 +1226,7 @@ struct NotchPanelActivationTests {
         #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
 
         // Pomodoro running expands edge handle to countdown pill; stopping returns to clean hairline.
-        c.focusTimer.start(title: "写方案")
+        c.focusTimer.start()
         #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleTimingSize)
         c.focusTimer.stop()
         #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)

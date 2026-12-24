@@ -112,7 +112,8 @@ struct NotchIdlePowerV2Tests {
         triggerMode: TriggerMode = .hover,
         displaySelection: DisplaySelection = .followPointer,
         startInHotZone: Bool = false,
-        includeExternal: Bool = true
+        includeExternal: Bool = true,
+        focusTimer: FocusTimer? = nil
     ) throws -> Env {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
@@ -173,7 +174,8 @@ struct NotchIdlePowerV2Tests {
             uptimeProvider: { simulatedUptime },
             dragPasteboardProvider: { pb },
             displaysProvider: { currentDisplays },
-            fullScreenChecker: { _ in false }
+            fullScreenChecker: { _ in false },
+            focusTimer: focusTimer
         )
         if startInHotZone { currentPointer.y = builtIn.frame.maxY - 10 }
         controller.showDocked()
@@ -547,7 +549,7 @@ struct NotchIdlePowerV2Tests {
         defer { env.cleanup() }
         let c = env.controller
 
-        c.focusTimer.start(title: "番茄专注")
+        c.focusTimer.start()
         await waitUntil { c.currentHotFrame.width > 300 }
         #expect(!c.isMousePollingTimerActive)
 
@@ -881,5 +883,74 @@ struct NotchIdlePowerV2Tests {
 
         #expect(c.isExpanded, "Hovering notch after Show Desktop must reopen drawer")
         #expect(c.drawerPanel !== displacedPanel, "Show Desktop recovery must replace the displaced physical window")
+    }
+
+    // Verify integration with independent Pomodoro (daf7e18):
+    // 1. Starting Pomodoro while collapsed with stationary pointer in the new wing opens via schedulePointerReevaluation;
+    // 2. Starting Pomodoro while expanded keeps panel open with exact monitor/timer states in hover & click modes;
+    // 3. When focus round ends and auto-dismisses PrintShare preview, no polling timer leaks.
+    @Test func pomodoroStartWhileExpandedAndRestDismissingPrintPreviewKeepCleanMonitorAndTimerState() async throws {
+        // 1. Hover mode: stationary pointer in the Pomodoro wing opens via schedulePointerReevaluation when started.
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        let hoverTimer = FocusTimer(focusMinutes: 15, now: { clock }, chime: {})
+        let env = try makeEnv(triggerMode: .hover, focusTimer: hoverTimer)
+        defer { env.cleanup() }
+        let c = env.controller
+        c.goalStore.markOpenedTodayForTesting()
+
+        let baseHot = c.currentHotFrame
+        let wingPoint = NSPoint(x: baseHot.minX - 40, y: baseHot.midY)
+        env.setPointer(wingPoint)
+        c.focusTimer.start()
+        await waitUntil { c.isExpanded }
+        #expect(c.isExpanded, "Starting Pomodoro with stationary pointer in new wing must re-evaluate and expand")
+        #expect(!c.isMousePollingTimerActive)
+        c.focusTimer.stop()
+        env.setPointer(NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY))
+        c.collapse(animated: false)
+        await waitUntil { !c.isExpanded && c.isHotPanelVisibleForTesting }
+
+        // 2. Hover mode expanded (activated): starting Pomodoro keeps panel open, preserves mouseMoved monitors, timer stays off.
+        c.expand(animated: false, activate: true)
+        #expect(c.isExpanded && c.drawerPanel.allowsKeyActivation)
+        c.focusTimer.start()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(c.isExpanded, "Starting Pomodoro must keep expanded drawer open (daf7e18)")
+        #expect(c.isNotchGlobalMouseMovedMonitorActive)
+        #expect(c.isNotchLocalMouseMovedMonitorActive)
+        #expect(!c.isMousePollingTimerActive)
+
+        // 3. PrintShare presented while Pomodoro running -> focus round ends -> preview auto-dismissed with zero lingering timer.
+        c.noteStore.updateText("# 番茄钟结束收吐纸测试\n正文内容")
+        c.shareCurrentNote(createdAt: clock)
+        #expect(c.printPreviewController.isPresenting)
+        await waitUntil { !c.isExpanded }
+        #expect(!c.isMousePollingTimerActive)
+
+        clock = clock.addingTimeInterval(Double(c.focusTimer.focusMinutes * 60) + 1)
+        c.focusTimer.refresh()
+        await waitUntil { c.focusTimer.resting && !c.printPreviewController.isPresenting }
+        #expect(c.focusTimer.resting)
+        #expect(!c.printPreviewController.isPresenting, "Entering rest must dismiss PrintShare preview")
+        #expect(!c.isMousePollingTimerActive, "Dismissing PrintShare preview on rest must leave no polling timer")
+        #expect(c.isNotchGlobalMouseMovedMonitorActive)
+        #expect(c.isNotchLocalMouseMovedMonitorActive)
+        c.focusTimer.stop()
+        #expect(!c.isMousePollingTimerActive)
+
+        // 4. Click mode expanded (activated): starting Pomodoro keeps panel open with monitors & timer all off.
+        let clickEnv = try makeEnv(triggerMode: .click)
+        defer { clickEnv.cleanup() }
+        let cc = clickEnv.controller
+        cc.goalStore.markOpenedTodayForTesting()
+        cc.expand(animated: false, activate: true)
+        cc.focusTimer.start()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(cc.isExpanded)
+        #expect(!cc.isNotchGlobalMouseMovedMonitorActive)
+        #expect(!cc.isNotchLocalMouseMovedMonitorActive)
+        #expect(!cc.isMousePollingTimerActive)
+        cc.focusTimer.stop()
+        #expect(!cc.isMousePollingTimerActive)
     }
 }

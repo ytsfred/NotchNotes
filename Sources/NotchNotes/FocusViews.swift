@@ -16,8 +16,8 @@ extension FocusTimer {
 
     func label(_ strings: AppStrings) -> String {
         if finished { return strings.focusDone }
-        if paused { return strings.focusPause }
-        return resting ? strings.focusBreak : title
+        if paused { return strings.focusPaused }
+        return resting ? strings.focusBreak : strings.focusRunning
     }
 }
 
@@ -33,22 +33,26 @@ struct FocusNotch: View {
             HStack(spacing: 0) {
                 HStack(spacing: 5) {
                     ZStack {
-                        Circle().stroke(color.opacity(0.25), lineWidth: 2)
+                        Circle().stroke(color.opacity(0.24), lineWidth: 2)
                         Circle().trim(from: 0, to: timer.progress)
                             .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         if timer.paused {
-                            Image(systemName: "pause.fill").font(.system(size: 6))
+                            Image(systemName: "pause.fill").font(.system(size: 6, weight: .bold))
                         }
                     }
                     .frame(width: 13, height: 13)
-                    Text(timer.clock).monospacedDigit().minimumScaleFactor(0.7)
+                    Text(timer.clock)
+                        .font(.system(size: 12.5, weight: .bold).monospacedDigit())
+                        .minimumScaleFactor(0.7)
                 }
                 .frame(width: 80)
                 Color.clear.frame(width: notch.width + 8)
-                Text(timer.label(settings.strings)).frame(width: 80, alignment: .leading)
+                Text(timer.label(settings.strings))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .opacity(0.86)
+                    .frame(width: 80, alignment: .center)
             }
-            .font(.system(size: 13, weight: .bold))
             .lineLimit(1)
             .foregroundStyle(color)
             .frame(width: notch.width + 2 * FocusTimer.wingWidth, height: notch.height)
@@ -57,98 +61,263 @@ struct FocusNotch: View {
     }
 }
 
-/// Bottom-bar control: one click starts a 25-minute focus; while running it opens a short menu.
+/// Bottom-bar control:
+/// - Idle: timer icon starts immediately (default 25 min); adjacent small number selects 15 / 25 / 45.
+/// - Active: frameless progress ring + remaining time (click toggles pause/resume) + faint × (two-step stop confirmation).
 struct FocusMenu: View {
     @ObservedObject var timer: FocusTimer
-    let settings: AppSettingsStore
-    @ObservedObject var store: NoteStore
-    let editor: EditorInteractionState
+    @ObservedObject var settings: AppSettingsStore
+    var drawerWidth: CGFloat = 480
+    var isPinned: Bool = false
+
     @Environment(\.notchPalette) private var palette
+    @State private var isHoveringIdle = false
+    @State private var isHoveringStart = false
+    @State private var isHoveringDuration = false
+    @State private var isHoveringLive = false
+    @State private var isHoveringToggle = false
+    @State private var isHoveringStop = false
 
     private var strings: AppStrings { settings.strings }
-    /// The open todo under the cursor, otherwise the note title.
-    private var subject: String {
-        let range = editor.currentSelectionRange() ?? store.selectionRange(for: store.activeTabID)
-        return FocusTimer.task(in: store.text, at: range.location)
-            ?? store.title(for: store.activeTabID, language: settings.language)
+
+    private var isCompactWidth: Bool {
+        drawerWidth <= (isPinned ? 460 : 440)
+    }
+
+    private var isTightConfirmWidth: Bool {
+        drawerWidth < (isPinned ? 480 : 455)
     }
 
     var body: some View {
         Group {
-            if timer.active {
-                Menu {
-                    Text(timer.title)
-                    if timer.canCompleteTask {
-                        Button {
-                            timer.completeTask()
-                        } label: {
-                            Label(strings.focusCompleteTask, systemImage: "checkmark.circle")
-                        }
-                    }
-                    if !timer.resting {
-                        Button(timer.paused ? strings.focusResume : strings.focusPause) { timer.togglePause() }
-                    }
-                    Divider()
-                    Button(strings.focusStop) { timer.stop() }
-                } label: {
-                    icon
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                // AppKit menu buttons impose their own label tint.
-                .opacity(0.01)
-                .overlay { icon.fixedSize().allowsHitTesting(false).accessibilityHidden(true) }
+            if !timer.active {
+                idleControl
+            } else if timer.resting {
+                restingControl
             } else {
-                Button {
-                    timer.start(title: subject, noteID: store.activeTabID)
-                } label: {
-                    icon
-                }
-                .buttonStyle(.plain)
+                liveControl
             }
         }
         .fixedSize()
-        .help(timer.active ? timer.title : strings.startFocus + " · " + strings.minutes(FocusTimer.focusMinutes))
-        .accessibilityLabel(strings.focus + (timer.active ? " " + timer.clock : ""))
     }
 
-    private var icon: some View {
-        HStack(spacing: 4) {
-            Image(systemName: timer.paused ? "pause.circle" : timer.resting ? "cup.and.saucer" : "timer")
-                .font(.system(size: 14, weight: .medium))
-            if timer.active {
-                Text(timer.clock)
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+    // MARK: - Idle
+
+    private var idleControl: some View {
+        HStack(spacing: 0) {
+            Button {
+                timer.selectDuration(settings.focusMinutes)
+                timer.start()
+            } label: {
+                Image(systemName: "timer")
+                    .symbolRenderingMode(.monochrome)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(palette.foreground(isHoveringStart ? 0.92 : 0.76))
+                    .drawingGroup()
+                    .frame(width: isCompactWidth ? 21 : 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isHoveringStart ? palette.ink.opacity(0.06) : .clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringStart = $0 }
+            .pointingHandCursor()
+            .contextMenu {
+                durationMenuItems
+            }
+            .help(strings.startFocus + " · " + strings.minutes(settings.focusMinutes))
+            .accessibilityLabel(strings.startFocus + " " + strings.minutes(settings.focusMinutes))
+
+            durationPillLabel
+                .overlay {
+                    Menu {
+                        durationMenuItems
+                    } label: {
+                        Color.clear
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .opacity(0.01)
+                }
+                .onHover { isHoveringDuration = $0 }
+                .pointingHandCursor()
+                .help(strings.focusDurationHelp)
+                .accessibilityLabel(strings.focusDurationHelp + " " + strings.minutes(settings.focusMinutes))
+        }
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isHoveringIdle ? palette.ink.opacity(0.05) : .clear)
+        )
+        .onHover { isHoveringIdle = $0 }
+    }
+
+    private var durationPillLabel: some View {
+        HStack(spacing: 1) {
+            Text("\(settings.focusMinutes)")
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            Image(systemName: "chevron.down")
+                .font(.system(size: 6.5, weight: .bold))
+                .opacity(0.70)
+        }
+        .foregroundStyle(palette.foreground(isHoveringDuration ? 0.92 : 0.62))
+        .padding(.leading, 1)
+        .padding(.trailing, isCompactWidth ? 2 : 4)
+        .frame(height: 24)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHoveringDuration ? palette.ink.opacity(0.07) : .clear)
+        )
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var durationMenuItems: some View {
+        ForEach(FocusTimer.durationPresets, id: \.self) { minutes in
+            Button {
+                settings.focusMinutes = minutes
+                timer.selectDuration(minutes)
+            } label: {
+                if settings.focusMinutes == minutes {
+                    Label(strings.minutes(minutes), systemImage: "checkmark")
+                } else {
+                    Text(strings.minutes(minutes))
+                }
             }
         }
-        .foregroundStyle(timer.active ? timer.color(in: palette) : palette.foreground(0.76))
-        .drawingGroup()
-        .padding(.horizontal, 4)
-        .frame(height: 26)
-        .contentShape(Rectangle())
+    }
+
+    // MARK: - Running / Paused
+
+    private var liveControl: some View {
+        let tint = timer.color(in: palette)
+        let focusTint = palette.timerTint(paused: false, resting: false)
+        let hideClockForConfirm = timer.isConfirmingStop && isTightConfirmWidth
+        let ringSize: CGFloat = isCompactWidth ? 10 : 12
+        let clockSize: CGFloat = isCompactWidth ? 10 : 11.5
+
+        return HStack(spacing: isCompactWidth ? 0 : 1) {
+            Button {
+                timer.togglePause()
+            } label: {
+                HStack(spacing: isCompactWidth ? 2 : 4) {
+                    if timer.paused {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: isCompactWidth ? 8 : 9, weight: .semibold))
+                            .frame(width: ringSize, height: ringSize)
+                    } else {
+                        ZStack {
+                            Circle()
+                                .stroke(tint.opacity(0.24), lineWidth: isCompactWidth ? 1.6 : 1.8)
+                            Circle()
+                                .trim(from: 0, to: timer.progress)
+                                .stroke(tint, style: StrokeStyle(lineWidth: isCompactWidth ? 1.6 : 1.8, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                        }
+                        .frame(width: ringSize, height: ringSize)
+                    }
+
+                    if !hideClockForConfirm {
+                        Text(timer.clock)
+                            .font(.system(size: clockSize, weight: .semibold).monospacedDigit())
+                    }
+                }
+                .foregroundStyle(tint)
+                .padding(.horizontal, isCompactWidth ? 2 : 5)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHoveringToggle ? (timer.paused ? palette.ink.opacity(0.07) : tint.opacity(0.10)) : .clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringToggle = $0 }
+            .pointingHandCursor()
+            .help(timer.paused ? strings.focusClickToResume : strings.focusClickToPause)
+            .accessibilityLabel((timer.paused ? strings.focusResume : strings.focusPause) + " " + timer.clock)
+
+            Button {
+                timer.requestStop()
+            } label: {
+                Group {
+                    if timer.isConfirmingStop {
+                        Text(strings.focusConfirmStop)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.focusConfirmText)
+                            .padding(.horizontal, isCompactWidth ? 5 : 6)
+                            .frame(height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(focusTint)
+                            )
+                    } else {
+                        Image(systemName: "xmark")
+                            .font(.system(size: isCompactWidth ? 8 : 8.5, weight: .semibold))
+                            .foregroundStyle(tint)
+                            .opacity(isHoveringLive || isHoveringStop ? 1.0 : 0.38)
+                            .frame(width: isCompactWidth ? 13 : 18, height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isHoveringStop ? (timer.paused ? palette.ink.opacity(0.10) : tint.opacity(0.14)) : .clear)
+                            )
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { isHoveringStop = $0 }
+            .pointingHandCursor()
+            .help(timer.isConfirmingStop ? strings.focusConfirmStopHelp : strings.focusStop)
+            .accessibilityLabel(timer.isConfirmingStop ? strings.focusConfirmStopHelp : strings.focusStop)
+        }
+        .frame(height: 24)
+        .onHover { isHoveringLive = $0 }
+    }
+
+    // MARK: - Resting
+
+    private var restingControl: some View {
+        let tint = timer.color(in: palette)
+        return HStack(spacing: isCompactWidth ? 2 : 4) {
+            Image(systemName: "cup.and.saucer")
+                .font(.system(size: isCompactWidth ? 11 : 12.5, weight: .medium))
+            Text(timer.clock)
+                .font(.system(size: isCompactWidth ? 10 : 11.5, weight: .semibold).monospacedDigit())
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, isCompactWidth ? 2 : 5)
+        .frame(height: 24)
+        .accessibilityLabel(strings.focusBreak + " " + timer.clock)
     }
 }
 
-// MARK: - Start banner and full-screen rest
+// MARK: - Full-screen rest
 
-/// Announces each focus round in the middle of the screen and covers every screen during rest.
+/// Covers every screen during rest and restores the previously frontmost app when rest ends.
 @MainActor
 final class FocusOverlayController {
     private let timer: FocusTimer
     private let strings: () -> AppStrings
+    private let allowsWindowPresentation: Bool
+    private let onBeforeRest: (() -> Void)?
     private var cancellables = Set<AnyCancellable>()
-    private var banner: NSPanel?
     private var restWindows: [NSWindow] = []
     private var previousApp: NSRunningApplication?
+    private(set) var isShowingRest = false
 
-    init(timer: FocusTimer, strings: @escaping () -> AppStrings) {
+    init(
+        timer: FocusTimer,
+        strings: @escaping () -> AppStrings,
+        allowsWindowPresentation: Bool = true,
+        onBeforeRest: (() -> Void)? = nil
+    ) {
         self.timer = timer
         self.strings = strings
-        // @Published fires before the value lands, so act on the next turn of the run loop.
-        timer.$focusStarts.dropFirst().removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.showBanner() }
-            .store(in: &cancellables)
+        self.allowsWindowPresentation = allowsWindowPresentation
+        self.onBeforeRest = onBeforeRest
         Publishers.CombineLatest(timer.$active, timer.$resting)
             .map { $0 && $1 }
             .removeDuplicates()
@@ -161,37 +330,11 @@ final class FocusOverlayController {
         NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
     }
 
-    private func showBanner() {
-        guard timer.active, !timer.resting, let screen = Self.pointerScreen else { return }
-        banner?.orderOut(nil)
-        let size = NSSize(width: 380, height: 180)
-        let panel = NSPanel(
-            contentRect: NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.midY - size.height / 2,
-                                width: size.width, height: size.height),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .screenSaver
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.ignoresMouseEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.contentView = NSHostingView(rootView: FocusStartBanner(title: timer.title, strings: strings()))
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        banner = panel
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; panel.animator().alphaValue = 1 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak panel] in
-            guard let panel else { return }
-            NSAnimationContext.runAnimationGroup({ $0.duration = 0.4; panel.animator().alphaValue = 0 }) {
-                panel.orderOut(nil)
-                if self?.banner === panel { self?.banner = nil }
-            }
-        }
-    }
-
     private func showRest() {
-        guard restWindows.isEmpty else { return }
-        banner?.orderOut(nil)
+        guard !isShowingRest else { return }
+        isShowingRest = true
+        onBeforeRest?()
+        guard allowsWindowPresentation else { return }
         let front = NSWorkspace.shared.frontmostApplication
         previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
         let keyScreen = Self.pointerScreen
@@ -218,6 +361,8 @@ final class FocusOverlayController {
     }
 
     private func hideRest() {
+        guard isShowingRest else { return }
+        isShowingRest = false
         guard !restWindows.isEmpty else { return }
         let windows = restWindows
         restWindows = []
@@ -225,7 +370,9 @@ final class FocusOverlayController {
             context.duration = 0.3
             windows.forEach { $0.animator().alphaValue = 0 }
         }) {
-            windows.forEach { $0.orderOut(nil) }
+            MainActor.assumeIsolated {
+                windows.forEach { $0.orderOut(nil) }
+            }
         }
         previousApp?.activate()
         previousApp = nil
@@ -240,32 +387,7 @@ private final class RestWindow: NSWindow {
     override func keyDown(with event: NSEvent) {}
 }
 
-private struct FocusStartBanner: View {
-    let title: String
-    let strings: AppStrings
-
-    var body: some View {
-        VStack(spacing: 10) {
-            Text(FocusTimer.tomato).font(.system(size: 46))
-            Text(strings.startFocus + " · " + strings.minutes(FocusTimer.focusMinutes))
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
-            Text(title)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.white.opacity(0.7))
-                .lineLimit(1)
-                .padding(.horizontal, 24)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(FocusTimer.focusColor.opacity(0.6), lineWidth: 1.5)
-        }
-    }
-}
-
-private struct RestOverlayView: View {
+struct RestOverlayView: View {
     @ObservedObject var timer: FocusTimer
     let strings: AppStrings
 
@@ -275,13 +397,6 @@ private struct RestOverlayView: View {
             VStack(spacing: 0) {
                 Text(String(repeating: FocusTimer.tomato, count: min(max(timer.rounds, 1), 8)))
                     .font(.system(size: 30))
-                if !timer.title.isEmpty {
-                    Text(timer.title)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                        .padding(.top, 10)
-                }
                 Text(timer.finished ? strings.focusDone : strings.focusRestTitle)
                     .font(.system(size: 40, weight: .bold))
                     .foregroundStyle(.white)
