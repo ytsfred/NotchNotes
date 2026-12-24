@@ -111,6 +111,7 @@ struct NotchIdlePowerV2Tests {
     private func makeEnv(
         triggerMode: TriggerMode = .hover,
         displaySelection: DisplaySelection = .followPointer,
+        startInHotZone: Bool = false,
         includeExternal: Bool = true
     ) throws -> Env {
         _ = NSApplication.shared
@@ -172,6 +173,7 @@ struct NotchIdlePowerV2Tests {
             displaysProvider: { currentDisplays },
             fullScreenChecker: { _ in false }
         )
+        if startInHotZone { currentPointer.y = builtIn.frame.maxY - 10 }
         controller.showDocked()
 
         return Env(
@@ -286,7 +288,8 @@ struct NotchIdlePowerV2Tests {
         #expect(c.isExpanded)
         c.collapse(animated: true, returnFocus: true)
         #expect(!c.isExpanded)
-        try await Task.sleep(for: .milliseconds(220))
+        await waitUntil { c.isHotPanelVisibleForTesting }
+        #expect(c.isHotPanelVisibleForTesting)
         #expect(!c.isExpanded, "Esc close with stationary pointer in hot zone must NOT reopen")
         #expect(!c.isMousePollingTimerActive)
 
@@ -343,16 +346,25 @@ struct NotchIdlePowerV2Tests {
         #expect(c.isExpanded, "Switching from .menuBar to .hover while pointer rests in hot zone must open after setting takes effect")
 
         // 4. Display selection switch (.fixed(external) -> .followPointer) with pointer resting on builtIn hot zone.
-        env.movePointer(to: awayPt)
+        env.setPointer(awayPt)
         c.collapse(animated: false)
-        await waitUntil { !c.isExpanded }
+        #expect(!c.isExpanded)
         env.settings.displaySelection = .fixed(env.external.displayID)
-        try await Task.sleep(for: .milliseconds(40))
+        #expect(c.activeHotDisplayIDForTesting == env.external.displayID)
         env.setPointer(hotPt)
         env.settings.displaySelection = .followPointer
         await waitUntil { c.isExpanded }
         #expect(c.isExpanded, "Switching display selection while pointer rests in target hot zone must open")
 
+    }
+
+    @Test func screenChangeRechecksPassivePreview() async throws {
+        let env = try makeEnv()
+        defer { env.cleanup() }
+        let c = env.controller
+        env.movePointer(to: env.hotCenter(on: env.builtIn))
+        try #require(c.isExpanded)
+        let awayPt = NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY)
         // 5. Screen parameters change during passive hover preview with pointer outside -> still schedules collapse (Review #5).
         env.setPointer(awayPt)
         c.handleScreenParametersChangedForTesting()
@@ -361,9 +373,109 @@ struct NotchIdlePowerV2Tests {
         #expect(!c.isMousePollingTimerActive)
     }
 
-    // (d) File drag edge cases: lost mouseUp, Esc cancel, fast release before perform, drag-out-and-back-in.
-    //     Timer ALWAYS stops; dropped file enters shelf EXACTLY ONCE on drop and ZERO times on cancel.
-    @Test func d_fileDragLostMouseUpEscCancelFastReleaseAndReentryAllCleanUpCorrectly() async throws {
+    @Test func stationaryAtStartup() async throws {
+        let env = try makeEnv(startInHotZone: true)
+        defer { env.cleanup() }
+        await waitUntil { env.controller.isExpanded }
+        #expect(env.controller.isExpanded)
+    }
+
+    @Test func suppressedOutside() throws {
+        let env = try makeEnv()
+        defer { env.cleanup() }
+        let c = env.controller
+        let hot = env.hotCenter(on: env.builtIn)
+        let away = NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY)
+        env.movePointer(to: hot)
+        env.setPointer(away)
+        c.collapse(animated: true)
+        env.movePointer(to: hot)
+        #expect(c.isExpanded)
+        c.collapse(animated: true)
+        env.movePointer(to: away, advanceBy: 0.002)
+        env.movePointer(to: hot, advanceBy: 0.002)
+        #expect(c.isExpanded)
+    }
+
+    private enum Presentation { case activated, pinned, edge, passive }
+
+    private func present(_ mode: Presentation, in env: Env) {
+        let c = env.controller
+        c.expand(animated: false, activate: false)
+        switch mode {
+        case .activated: c.drawerPanel.allowsKeyActivation = true
+        case .pinned: c.setPinned(true, animated: false)
+        case .edge:
+            c.dockFloatingWindowToRightEdge(displayID: env.external.displayID, animated: false)
+            c.revealEdgeDockedPanel(animated: false, activate: false)
+        case .passive: break
+        }
+    }
+
+    @Test func lateTarget() throws {
+        for mode in [Presentation.activated, .pinned, .edge] {
+            let env = try makeEnv()
+            defer { env.cleanup() }
+            let c = env.controller
+            present(mode, in: env)
+            let inside = NSPoint(x: c.currentDrawerFrame.midX, y: c.currentDrawerFrame.midY)
+            env.setPointer(inside)
+            env.setPressedButtons(1)
+            c.handleGlobalMouseDownForTesting(at: inside, timestamp: 1000)
+            env.setPressedButtons(0)
+            c.handleGlobalMouseUpForTesting(at: inside, timestamp: 1001)
+            #expect(!c.isMousePollingTimerActive)
+            c.workspaceState.isShelfDropTargeted = true
+            c.handleScreenParametersChangedForTesting()
+            #expect(!c.isMousePollingTimerActive)
+        }
+    }
+
+    @Test func outside() throws {
+        for mode in [Presentation.activated, .edge, .passive] {
+            let env = try makeEnv()
+            defer { env.cleanup() }
+            let c = env.controller
+            present(mode, in: env)
+            let away = NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY)
+            env.setPressedButtons(1)
+            c.handleGlobalMouseDownForTesting(at: away, timestamp: 1000)
+            c.workspaceState.isShelfDropTargeted = true
+            env.setPressedButtons(0)
+            c.handleGlobalMouseUpForTesting(at: away, timestamp: 1001)
+            if mode == .edge {
+                #expect(c.rightEdgeMotionPhase == .collapsing || c.rightEdgeMotionPhase == .collapsed)
+            } else {
+                #expect(!c.isExpanded)
+            }
+            #expect(!c.workspaceState.isShelfDropTargeted)
+            #expect(!c.isMousePollingTimerActive)
+        }
+    }
+
+    @Test func nativeOnly() throws {
+        let env = try makeEnv()
+        defer { env.cleanup() }
+        let c = env.controller
+        let host = try #require(c.hotHostingViewForTesting)
+        env.setPointer(env.hotCenter(on: env.builtIn))
+        env.setPressedButtons(1)
+        env.pasteboard.writeObjects([URL(fileURLWithPath: "/tmp/example") as NSURL])
+        let info = StubDraggingInfo(pasteboard: env.pasteboard, window: host.window)
+        #expect(host.draggingEntered(info) == .copy)
+        #expect(c.isMousePollingTimerActive)
+        env.setPressedButtons(0)
+        let timer = Timer(timeInterval: 1, repeats: false) { _ in }
+        for _ in 0..<60 where c.isMousePollingTimerActive {
+            env.advanceUptime(0.02)
+            c.mousePollingTick(timer)
+        }
+        #expect(!c.isMousePollingTimerActive)
+        #expect(!c.workspaceState.isShelfDropTargeted)
+        #expect(env.fileShelfStore.items.isEmpty)
+    }
+
+    @Test func lostMouseUpAndNormalDrop() async throws {
         let env = try makeEnv(triggerMode: .hover)
         defer { env.cleanup() }
         let c = env.controller
@@ -384,7 +496,7 @@ struct NotchIdlePowerV2Tests {
         let hotHost = try #require(c.hotHostingViewForTesting)
         let dummyTimer = Timer(timeInterval: 1, repeats: false) { _ in }
 
-        // --- Subcase 1: Drag into notch via global drag + polling, then mouseUp is LOST (never delivered) ---
+        // Simulate a file drag with no global mouseUp or destination callbacks.
         env.setPointer(startPt)
         env.setPressedButtons(1)
         c.handleGlobalMouseDownForTesting(at: startPt, timestamp: env.currentUptime())
@@ -393,7 +505,7 @@ struct NotchIdlePowerV2Tests {
         env.pasteboard.clearContents()
         env.pasteboard.writeObjects([tempFile1 as NSURL])
         env.setPointer(dropPt)
-        c.handleGlobalMouseDraggedForTesting(at: dropPt)
+        c.handleGlobalMouseDragged(at: dropPt)
         c.mousePollingTick(dummyTimer)
         #expect(c.isExpanded)
         #expect(c.workspaceState.isShelfDropTargeted)
@@ -407,60 +519,22 @@ struct NotchIdlePowerV2Tests {
         // After grace window expires with no drop -> cleans up completely, 0 files added, timer stops.
         env.advanceUptime(0.20)
         c.mousePollingTick(dummyTimer)
-        try await Task.sleep(for: .milliseconds(200))
         #expect(!c.isMousePollingTimerActive, "Timer must stop after lost mouseUp grace expires")
         #expect(!c.workspaceState.isShelfDropTargeted)
         #expect(env.fileShelfStore.items.isEmpty, "Canceled/abandoned drag must add 0 files")
 
-        // --- Subcase 2: Esc cancel via native draggingEntered -> draggingExited -> draggingEnded (even while button still held) ---
-        env.pasteboard.clearContents()
-        env.pasteboard.writeObjects([tempFile1 as NSURL])
-        let dragInfoEsc = StubDraggingInfo(pasteboard: env.pasteboard, window: hotHost.window)
-        env.setPressedButtons(1)
-        #expect(hotHost.draggingEntered(dragInfoEsc) == .copy)
-        #expect(c.isExpanded)
-        #expect(c.workspaceState.isShelfDropTargeted)
-        #expect(c.isMousePollingTimerActive)
-        hotHost.draggingExited(dragInfoEsc)
-        hotHost.draggingEnded(dragInfoEsc)
-        try await Task.sleep(for: .milliseconds(200))
-        env.setPressedButtons(0)
-        #expect(!c.isMousePollingTimerActive, "Esc cancel via draggingEnded must stop timer")
-        #expect(!c.workspaceState.isShelfDropTargeted)
-        #expect(env.fileShelfStore.items.isEmpty, "Esc-canceled drag must add 0 files")
-
-        // --- Subcase 3: Drag IN -> Drag OUT -> Drag BACK IN -> Fast release (globalMouseUp BEFORE performDragOperation) ---
+        // A subsequent native drop must still be accepted.
         env.pasteboard.clearContents()
         env.pasteboard.writeObjects([tempFile2 as NSURL])
-        let dragInfoDrop = StubDraggingInfo(pasteboard: env.pasteboard, window: hotHost.window)
+        let info = StubDraggingInfo(pasteboard: env.pasteboard, window: hotHost.window)
         env.setPressedButtons(1)
-        c.handleGlobalMouseDownForTesting(at: startPt, timestamp: env.currentUptime())
-        #expect(hotHost.draggingEntered(dragInfoDrop) == .copy)
-        #expect(c.isExpanded)
-        #expect(c.isHotPanelVisibleForTesting)
-
-        // Drag OUT briefly, then drag BACK IN before exit grace expires.
-        hotHost.draggingExited(dragInfoDrop)
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(hotHost.draggingEntered(dragInfoDrop) == .copy)
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(c.workspaceState.isShelfDropTargeted, "Stale exit task must NOT tear down re-entered drag")
-        #expect(c.isHotPanelVisibleForTesting, "Drop receiver window must remain alive after re-entry")
-
-        // Fast release: globalMouseUp arrives BEFORE AppKit calls performDragOperation!
+        #expect(hotHost.draggingEntered(info) == .copy)
         env.setPressedButtons(0)
-        env.advanceUptime(0.05)
-        c.handleGlobalMouseUpForTesting(at: dropPt, timestamp: env.currentUptime())
-        #expect(c.isHotPanelVisibleForTesting, "hotPanel must remain alive across release grace until performDragOperation")
-
-        // AppKit now delivers performDragOperation + draggingEnded -> file accepted EXACTLY ONCE and timer stops.
-        #expect(hotHost.prepareForDragOperation(dragInfoDrop))
-        #expect(hotHost.performDragOperation(dragInfoDrop))
-        hotHost.draggingEnded(dragInfoDrop)
-        try await Task.sleep(for: .milliseconds(80))
-
-        let matches = env.fileShelfStore.items.filter { $0.fallbackPath == tempFile2.standardizedFileURL.path }
-        #expect(matches.count == 1, "Successful drop must add file to shelf EXACTLY ONCE (got \(matches.count))")
+        #expect(hotHost.prepareForDragOperation(info))
+        #expect(hotHost.performDragOperation(info))
+        hotHost.draggingEnded(info)
+        await waitUntil { !c.isMousePollingTimerActive }
+        #expect(env.fileShelfStore.items.map(\.fallbackPath) == [tempFile2.standardizedFileURL.path])
         #expect(!c.isMousePollingTimerActive, "Timer must stop cleanly after drop completes")
     }
 
@@ -472,7 +546,7 @@ struct NotchIdlePowerV2Tests {
         let c = env.controller
 
         c.focusTimer.start(title: "番茄专注")
-        try await Task.sleep(for: .milliseconds(30))
+        await waitUntil { c.currentHotFrame.width > 300 }
         #expect(!c.isMousePollingTimerActive)
 
         // Move pointer to middle of external display -> fast-path sees display switch and moves Pomodoro pill there!
@@ -485,7 +559,7 @@ struct NotchIdlePowerV2Tests {
 
         // Stop Pomodoro -> hover on external display opens, then hover on built-in opens.
         c.focusTimer.stop()
-        try await Task.sleep(for: .milliseconds(30))
+        await waitUntil { c.currentHotFrame.width < 250 }
         #expect(c.currentHotFrame.width < 250)
 
         env.movePointer(to: env.hotCenter(on: env.external))
@@ -494,7 +568,7 @@ struct NotchIdlePowerV2Tests {
 
         env.movePointer(to: NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY))
         c.collapse(animated: false)
-        try await Task.sleep(for: .milliseconds(30))
+        await waitUntil { c.isHotPanelVisibleForTesting }
 
         env.movePointer(to: env.hotCenter(on: env.builtIn))
         #expect(c.isExpanded)
