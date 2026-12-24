@@ -43,6 +43,53 @@ enum MarkdownCommand: CaseIterable, Identifiable {
         self = match
     }
 
+    var symbolName: String {
+        switch self {
+        case .bold: return "bold"
+        case .italic: return "italic"
+        case .strikethrough: return "strikethrough"
+        case .inlineCode: return "chevron.left.forwardslash.chevron.right"
+        case .link: return "link"
+        case .quote: return "quote.opening"
+        case .unorderedList: return "list.bullet"
+        case .orderedList: return "list.number"
+        case .todoList: return "checklist"
+        }
+    }
+
+    var shortcutKeyEquivalent: String {
+        switch self {
+        case .bold: return "b"
+        case .italic: return "i"
+        case .strikethrough: return "x"
+        case .inlineCode: return "e"
+        case .link: return "k"
+        case .quote: return "'"
+        case .unorderedList: return "u"
+        case .orderedList: return "o"
+        case .todoList: return "l"
+        }
+    }
+
+    var shortcutModifiers: NSEvent.ModifierFlags {
+        switch self {
+        case .bold, .italic, .inlineCode, .link:
+            return [.command]
+        case .strikethrough, .quote, .unorderedList, .orderedList, .todoList:
+            return [.command, .shift]
+        }
+    }
+
+    var shortcutDisplay: String {
+        var result = ""
+        if shortcutModifiers.contains(.control) { result += "⌃" }
+        if shortcutModifiers.contains(.option) { result += "⌥" }
+        if shortcutModifiers.contains(.shift) { result += "⇧" }
+        if shortcutModifiers.contains(.command) { result += "⌘" }
+        result += shortcutKeyEquivalent.uppercased()
+        return result
+    }
+
     var help: String {
         help(for: .english)
     }

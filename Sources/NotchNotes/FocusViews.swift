@@ -71,7 +71,7 @@ struct FocusMenu: View {
     var isPinned: Bool = false
 
     @Environment(\.notchPalette) private var palette
-    @State private var isHoveringIdle = false
+    @Environment(\.toolbarPreviewHoverTarget) private var previewHoverTarget
     @State private var isHoveringStart = false
     @State private var isHoveringDuration = false
     @State private var isHoveringLive = false
@@ -104,20 +104,30 @@ struct FocusMenu: View {
     // MARK: - Idle
 
     private var idleControl: some View {
-        HStack(spacing: 0) {
+        let startHovered = isHoveringStart || previewHoverTarget == .focusStart
+        return HStack(spacing: 0) {
             Button {
                 timer.selectDuration(settings.focusMinutes)
                 timer.start()
             } label: {
                 Image(systemName: "timer")
                     .symbolRenderingMode(.monochrome)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(palette.foreground(isHoveringStart ? 0.92 : 0.76))
+                    .font(.system(size: RightToolbarIconMetrics.focusIdleFontSize, weight: RightToolbarIconMetrics.iconWeight))
+                    .foregroundStyle(
+                        palette.foreground(
+                            startHovered
+                                ? RightToolbarIconMetrics.hoverForegroundOpacity
+                                : RightToolbarIconMetrics.restingForegroundOpacity
+                        )
+                    )
                     .drawingGroup()
-                    .frame(width: isCompactWidth ? 21 : 24, height: 24)
+                    .frame(
+                        width: RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth),
+                        height: RightToolbarIconMetrics.buttonSize
+                    )
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isHoveringStart ? palette.ink.opacity(0.06) : .clear)
+                        RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
+                            .fill(startHovered ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
                     )
                     .contentShape(Rectangle())
             }
@@ -146,12 +156,7 @@ struct FocusMenu: View {
                 .help(strings.focusDurationHelp)
                 .accessibilityLabel(strings.focusDurationHelp + " " + strings.minutes(settings.focusMinutes))
         }
-        .frame(height: 24)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isHoveringIdle ? palette.ink.opacity(0.05) : .clear)
-        )
-        .onHover { isHoveringIdle = $0 }
+        .frame(height: RightToolbarIconMetrics.buttonSize)
     }
 
     private var durationPillLabel: some View {
@@ -162,13 +167,19 @@ struct FocusMenu: View {
                 .font(.system(size: 6.5, weight: .bold))
                 .opacity(0.70)
         }
-        .foregroundStyle(palette.foreground(isHoveringDuration ? 0.92 : 0.62))
+        .foregroundStyle(
+            palette.foreground(
+                isHoveringDuration
+                    ? RightToolbarIconMetrics.hoverForegroundOpacity
+                    : 0.62
+            )
+        )
         .padding(.leading, 1)
         .padding(.trailing, isCompactWidth ? 2 : 4)
-        .frame(height: 24)
+        .frame(height: RightToolbarIconMetrics.buttonSize)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isHoveringDuration ? palette.ink.opacity(0.07) : .clear)
+            RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
+                .fill(isHoveringDuration ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
         )
         .contentShape(Rectangle())
     }

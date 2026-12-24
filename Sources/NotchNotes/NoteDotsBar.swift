@@ -249,7 +249,7 @@ struct NoteDotsTopBar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(TabIconButtonStyle())
-            .help(strings.newNote)
+            .help(strings.newNoteHelp)
             .accessibilityLabel(strings.newNote)
             .opacity(hover.isPanelHovered || voiceOverEnabled ? 1 : 0)
             .animation(reduceMotion ? nil : NoteDotsStyle.hoverAnimation, value: hover.isPanelHovered)

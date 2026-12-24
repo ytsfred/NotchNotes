@@ -83,6 +83,7 @@ struct NotchVisualPalette: Sendable {
     private let solidForeground: (strong: Color, medium: Color, faint: Color)?
 
     let placeholderText: Color
+    let characterCountText: Color
     let focusConfirmText: Color
 
     let popoverFill: Color
@@ -172,7 +173,8 @@ struct NotchVisualPalette: Sendable {
             floatingRim: [rimTint.opacity(0.18), rimTint.opacity(0.09), rimTint.opacity(0.05)],
             dockedRim: [rimTint.opacity(0.11), rimTint.opacity(0.06), rimTint.opacity(0.05)],
             solidForeground: nil,
-            placeholderText: .white.opacity(0.22),
+            placeholderText: .white.opacity(0.40),
+            characterCountText: .white.opacity(0.42),
             focusConfirmText: Color(hex: 0x1A1612),
             popoverFill: Color(red: 0.19, green: 0.18, blue: 0.17),
             popoverStroke: rimTint.opacity(0.12),
@@ -227,6 +229,7 @@ struct NotchVisualPalette: Sendable {
             dockedRim: [p.rim.opacity(0), p.rim.opacity(0.7), p.rim],
             solidForeground: (p.ink, p.dim, p.faint),
             placeholderText: p.dim,
+            characterCountText: p.dim,
             focusConfirmText: Color(hex: 0xFFFAF0),
             popoverFill: p.pop,
             popoverStroke: p.rim,

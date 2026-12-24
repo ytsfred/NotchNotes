@@ -687,12 +687,57 @@ struct NotebookView: View {
 
 }
 
+enum ToolbarPreviewHoverTarget: Hashable, Sendable {
+    case heightReset
+    case share
+    case focusStart
+    case keepAwake
+    case settings
+}
+
+private struct ToolbarPreviewHoverTargetKey: EnvironmentKey {
+    static let defaultValue: ToolbarPreviewHoverTarget? = nil
+}
+
+extension EnvironmentValues {
+    var toolbarPreviewHoverTarget: ToolbarPreviewHoverTarget? {
+        get { self[ToolbarPreviewHoverTargetKey.self] }
+        set { self[ToolbarPreviewHoverTargetKey.self] = newValue }
+    }
+}
+
+/// Unified optical sizing, stroke weight, and hover styling for right-side bottom-bar icons.
+enum RightToolbarIconMetrics {
+    static let buttonSize: CGFloat = 24
+    static let compactButtonWidth: CGFloat = 22
+    static let cornerRadius: CGFloat = 6
+    static let iconWeight: Font.Weight = .medium
+    static let restingForegroundOpacity: Double = 0.76
+    static let hoverForegroundOpacity: Double = 0.92
+    static let pressedForegroundOpacity: Double = 0.62
+    static let hoverBackgroundOpacity: Double = 0.065
+    static let pressedBackgroundOpacity: Double = 0.11
+
+    // Optically matched per-symbol sizes (all `.medium` weight so stroke width matches).
+    static let heightResetFontSize: CGFloat = 11.5
+    static let shareFontSize: CGFloat = 12.0
+    static let focusIdleFontSize: CGFloat = 12.5
+    static let keepAwakeFontSize: CGFloat = 11.5
+    static let settingsFontSize: CGFloat = 12.5
+
+    static func buttonWidth(compact: Bool) -> CGFloat {
+        compact ? compactButtonWidth : buttonSize
+    }
+}
+
 private struct SettingsMenu: View {
     @ObservedObject var store: NoteStore
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var workspaceState: NotebookWorkspaceState
     let currentExpandedSize: NSSize
+    var isCompactWidth: Bool = false
     @Environment(\.notchPalette) private var palette
+    @Environment(\.toolbarPreviewHoverTarget) private var previewHoverTarget
     @State private var isHovering = false
     @State private var cliAlertTitle = ""
     @State private var cliAlertMessage: String?
@@ -703,325 +748,196 @@ private struct SettingsMenu: View {
 
     var body: some View {
         let language = settingsStore.language
-        let strings = AppStrings(language: language)
+        let snapshot = SettingsMenuModel.snapshot(
+            settingsStore: settingsStore,
+            noteStore: store,
+            language: language
+        )
+        let effectiveHover = isHovering || previewHoverTarget == .settings
+        let buttonWidth = RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth)
 
-        Menu {
-            Text(strings.openTriggerHeader(settingsStore.triggerMode.title(for: language)))
-
-            ForEach(TriggerMode.allCases) { mode in
-                Button {
-                    settingsStore.triggerMode = mode
-                } label: {
-                    Label(
-                        mode.title(for: language),
-                        systemImage: settingsStore.triggerMode == mode
-                            ? "checkmark"
-                            : mode.systemImage
-                    )
-                }
-            }
-
-            Divider()
-
-            Menu {
-                ForEach([DrawerSizePreset.small, .medium, .large]) { preset in
-                    Button {
-                        settingsStore.drawerSizePreset = preset
-                    } label: {
-                        Label(
-                            strings.drawerSizePresetMenuItem(preset),
-                            systemImage: settingsStore.drawerSizePreset == preset
-                                ? "checkmark"
-                                : preset.systemImage
-                        )
-                    }
-                }
-
-                Divider()
-
-                Button {
-                    SettingsDialogCoordinator.promptCustomWindowSize(
-                        settingsStore: settingsStore,
-                        currentExpandedSize: currentExpandedSize,
-                        workspaceState: workspaceState
-                    )
-                } label: {
-                    let title = settingsStore.drawerSizePreset == .custom
-                        ? strings.customWindowSizeActiveMenuItem(
-                            width: settingsStore.customDrawerWidth,
-                            height: settingsStore.customDrawerHeight
-                        )
-                        : strings.customWindowSizeMenuItem
-                    Label(
-                        title,
-                        systemImage: settingsStore.drawerSizePreset == .custom
-                            ? "checkmark"
-                            : DrawerSizePreset.custom.systemImage
-                    )
-                }
-            } label: {
-                Label(
-                    strings.windowSizeHeader(strings.drawerSizeSummary(settingsStore.drawerSizePreference)),
-                    systemImage: "aspectratio"
+        Image(systemName: "gearshape")
+            .font(.system(size: RightToolbarIconMetrics.settingsFontSize, weight: RightToolbarIconMetrics.iconWeight))
+            .foregroundStyle(
+                palette.foreground(
+                    effectiveHover
+                        ? RightToolbarIconMetrics.hoverForegroundOpacity
+                        : RightToolbarIconMetrics.restingForegroundOpacity
                 )
-            }
+            )
+            .frame(width: buttonWidth, height: RightToolbarIconMetrics.buttonSize)
+            .background(
+                RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
+                    .fill(effectiveHover ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
+            )
+            .contentShape(Rectangle())
+            .overlay {
+                Menu {
+                    Text(snapshot.openTriggerHeader)
 
-            Menu {
-                Button {
-                    settingsStore.displaySelection = .followPointer
-                } label: {
-                    Label(
-                        strings.automaticDisplay,
-                        systemImage: settingsStore.displaySelection == .followPointer
-                            ? "checkmark"
-                            : "rectangle.on.rectangle"
-                    )
-                }
-
-                ForEach(NotchGeometry.displayOptions(language: language)) { display in
-                    Button {
-                        settingsStore.displaySelection = .fixed(display.id)
-                    } label: {
-                        Label(
-                            display.name,
-                            systemImage: settingsStore.displaySelection == .fixed(display.id)
-                                ? "checkmark"
-                                : "display"
-                        )
+                    ForEach(snapshot.triggerOptions) { option in
+                        menuOptionButton(option)
                     }
-                }
-            } label: {
-                Label(strings.displayHeader(selectedDisplayTitle), systemImage: "display")
-            }
 
-            Menu {
-                if !store.displayStoragePath.isEmpty {
-                    Text(strings.storageLocationPathHeader(store.displayStoragePath))
                     Divider()
-                }
 
-                Button {
-                    SettingsDialogCoordinator.revealStorageLocation(in: store)
-                } label: {
-                    Label(strings.revealStorageInFinder, systemImage: "folder")
-                }
+                    Menu {
+                        ForEach(snapshot.windowSizePresetOptions) { option in
+                            menuOptionButton(option)
+                        }
 
-                Button {
-                    SettingsDialogCoordinator.chooseStorageLocation(
-                        store: store,
-                        settingsStore: settingsStore,
-                        workspaceState: workspaceState
-                    )
-                } label: {
-                    Label(strings.changeStorageLocation, systemImage: "folder.badge.gearshape")
-                }
+                        Divider()
 
-                Button {
-                    SettingsDialogCoordinator.resetStorageLocation(
-                        store: store,
-                        settingsStore: settingsStore,
-                        workspaceState: workspaceState
-                    )
-                } label: {
-                    Label(strings.resetStorageLocation, systemImage: "arrow.counterclockwise")
-                }
-                .disabled(!store.isUsingCustomStorageDirectory)
-            } label: {
-                Label(strings.storageLocationMenuTitle, systemImage: "folder")
-            }
-
-            Menu {
-                ForEach(AppearanceMode.allCases) { mode in
-                    Button {
-                        settingsStore.appearanceMode = mode
+                        menuOptionButton(snapshot.customWindowSizeOption)
                     } label: {
-                        Label(
-                            strings.appearanceModeTitle(mode),
-                            systemImage: settingsStore.appearanceMode == mode
-                                ? "checkmark"
-                                : mode.systemImage
-                        )
+                        Label(snapshot.windowSizeHeader, systemImage: "aspectratio")
                     }
-                }
-            } label: {
-                Label(
-                    strings.appearanceHeader(strings.appearanceModeTitle(settingsStore.appearanceMode)),
-                    systemImage: "circle.lefthalf.filled"
-                )
-            }
 
-            Menu {
-                ForEach(EditorFontStyle.allCases) { fontOption in
-                    Button {
-                        settingsStore.editorFontStyle = fontOption
+                    Menu {
+                        ForEach(snapshot.displayOptions) { option in
+                            menuOptionButton(option)
+                        }
+                        if let disconnectedTitle = snapshot.disconnectedDisplayTitle {
+                            Divider()
+                            Label(disconnectedTitle, systemImage: "checkmark")
+                                .disabled(true)
+                        }
                     } label: {
-                        Label(
-                            strings.editorFontStyleTitle(fontOption),
-                            systemImage: settingsStore.editorFontStyle == fontOption
-                                ? "checkmark"
-                                : fontOption.systemImage
-                        )
+                        Label(snapshot.displayHeader, systemImage: "display")
                     }
-                }
-            } label: {
-                Label(
-                    strings.fontHeader(strings.editorFontStyleTitle(settingsStore.editorFontStyle)),
-                    systemImage: settingsStore.editorFontStyle.systemImage
-                )
-            }
 
-            Menu {
-                ForEach(AppLanguage.allCases) { option in
-                    Button {
-                        settingsStore.language = option
+                    Menu {
+                        if let pathHeader = snapshot.storagePathHeader {
+                            Text(pathHeader)
+                            Divider()
+                        }
+
+                        menuOptionButton(snapshot.revealStorageOption)
+                        menuOptionButton(snapshot.changeStorageOption)
+                        menuOptionButton(snapshot.resetStorageOption)
                     } label: {
-                        Label(
-                            option.nativeDisplayName,
-                            systemImage: language == option
-                                ? "checkmark"
-                                : "globe"
-                        )
+                        Label(snapshot.storageTitle, systemImage: "folder")
                     }
+
+                    Menu {
+                        ForEach(snapshot.appearanceOptions) { option in
+                            menuOptionButton(option)
+                        }
+                    } label: {
+                        Label(snapshot.appearanceHeader, systemImage: "circle.lefthalf.filled")
+                    }
+
+                    Menu {
+                        ForEach(snapshot.fontOptions) { option in
+                            menuOptionButton(option)
+                        }
+                    } label: {
+                        Label(snapshot.fontHeader, systemImage: snapshot.fontSystemImage)
+                    }
+
+                    Menu {
+                        ForEach(snapshot.languageOptions) { option in
+                            menuOptionButton(option)
+                        }
+                    } label: {
+                        Label(snapshot.languageHeader, systemImage: "globe")
+                    }
+
+                    Divider()
+
+                    menuOptionButton(snapshot.launchAtLoginOption)
+                    menuOptionButton(snapshot.installCLIOption)
+                    menuOptionButton(snapshot.copyAgentSkillOption)
+
+                    Divider()
+
+                    menuOptionButton(snapshot.quitOption)
+                } label: {
+                    Color.clear
+                        .frame(width: buttonWidth, height: RightToolbarIconMetrics.buttonSize)
                 }
-            } label: {
-                Label(strings.languageHeader, systemImage: "globe")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .opacity(0.01)
             }
-
-            Divider()
-
-            Button {
-                settingsStore.toggleLaunchAtLogin()
-            } label: {
-                Label(
-                    strings.launchAtLogin,
-                    systemImage: settingsStore.isLaunchAtLoginEnabled
-                        ? "checkmark"
-                        : "power.circle"
-                )
+            .onHover { isHovering = $0 }
+            .pointingHandCursor()
+            .help(strings.settings)
+            .accessibilityLabel(strings.settings)
+            .background {
+                Color.clear
+                    .alert(
+                        strings.couldNotUpdateLaunchAtLoginTitle,
+                        isPresented: Binding(
+                            get: { settingsStore.launchAtLoginErrorMessage != nil },
+                            set: { isPresented in
+                                if !isPresented {
+                                    settingsStore.dismissLaunchAtLoginError()
+                                }
+                            }
+                        )
+                    ) {
+                        if settingsStore.launchAtLoginNeedsApproval {
+                            Button(strings.openSystemSettings) {
+                                settingsStore.openLaunchAtLoginApprovalSettings()
+                            }
+                        }
+                        Button(strings.ok) {
+                            settingsStore.dismissLaunchAtLoginError()
+                        }
+                    } message: {
+                        Text(settingsStore.launchAtLoginErrorMessage ?? "")
+                    }
             }
-
-            Button {
-                installCLICommand()
-            } label: {
-                Label(strings.installCLICommand, systemImage: "terminal")
+            .background {
+                Color.clear
+                    .alert(
+                        cliAlertTitle,
+                        isPresented: Binding(
+                            get: { cliAlertMessage != nil },
+                            set: { isPresented in
+                                if !isPresented {
+                                    cliAlertMessage = nil
+                                }
+                            }
+                        )
+                    ) {
+                        Button(strings.ok) {
+                            cliAlertMessage = nil
+                        }
+                    } message: {
+                        Text(cliAlertMessage ?? "")
+                    }
             }
+    }
 
-            Button {
-                copyAgentSkillPrompt()
-            } label: {
-                Label(strings.copyAgentSkillPrompt, systemImage: "sparkles")
-            }
-
-            Divider()
-
-            Button {
-                NSApp.terminate(nil)
-            } label: {
-                Label(strings.quitNotchNotes, systemImage: "power")
+    @ViewBuilder
+    private func menuOptionButton(_ option: SettingsMenuOption) -> some View {
+        Button {
+            guard let action = option.action else { return }
+            if let alert = SettingsMenuModel.perform(
+                action,
+                settingsStore: settingsStore,
+                noteStore: store,
+                workspaceState: workspaceState,
+                currentExpandedSize: currentExpandedSize
+            ) {
+                cliAlertTitle = alert.title
+                cliAlertMessage = alert.message
             }
         } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.foreground(isHovering ? 0.88 : 0.76))
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(palette.ink.opacity(isHovering ? 0.085 : 0.055))
-                )
+            Label(
+                option.title,
+                systemImage: option.isSelected ? "checkmark" : option.systemImage
+            )
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .tint(palette.foreground(0.76))
-        .onHover { isHovering = $0 }
-        .pointingHandCursor()
-        .help(strings.settings)
-        .accessibilityLabel(strings.settings)
-        .background {
-            Color.clear
-                .alert(
-                    strings.couldNotUpdateLaunchAtLoginTitle,
-                    isPresented: Binding(
-                        get: { settingsStore.launchAtLoginErrorMessage != nil },
-                        set: { isPresented in
-                            if !isPresented {
-                                settingsStore.dismissLaunchAtLoginError()
-                            }
-                        }
-                    )
-                ) {
-                    if settingsStore.launchAtLoginNeedsApproval {
-                        Button(strings.openSystemSettings) {
-                            settingsStore.openLaunchAtLoginApprovalSettings()
-                        }
-                    }
-                    Button(strings.ok) {
-                        settingsStore.dismissLaunchAtLoginError()
-                    }
-                } message: {
-                    Text(settingsStore.launchAtLoginErrorMessage ?? "")
-                }
-        }
-        .background {
-            Color.clear
-                .alert(
-                    cliAlertTitle,
-                    isPresented: Binding(
-                        get: { cliAlertMessage != nil },
-                        set: { isPresented in
-                            if !isPresented {
-                                cliAlertMessage = nil
-                            }
-                        }
-                    )
-                ) {
-                    Button(strings.ok) {
-                        cliAlertMessage = nil
-                    }
-                } message: {
-                    Text(cliAlertMessage ?? "")
-                }
-        }
-    }
-
-    private func installCLICommand() {
-        let strings = settingsStore.strings
-        do {
-            let result = try CLIInstaller.install()
-            cliAlertTitle = strings.cliInstalledTitle
-            cliAlertMessage = strings.cliInstallSuccessMessage(for: result)
-        } catch {
-            cliAlertTitle = strings.couldNotInstallCLITitle
-            cliAlertMessage = strings.cliInstallErrorMessage(for: error)
-        }
-    }
-
-    private func copyAgentSkillPrompt() {
-        let strings = settingsStore.strings
-        let prompt = AgentSkillSetup.installPrompt(isChinese: settingsStore.language == .chinese)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(prompt, forType: .string)
-        cliAlertTitle = strings.agentSkillPromptCopiedTitle
-        cliAlertMessage = strings.agentSkillPromptCopiedMessage
-    }
-
-    private var selectedDisplayTitle: String {
-        let language = settingsStore.language
-        let strings = AppStrings(language: language)
-        guard let selectedDisplayID = settingsStore.selectedDisplayID else {
-            return strings.automaticDisplay
-        }
-        guard let display = NotchGeometry.displayOptions(language: language).first(where: {
-            $0.id == selectedDisplayID
-        }) else {
-            return strings.disconnectedDisplay
-        }
-
-        return display.name
+        .disabled(!option.isEnabled)
     }
 }
 
 private struct KeepAwakeButton: View {
     @ObservedObject var settingsStore: AppSettingsStore
+    var isCompactWidth: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var steamBurstID = 0
 
@@ -1033,6 +949,7 @@ private struct KeepAwakeButton: View {
         } label: {
             ZStack {
                 Image(systemName: settingsStore.isKeepingAwake ? "cup.and.saucer.fill" : "cup.and.saucer")
+                    .font(.system(size: RightToolbarIconMetrics.keepAwakeFontSize, weight: RightToolbarIconMetrics.iconWeight))
 
                 if steamBurstID > 0 {
                     CoffeeSteamBurst()
@@ -1041,7 +958,10 @@ private struct KeepAwakeButton: View {
                         .allowsHitTesting(false)
                 }
             }
-            .frame(width: 24, height: 24)
+            .frame(
+                width: RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth),
+                height: RightToolbarIconMetrics.buttonSize
+            )
             .overlay(alignment: .bottomTrailing) {
                 if settingsStore.isUsingExternalKeepAwake {
                     Image(systemName: "link")
@@ -1051,7 +971,12 @@ private struct KeepAwakeButton: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(KeepAwakeButtonStyle(isActive: settingsStore.isKeepingAwake))
+        .buttonStyle(
+            RightToolbarIconButtonStyle(
+                isActive: settingsStore.isKeepingAwake,
+                previewTarget: .keepAwake
+            )
+        )
         .disabled(settingsStore.isChangingKeepAwake)
         .help(helpText)
         .accessibilityLabel(helpText)
@@ -1281,6 +1206,10 @@ struct MarkdownShortcutToolbar: View {
         !isGoalPage && !store.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    var showsHeightResetButton: Bool {
+        drawerState.isPinned && !drawerState.isRightEdgeDocked
+    }
+
     @Environment(\.notchPalette) private var palette
 
     /// Minimum toolbar width that fits all 9 formatting buttons, right-side controls
@@ -1290,10 +1219,15 @@ struct MarkdownShortcutToolbar: View {
     }
 
     private var showsCharacterCount: Bool {
-        drawerSize.width >= Self.characterCountMinWidth(isPinned: drawerState.isPinned)
+        drawerSize.width >= Self.characterCountMinWidth(isPinned: showsHeightResetButton)
+    }
+
+    private var isCompactRightBar: Bool {
+        drawerSize.width <= (showsHeightResetButton ? 460 : 440)
     }
 
     var body: some View {
+        let rightButtonWidth = RightToolbarIconMetrics.buttonWidth(compact: isCompactRightBar)
         HStack(alignment: .center, spacing: 2) {
             ForEach(MarkdownCommand.allCases) { command in
                 Button {
@@ -1315,34 +1249,27 @@ struct MarkdownShortcutToolbar: View {
             if showsCharacterCount, let characterCountLabel {
                 Text(characterCountLabel)
                     .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                    .foregroundStyle(palette.foreground(0.28))
+                    .foregroundStyle(palette.characterCountText)
                     .padding(.trailing, 6)
             }
 
-            if drawerState.isPinned {
+            if showsHeightResetButton {
                 Button {
                     onResetFloatingHeight?()
                 } label: {
                     Image(systemName: "arrow.up.and.down.text.horizontal")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(
-                            drawerState.hasManualFloatingHeight
-                                ? palette.accentText
-                                : palette.foreground(0.46)
-                        )
-                        .frame(width: 22, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(
-                                    drawerState.hasManualFloatingHeight
-                                        ? palette.accent.opacity(0.14)
-                                        : .clear
-                                )
-                        )
+                        .font(.system(size: RightToolbarIconMetrics.heightResetFontSize, weight: RightToolbarIconMetrics.iconWeight))
+                        .frame(width: rightButtonWidth, height: RightToolbarIconMetrics.buttonSize)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
+                .buttonStyle(
+                    RightToolbarIconButtonStyle(
+                        isActive: drawerState.hasManualFloatingHeight,
+                        usesAccentWhenActive: true,
+                        previewTarget: .heightReset
+                    )
+                )
+                .fixedSize()
                 .help(settingsStore.strings.fitHeightToContent)
                 .accessibilityLabel(settingsStore.strings.fitHeightToContent)
             }
@@ -1352,11 +1279,17 @@ struct MarkdownShortcutToolbar: View {
                 onShareNote?()
             } label: {
                 Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .frame(width: 24, height: 24)
+                    .font(.system(size: RightToolbarIconMetrics.shareFontSize, weight: RightToolbarIconMetrics.iconWeight))
+                    .offset(y: -0.5)
+                    .frame(width: rightButtonWidth, height: RightToolbarIconMetrics.buttonSize)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(KeepAwakeButtonStyle(isActive: false))
+            .buttonStyle(
+                RightToolbarIconButtonStyle(
+                    isActive: false,
+                    previewTarget: .share
+                )
+            )
             .disabled(!isShareEnabled)
             .fixedSize()
             .help(
@@ -1370,23 +1303,24 @@ struct MarkdownShortcutToolbar: View {
                 timer: drawerState.focusTimer,
                 settings: settingsStore,
                 drawerWidth: drawerSize.width,
-                isPinned: drawerState.isPinned
+                isPinned: showsHeightResetButton
             )
 
-            KeepAwakeButton(settingsStore: settingsStore)
+            KeepAwakeButton(settingsStore: settingsStore, isCompactWidth: isCompactRightBar)
                 .fixedSize()
 
             SettingsMenu(
                 store: store,
                 settingsStore: settingsStore,
                 workspaceState: workspaceState,
-                currentExpandedSize: drawerSize
+                currentExpandedSize: drawerSize,
+                isCompactWidth: isCompactRightBar
             )
                 .fixedSize()
         }
         .frame(maxHeight: .infinity, alignment: .center)
         .padding(.horizontal, 12)
-        .animation(.easeOut(duration: 0.14), value: drawerState.isPinned)
+        .animation(.easeOut(duration: 0.14), value: showsHeightResetButton)
     }
 }
 
@@ -1394,27 +1328,7 @@ struct MarkdownCommandLabel: View {
     let command: MarkdownCommand
 
     var body: some View {
-        switch command {
-        case .bold:
-            Image(systemName: "bold")
-        case .italic:
-            Image(systemName: "italic")
-        case .strikethrough:
-            Image(systemName: "strikethrough")
-        case .inlineCode:
-            Text("`")
-                .font(.system(size: 13, weight: .bold, design: .monospaced))
-        case .link:
-            Image(systemName: "link")
-        case .quote:
-            Image(systemName: "quote.opening")
-        case .unorderedList:
-            Image(systemName: "list.bullet")
-        case .orderedList:
-            Image(systemName: "list.number")
-        case .todoList:
-            Image(systemName: "checklist")
-        }
+        Image(systemName: command.symbolName)
     }
 }
 
@@ -2019,20 +1933,106 @@ struct TabIconButtonStyle: ButtonStyle {
     }
 }
 
+struct RightToolbarIconButtonStyle: ButtonStyle {
+    let isActive: Bool
+    var usesAccentWhenActive: Bool = false
+    var previewTarget: ToolbarPreviewHoverTarget? = nil
+
+    func makeBody(configuration: Configuration) -> some View {
+        RightToolbarIconButtonBody(
+            configuration: configuration,
+            isActive: isActive,
+            usesAccentWhenActive: usesAccentWhenActive,
+            previewTarget: previewTarget
+        )
+    }
+}
+
+private struct RightToolbarIconButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let isActive: Bool
+    let usesAccentWhenActive: Bool
+    let previewTarget: ToolbarPreviewHoverTarget?
+
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.notchPalette) private var palette
+    @Environment(\.toolbarPreviewHoverTarget) private var previewHoverTarget
+    @State private var isHovering = false
+
+    private var effectiveHover: Bool {
+        isEnabled && (isHovering || (previewTarget != nil && previewHoverTarget == previewTarget))
+    }
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(foregroundColor)
+            .background(
+                RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
+                    .fill(backgroundColor)
+            )
+            .overlay {
+                if isActive && !usesAccentWhenActive {
+                    RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
+                        .stroke(palette.ink.opacity(0.14), lineWidth: 1)
+                }
+            }
+            .animation(.easeOut(duration: 0.10), value: isHovering)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .onHover { hovering in
+                guard isEnabled else { return }
+                isHovering = hovering
+            }
+            .pointingHandCursor(isEnabled: isEnabled)
+    }
+
+    private var foregroundColor: Color {
+        guard isEnabled else { return palette.foreground(0.22) }
+        if isActive && usesAccentWhenActive {
+            return palette.accentText
+        }
+        if configuration.isPressed {
+            return palette.foreground(RightToolbarIconMetrics.pressedForegroundOpacity)
+        }
+        if isActive {
+            return palette.foreground(effectiveHover ? 1.0 : 0.94)
+        }
+        return palette.foreground(
+            effectiveHover
+                ? RightToolbarIconMetrics.hoverForegroundOpacity
+                : RightToolbarIconMetrics.restingForegroundOpacity
+        )
+    }
+
+    private var backgroundColor: Color {
+        guard isEnabled else { return .clear }
+        if isActive && usesAccentWhenActive {
+            if configuration.isPressed {
+                return palette.accent.opacity(0.24)
+            }
+            return palette.accent.opacity(effectiveHover ? 0.20 : 0.14)
+        }
+        if isActive {
+            if configuration.isPressed {
+                return palette.ink.opacity(0.19)
+            }
+            return palette.ink.opacity(effectiveHover ? 0.16 : 0.12)
+        }
+        if configuration.isPressed {
+            return palette.ink.opacity(RightToolbarIconMetrics.pressedBackgroundOpacity)
+        }
+        return effectiveHover ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear
+    }
+}
+
 struct KeepAwakeButtonStyle: ButtonStyle {
     let isActive: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        RoundedHoverButtonBody(
+        RightToolbarIconButtonBody(
             configuration: configuration,
-            font: .system(size: 12, weight: .semibold),
-            normalOpacity: isActive ? 0.12 : 0,
-            hoverOpacity: isActive ? 0.16 : 0,
-            pressedOpacity: isActive ? 0.19 : 0,
-            strokeOpacity: isActive ? 0.14 : 0,
-            foregroundOpacity: isActive ? 0.94 : 0.76,
-            hoverForegroundOpacity: isActive ? 1 : 0.88,
-            pressedForegroundOpacity: 0.62
+            isActive: isActive,
+            usesAccentWhenActive: false,
+            previewTarget: nil
         )
     }
 }

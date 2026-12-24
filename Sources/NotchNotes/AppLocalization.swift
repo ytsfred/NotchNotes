@@ -119,6 +119,10 @@ struct AppStrings: Sendable {
         localized(zh: "自适应内容高度", en: "Fit Height to Content", ko: "내용 높이에 맞추기")
     }
 
+    var openTriggerMenuTitle: String {
+        localized(zh: "打开方式", en: "Open NotchNotes", ko: "NotchNotes 열기")
+    }
+
     func openTriggerHeader(_ modeTitle: String) -> String {
         localized(
             zh: "打开方式 · \(modeTitle)",
@@ -384,6 +388,10 @@ struct AppStrings: Sendable {
         }
     }
 
+    var appearanceMenuTitle: String {
+        localized(zh: "外观", en: "Appearance", ko: "화면 모드")
+    }
+
     func appearanceHeader(_ title: String) -> String {
         localized(zh: "外观 · \(title)", en: "Appearance · \(title)", ko: "화면 모드 · \(title)")
     }
@@ -397,6 +405,10 @@ struct AppStrings: Sendable {
         case .dark:
             return localized(zh: "深色", en: "Dark", ko: "다크")
         }
+    }
+
+    var fontMenuTitle: String {
+        localized(zh: "字体", en: "Font", ko: "서체")
     }
 
     func fontHeader(_ title: String) -> String {
@@ -799,6 +811,10 @@ struct AppStrings: Sendable {
         localized(zh: "新建笔记", en: "New note", ko: "새 노트")
     }
 
+    var newNoteHelp: String {
+        "\(newNote) ⌘N"
+    }
+
     var deleteNote: String {
         localized(zh: "删除笔记", en: "Delete note", ko: "노트 삭제")
     }
@@ -867,26 +883,28 @@ struct AppStrings: Sendable {
     }
 
     func markdownCommandHelp(_ command: MarkdownCommand) -> String {
+        let base: String
         switch command {
         case .bold:
-            return localized(zh: "加粗", en: "Bold", ko: "굵게")
+            base = localized(zh: "加粗", en: "Bold", ko: "굵게")
         case .italic:
-            return localized(zh: "斜体", en: "Italic", ko: "기울임꼴")
+            base = localized(zh: "斜体", en: "Italic", ko: "기울임꼴")
         case .strikethrough:
-            return localized(zh: "删除线", en: "Strikethrough", ko: "취소선")
+            base = localized(zh: "删除线", en: "Strikethrough", ko: "취소선")
         case .inlineCode:
-            return localized(zh: "行内代码", en: "Inline code", ko: "인라인 코드")
+            base = localized(zh: "行内代码", en: "Inline code", ko: "인라인 코드")
         case .link:
-            return localized(zh: "链接", en: "Link", ko: "링크")
+            base = localized(zh: "链接", en: "Link", ko: "링크")
         case .quote:
-            return localized(zh: "引用", en: "Quote", ko: "인용")
+            base = localized(zh: "引用", en: "Quote", ko: "인용")
         case .unorderedList:
-            return localized(zh: "无序列表", en: "Bulleted list", ko: "글머리 기호 목록")
+            base = localized(zh: "无序列表", en: "Bulleted list", ko: "글머리 기호 목록")
         case .orderedList:
-            return localized(zh: "有序列表", en: "Numbered list", ko: "번호 목록")
+            base = localized(zh: "有序列表", en: "Numbered list", ko: "번호 목록")
         case .todoList:
-            return localized(zh: "待办清单", en: "Todo list", ko: "할 일 목록")
+            base = localized(zh: "待办清单", en: "Todo list", ko: "할 일 목록")
         }
+        return "\(base) \(command.shortcutDisplay)"
     }
 
     // MARK: - Slash Command Menu

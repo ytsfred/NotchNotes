@@ -14,6 +14,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var statusItem: NSStatusItem?
     private var statusContextMenu: NSMenu?
     private var launchAtLoginMenuItem: NSMenuItem?
+    private var triggerMenuItems: [NSMenuItem] = []
+    private var appearanceMenuItems: [NSMenuItem] = []
+    private var fontMenuItems: [NSMenuItem] = []
     private var languageMenuItems: [NSMenuItem] = []
     private var windowSizeMenuItems: [NSMenuItem] = []
     private var customWindowSizeMenuItem: NSMenuItem?
@@ -230,6 +233,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func makeStatusContextMenu(language: AppLanguage? = nil) -> NSMenu {
         let resolvedLanguage = language ?? currentLanguage
         let resolvedStrings = AppStrings(language: resolvedLanguage)
+        let snapshot = SettingsMenuModel.snapshot(
+            settingsStore: activeSettingsStore,
+            noteStore: activeNoteStore,
+            language: resolvedLanguage
+        )
         let menu = NSMenu()
         menu.delegate = self
 
@@ -239,88 +247,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         menu.addItem(.separator())
 
-        let setup = NSMenuItem(title: resolvedStrings.permissionSetup, action: #selector(showPermissionSetup), keyEquivalent: "")
-        setup.target = self
-        menu.addItem(setup)
-
-        let launchItem = NSMenuItem(
-            title: resolvedStrings.launchAtLogin,
-            action: #selector(toggleLaunchAtLogin),
-            keyEquivalent: ""
-        )
-        launchItem.target = self
-        launchItem.state = (activeSettingsStore?.isLaunchAtLoginEnabled == true) ? .on : .off
-        menu.addItem(launchItem)
-        launchAtLoginMenuItem = launchItem
-
-        let installCLIItem = NSMenuItem(
-            title: resolvedStrings.installCLICommand,
-            action: #selector(installCLICommandFromMenu),
-            keyEquivalent: ""
-        )
-        installCLIItem.target = self
-        menu.addItem(installCLIItem)
-
-        let copySkillPromptItem = NSMenuItem(
-            title: resolvedStrings.copyAgentSkillPrompt,
-            action: #selector(copyAgentSkillPromptFromMenu),
-            keyEquivalent: ""
-        )
-        copySkillPromptItem.target = self
-        menu.addItem(copySkillPromptItem)
-
-        let windowSizeItem = NSMenuItem(title: resolvedStrings.windowSizeMenuTitle, action: nil, keyEquivalent: "")
-        let windowSizeSubmenu = NSMenu(title: resolvedStrings.windowSizeMenuTitle)
-        windowSizeSubmenu.delegate = self
-        var builtSizeItems: [NSMenuItem] = []
-        for preset in [DrawerSizePreset.small, .medium, .large] {
+        let triggerItem = NSMenuItem(title: snapshot.openTriggerTitle, action: nil, keyEquivalent: "")
+        let triggerSubmenu = NSMenu(title: snapshot.openTriggerTitle)
+        triggerSubmenu.delegate = self
+        triggerMenuItems = snapshot.triggerOptions.map { option in
             let item = NSMenuItem(
-                title: resolvedStrings.drawerSizePresetMenuItem(preset),
+                title: option.title,
+                action: #selector(selectTriggerModeFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            if case let .selectTriggerMode(mode) = option.action {
+                item.representedObject = mode.rawValue
+            }
+            item.state = option.isSelected ? .on : .off
+            triggerSubmenu.addItem(item)
+            return item
+        }
+        triggerItem.submenu = triggerSubmenu
+        menu.addItem(triggerItem)
+
+        let windowSizeItem = NSMenuItem(title: snapshot.windowSizeTitle, action: nil, keyEquivalent: "")
+        let windowSizeSubmenu = NSMenu(title: snapshot.windowSizeTitle)
+        windowSizeSubmenu.delegate = self
+        windowSizeMenuItems = snapshot.windowSizePresetOptions.map { option in
+            let item = NSMenuItem(
+                title: option.title,
                 action: #selector(selectDrawerSizePresetFromMenu(_:)),
                 keyEquivalent: ""
             )
             item.target = self
-            item.representedObject = preset.rawValue
-            item.state = (activeSettingsStore?.drawerSizePreset == preset) ? .on : .off
+            if case let .selectDrawerSizePreset(preset) = option.action {
+                item.representedObject = preset.rawValue
+            }
+            item.state = option.isSelected ? .on : .off
             windowSizeSubmenu.addItem(item)
-            builtSizeItems.append(item)
+            return item
         }
         windowSizeSubmenu.addItem(.separator())
-        let customSizeTitle: String
-        if let settingsStore = activeSettingsStore, settingsStore.drawerSizePreset == .custom {
-            customSizeTitle = resolvedStrings.customWindowSizeActiveMenuItem(
-                width: settingsStore.customDrawerWidth,
-                height: settingsStore.customDrawerHeight
-            )
-        } else {
-            customSizeTitle = resolvedStrings.customWindowSizeMenuItem
-        }
         let customSizeItem = NSMenuItem(
-            title: customSizeTitle,
+            title: snapshot.customWindowSizeOption.title,
             action: #selector(promptCustomWindowSizeFromMenu),
             keyEquivalent: ""
         )
         customSizeItem.target = self
-        customSizeItem.state = (activeSettingsStore?.drawerSizePreset == .custom) ? .on : .off
+        customSizeItem.state = snapshot.customWindowSizeOption.isSelected ? .on : .off
         windowSizeSubmenu.addItem(customSizeItem)
-        windowSizeMenuItems = builtSizeItems
         customWindowSizeMenuItem = customSizeItem
         windowSizeItem.submenu = windowSizeSubmenu
         menu.addItem(windowSizeItem)
 
-        let displayItem = NSMenuItem(title: resolvedStrings.displayMenuTitle, action: nil, keyEquivalent: "")
-        let builtDisplaySubmenu = NSMenu(title: resolvedStrings.displayMenuTitle)
+        let displayItem = NSMenuItem(title: snapshot.displayTitle, action: nil, keyEquivalent: "")
+        let builtDisplaySubmenu = NSMenu(title: snapshot.displayTitle)
         builtDisplaySubmenu.delegate = self
         displaySubmenu = builtDisplaySubmenu
-        rebuildDisplaySubmenu(builtDisplaySubmenu, language: resolvedLanguage)
+        rebuildDisplaySubmenu(builtDisplaySubmenu, snapshot: snapshot)
         displayItem.submenu = builtDisplaySubmenu
         menu.addItem(displayItem)
 
-        let storageItem = NSMenuItem(title: resolvedStrings.storageLocationMenuTitle, action: nil, keyEquivalent: "")
-        let storageSubmenu = NSMenu(title: resolvedStrings.storageLocationMenuTitle)
+        let storageItem = NSMenuItem(title: snapshot.storageTitle, action: nil, keyEquivalent: "")
+        let storageSubmenu = NSMenu(title: snapshot.storageTitle)
         storageSubmenu.autoenablesItems = false
         storageSubmenu.delegate = self
-        let pathTitle = resolvedStrings.storageLocationPathHeader(activeNoteStore?.displayStoragePath ?? "")
+        let pathTitle = snapshot.storagePathHeader ?? resolvedStrings.storageLocationPathHeader("")
         let pathItem = NSMenuItem(title: pathTitle, action: nil, keyEquivalent: "")
         pathItem.isEnabled = false
         storageSubmenu.addItem(pathItem)
@@ -328,7 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         storageSubmenu.addItem(.separator())
 
         let revealStorageItem = NSMenuItem(
-            title: resolvedStrings.revealStorageInFinder,
+            title: snapshot.revealStorageOption.title,
             action: #selector(revealStorageLocationFromMenu),
             keyEquivalent: ""
         )
@@ -336,7 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         storageSubmenu.addItem(revealStorageItem)
 
         let changeStorageItem = NSMenuItem(
-            title: resolvedStrings.changeStorageLocation,
+            title: snapshot.changeStorageOption.title,
             action: #selector(chooseStorageLocationFromMenu),
             keyEquivalent: ""
         )
@@ -344,40 +333,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         storageSubmenu.addItem(changeStorageItem)
 
         let resetStorageItem = NSMenuItem(
-            title: resolvedStrings.resetStorageLocation,
+            title: snapshot.resetStorageOption.title,
             action: #selector(resetStorageLocationFromMenu),
             keyEquivalent: ""
         )
         resetStorageItem.target = self
-        resetStorageItem.isEnabled = activeNoteStore?.isUsingCustomStorageDirectory == true
+        resetStorageItem.isEnabled = snapshot.resetStorageOption.isEnabled
         storageSubmenu.addItem(resetStorageItem)
         resetStorageMenuItem = resetStorageItem
         storageItem.submenu = storageSubmenu
         menu.addItem(storageItem)
 
-        let languageItem = NSMenuItem(title: resolvedStrings.languageMenuTitle, action: nil, keyEquivalent: "")
-        let languageSubmenu = NSMenu(title: resolvedStrings.languageMenuTitle)
-        var builtLanguageItems: [NSMenuItem] = []
-        for option in AppLanguage.allCases {
+        let appearanceItem = NSMenuItem(title: snapshot.appearanceTitle, action: nil, keyEquivalent: "")
+        let appearanceSubmenu = NSMenu(title: snapshot.appearanceTitle)
+        appearanceSubmenu.delegate = self
+        appearanceMenuItems = snapshot.appearanceOptions.map { option in
             let item = NSMenuItem(
-                title: option.nativeDisplayName,
+                title: option.title,
+                action: #selector(selectAppearanceModeFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            if case let .selectAppearanceMode(mode) = option.action {
+                item.representedObject = mode.rawValue
+            }
+            item.state = option.isSelected ? .on : .off
+            appearanceSubmenu.addItem(item)
+            return item
+        }
+        appearanceItem.submenu = appearanceSubmenu
+        menu.addItem(appearanceItem)
+
+        let fontItem = NSMenuItem(title: snapshot.fontTitle, action: nil, keyEquivalent: "")
+        let fontSubmenu = NSMenu(title: snapshot.fontTitle)
+        fontSubmenu.delegate = self
+        fontMenuItems = snapshot.fontOptions.map { option in
+            let item = NSMenuItem(
+                title: option.title,
+                action: #selector(selectEditorFontStyleFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            if case let .selectEditorFontStyle(style) = option.action {
+                item.representedObject = style.rawValue
+            }
+            item.state = option.isSelected ? .on : .off
+            fontSubmenu.addItem(item)
+            return item
+        }
+        fontItem.submenu = fontSubmenu
+        menu.addItem(fontItem)
+
+        let languageItem = NSMenuItem(title: snapshot.languageTitle, action: nil, keyEquivalent: "")
+        let languageSubmenu = NSMenu(title: snapshot.languageTitle)
+        languageSubmenu.delegate = self
+        languageMenuItems = snapshot.languageOptions.map { option in
+            let item = NSMenuItem(
+                title: option.title,
                 action: #selector(selectLanguageFromMenu(_:)),
                 keyEquivalent: ""
             )
             item.target = self
-            item.representedObject = option.rawValue
-            item.state = (option == resolvedLanguage) ? .on : .off
+            if case let .selectLanguage(lang) = option.action {
+                item.representedObject = lang.rawValue
+            }
+            item.state = option.isSelected ? .on : .off
             languageSubmenu.addItem(item)
-            builtLanguageItems.append(item)
+            return item
         }
-        languageMenuItems = builtLanguageItems
         languageItem.submenu = languageSubmenu
         menu.addItem(languageItem)
 
         menu.addItem(.separator())
 
+        let setup = NSMenuItem(title: resolvedStrings.permissionSetup, action: #selector(showPermissionSetup), keyEquivalent: "")
+        setup.target = self
+        menu.addItem(setup)
+
+        let launchItem = NSMenuItem(
+            title: snapshot.launchAtLoginOption.title,
+            action: #selector(toggleLaunchAtLogin),
+            keyEquivalent: ""
+        )
+        launchItem.target = self
+        launchItem.state = snapshot.launchAtLoginOption.isSelected ? .on : .off
+        menu.addItem(launchItem)
+        launchAtLoginMenuItem = launchItem
+
+        let installCLIItem = NSMenuItem(
+            title: snapshot.installCLIOption.title,
+            action: #selector(installCLICommandFromMenu),
+            keyEquivalent: ""
+        )
+        installCLIItem.target = self
+        menu.addItem(installCLIItem)
+
+        let copySkillPromptItem = NSMenuItem(
+            title: snapshot.copyAgentSkillOption.title,
+            action: #selector(copyAgentSkillPromptFromMenu),
+            keyEquivalent: ""
+        )
+        copySkillPromptItem.target = self
+        menu.addItem(copySkillPromptItem)
+
+        menu.addItem(.separator())
+
         let quitItem = NSMenuItem(
-            title: resolvedStrings.quitNotchNotes,
+            title: snapshot.quitOption.title,
             action: #selector(quit),
             keyEquivalent: "q"
         )
@@ -391,79 +453,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if let launchAtLoginMenuItem,
            menu === statusContextMenu || menu.items.contains(where: { $0 === launchAtLoginMenuItem }) {
             activeSettingsStore?.refreshLaunchAtLoginState()
-            launchAtLoginMenuItem.state = (activeSettingsStore?.isLaunchAtLoginEnabled == true) ? .on : .off
         }
 
-        if let settingsStore = activeSettingsStore {
-            let resolvedStrings = AppStrings(language: settingsStore.language)
-            for item in windowSizeMenuItems {
-                if let rawValue = item.representedObject as? String,
-                   let preset = DrawerSizePreset(rawValue: rawValue) {
-                    item.state = (settingsStore.drawerSizePreset == preset) ? .on : .off
-                }
-            }
-            if let customWindowSizeMenuItem {
-                customWindowSizeMenuItem.state = (settingsStore.drawerSizePreset == .custom) ? .on : .off
-                customWindowSizeMenuItem.title = settingsStore.drawerSizePreset == .custom
-                    ? resolvedStrings.customWindowSizeActiveMenuItem(
-                        width: settingsStore.customDrawerWidth,
-                        height: settingsStore.customDrawerHeight
-                    )
-                    : resolvedStrings.customWindowSizeMenuItem
-            }
+        let resolvedLanguage = currentLanguage
+        let snapshot = SettingsMenuModel.snapshot(
+            settingsStore: activeSettingsStore,
+            noteStore: activeNoteStore,
+            language: resolvedLanguage
+        )
+
+        if let launchAtLoginMenuItem,
+           menu === statusContextMenu || menu.items.contains(where: { $0 === launchAtLoginMenuItem }) {
+            launchAtLoginMenuItem.state = snapshot.launchAtLoginOption.isSelected ? .on : .off
+        }
+
+        for (item, option) in zip(triggerMenuItems, snapshot.triggerOptions) {
+            item.state = option.isSelected ? .on : .off
+        }
+
+        for (item, option) in zip(windowSizeMenuItems, snapshot.windowSizePresetOptions) {
+            item.state = option.isSelected ? .on : .off
+        }
+        if let customWindowSizeMenuItem {
+            customWindowSizeMenuItem.state = snapshot.customWindowSizeOption.isSelected ? .on : .off
+            customWindowSizeMenuItem.title = snapshot.customWindowSizeOption.title
         }
 
         if let displaySubmenu, menu === displaySubmenu || menu === statusContextMenu {
-            rebuildDisplaySubmenu(displaySubmenu, language: currentLanguage)
+            rebuildDisplaySubmenu(displaySubmenu, snapshot: snapshot)
         }
 
-        if let noteStore = activeNoteStore {
-            let resolvedStrings = strings
-            storagePathMenuItem?.title = resolvedStrings.storageLocationPathHeader(noteStore.displayStoragePath)
-            resetStorageMenuItem?.isEnabled = noteStore.isUsingCustomStorageDirectory
+        if activeNoteStore != nil {
+            storagePathMenuItem?.title = snapshot.storagePathHeader ?? strings.storageLocationPathHeader("")
+            resetStorageMenuItem?.isEnabled = snapshot.resetStorageOption.isEnabled
         }
 
-        for item in languageMenuItems {
-            if let rawValue = item.representedObject as? String,
-               let itemLanguage = AppLanguage(rawValue: rawValue) {
-                item.state = (itemLanguage == currentLanguage) ? .on : .off
-            }
+        for (item, option) in zip(appearanceMenuItems, snapshot.appearanceOptions) {
+            item.state = option.isSelected ? .on : .off
+        }
+
+        for (item, option) in zip(fontMenuItems, snapshot.fontOptions) {
+            item.state = option.isSelected ? .on : .off
+        }
+
+        for (item, option) in zip(languageMenuItems, snapshot.languageOptions) {
+            item.state = option.isSelected ? .on : .off
         }
     }
 
-    private func rebuildDisplaySubmenu(_ submenu: NSMenu, language: AppLanguage) {
+    private func rebuildDisplaySubmenu(_ submenu: NSMenu, snapshot: SettingsMenuSnapshot) {
         submenu.removeAllItems()
-        let resolvedStrings = AppStrings(language: language)
-        let currentSelection = activeSettingsStore?.displaySelection ?? .followPointer
-
-        let autoItem = NSMenuItem(
-            title: resolvedStrings.automaticDisplay,
-            action: #selector(selectDisplayFromMenu(_:)),
-            keyEquivalent: ""
-        )
-        autoItem.target = self
-        autoItem.representedObject = nil
-        autoItem.state = (currentSelection == .followPointer) ? .on : .off
-        submenu.addItem(autoItem)
-
-        let options = NotchGeometry.displayOptions(language: language)
-        for display in options {
+        for option in snapshot.displayOptions {
             let item = NSMenuItem(
-                title: display.name,
+                title: option.title,
                 action: #selector(selectDisplayFromMenu(_:)),
                 keyEquivalent: ""
             )
             item.target = self
-            item.representedObject = NSNumber(value: display.id)
-            item.state = (currentSelection == .fixed(display.id)) ? .on : .off
+            if case let .selectDisplay(.fixed(displayID)) = option.action {
+                item.representedObject = NSNumber(value: displayID)
+            } else {
+                item.representedObject = nil
+            }
+            item.state = option.isSelected ? .on : .off
             submenu.addItem(item)
         }
 
-        if case let .fixed(pinnedID) = currentSelection,
-           !options.contains(where: { $0.id == pinnedID }) {
+        if let disconnectedTitle = snapshot.disconnectedDisplayTitle {
             submenu.addItem(.separator())
             let disconnectedItem = NSMenuItem(
-                title: resolvedStrings.disconnectedDisplay,
+                title: disconnectedTitle,
                 action: nil,
                 keyEquivalent: ""
             )
@@ -516,40 +575,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         editMenu.addItem(.separator())
 
-        editMenu.addItem(markdownCommandItem(command: .bold, keyEquivalent: "b", strings: resolvedStrings))
-        editMenu.addItem(markdownCommandItem(command: .italic, keyEquivalent: "i", strings: resolvedStrings))
-        editMenu.addItem(markdownCommandItem(
-            command: .strikethrough,
-            keyEquivalent: "x",
-            modifiers: [.command, .shift],
-            strings: resolvedStrings
-        ))
-        editMenu.addItem(markdownCommandItem(command: .inlineCode, keyEquivalent: "e", strings: resolvedStrings))
-        editMenu.addItem(markdownCommandItem(command: .link, keyEquivalent: "k", strings: resolvedStrings))
-        editMenu.addItem(markdownCommandItem(
-            command: .quote,
-            keyEquivalent: "'",
-            modifiers: [.command, .shift],
-            strings: resolvedStrings
-        ))
-        editMenu.addItem(markdownCommandItem(
-            command: .unorderedList,
-            keyEquivalent: "u",
-            modifiers: [.command, .shift],
-            strings: resolvedStrings
-        ))
-        editMenu.addItem(markdownCommandItem(
-            command: .orderedList,
-            keyEquivalent: "o",
-            modifiers: [.command, .shift],
-            strings: resolvedStrings
-        ))
-        editMenu.addItem(markdownCommandItem(
-            command: .todoList,
-            keyEquivalent: "l",
-            modifiers: [.command, .shift],
-            strings: resolvedStrings
-        ))
+        for command in MarkdownCommand.allCases {
+            editMenu.addItem(markdownCommandItem(command: command, strings: resolvedStrings))
+        }
 
         let headingMenuItem = NSMenuItem(title: resolvedStrings.headingMenu, action: nil, keyEquivalent: "")
         let headingMenu = NSMenu(title: resolvedStrings.headingMenu)
@@ -596,16 +624,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func markdownCommandItem(
         command: MarkdownCommand,
-        keyEquivalent: String,
-        modifiers: NSEvent.ModifierFlags = [.command],
         strings: AppStrings
     ) -> NSMenuItem {
         let item = NSMenuItem(
             title: strings.markdownCommandTitle(command),
             action: #selector(performMarkdownCommandShortcut(_:)),
-            keyEquivalent: keyEquivalent
+            keyEquivalent: command.shortcutKeyEquivalent
         )
-        item.keyEquivalentModifierMask = modifiers
+        item.keyEquivalentModifierMask = command.shortcutModifiers
         item.representedObject = command.id
         item.target = self
         return item
@@ -682,75 +708,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         panelController?.collapse(animated: true, returnFocus: true)
     }
 
-    @objc func selectLanguageFromMenu(_ sender: NSMenuItem) {
+    @objc func selectTriggerModeFromMenu(_ sender: NSMenuItem) {
         guard let rawValue = sender.representedObject as? String,
-              let language = AppLanguage(rawValue: rawValue),
-              let settingsStore = activeSettingsStore else {
+              let mode = TriggerMode(rawValue: rawValue) else {
             return
         }
-        settingsStore.language = language
+        performSharedSettingsAction(.selectTriggerMode(mode))
+    }
+
+    @objc func selectAppearanceModeFromMenu(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let mode = AppearanceMode(rawValue: rawValue) else {
+            return
+        }
+        performSharedSettingsAction(.selectAppearanceMode(mode))
+    }
+
+    @objc func selectEditorFontStyleFromMenu(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let style = EditorFontStyle(rawValue: rawValue) else {
+            return
+        }
+        performSharedSettingsAction(.selectEditorFontStyle(style))
+    }
+
+    @objc func selectLanguageFromMenu(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let language = AppLanguage(rawValue: rawValue) else {
+            return
+        }
+        performSharedSettingsAction(.selectLanguage(language))
         refreshLocalizedUI()
     }
 
     @objc func selectDrawerSizePresetFromMenu(_ sender: NSMenuItem) {
         guard let rawValue = sender.representedObject as? String,
-              let preset = DrawerSizePreset(rawValue: rawValue),
-              let settingsStore = activeSettingsStore else {
+              let preset = DrawerSizePreset(rawValue: rawValue) else {
             return
         }
-        settingsStore.drawerSizePreset = preset
+        performSharedSettingsAction(.selectDrawerSizePreset(preset))
     }
 
     @objc func promptCustomWindowSizeFromMenu() {
-        guard let settingsStore = activeSettingsStore else { return }
-        SettingsDialogCoordinator.promptCustomWindowSize(
-            settingsStore: settingsStore,
-            currentExpandedSize: panelController?.currentExpandedSize,
-            workspaceState: panelController?.workspaceState
-        )
+        performSharedSettingsAction(.promptCustomWindowSize)
     }
 
     @objc func selectDisplayFromMenu(_ sender: NSMenuItem) {
-        guard let settingsStore = activeSettingsStore else { return }
+        let selection: DisplaySelection
         if let number = sender.representedObject as? NSNumber {
-            settingsStore.displaySelection = .fixed(CGDirectDisplayID(number.uint32Value))
+            selection = .fixed(CGDirectDisplayID(number.uint32Value))
         } else {
-            settingsStore.displaySelection = .followPointer
+            selection = .followPointer
         }
+        performSharedSettingsAction(.selectDisplay(selection))
     }
 
     @objc func revealStorageLocationFromMenu() {
-        guard let noteStore = activeNoteStore else { return }
-        SettingsDialogCoordinator.revealStorageLocation(in: noteStore)
+        performSharedSettingsAction(.revealStorageLocation)
     }
 
     @objc func chooseStorageLocationFromMenu() {
-        guard let noteStore = activeNoteStore,
-              let settingsStore = activeSettingsStore else {
-            return
-        }
-        SettingsDialogCoordinator.chooseStorageLocation(
-            store: noteStore,
-            settingsStore: settingsStore,
-            workspaceState: panelController?.workspaceState
-        )
+        performSharedSettingsAction(.chooseStorageLocation)
     }
 
     @objc func resetStorageLocationFromMenu() {
-        guard let noteStore = activeNoteStore,
-              let settingsStore = activeSettingsStore else {
-            return
-        }
-        SettingsDialogCoordinator.resetStorageLocation(
-            store: noteStore,
-            settingsStore: settingsStore,
-            workspaceState: panelController?.workspaceState
-        )
+        performSharedSettingsAction(.resetStorageLocation)
     }
 
     @objc func toggleLaunchAtLogin() {
         guard let settingsStore = activeSettingsStore else { return }
-        settingsStore.toggleLaunchAtLogin()
+        performSharedSettingsAction(.toggleLaunchAtLogin)
         launchAtLoginMenuItem?.state = settingsStore.isLaunchAtLoginEnabled ? .on : .off
 
         if panelController?.isExpanded != true,
@@ -777,43 +804,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @discardableResult
     func copyAgentSkillPrompt(to pasteboard: NSPasteboard = .general) -> String {
-        let prompt = AgentSkillSetup.installPrompt(isChinese: currentLanguage == .chinese)
-        pasteboard.clearContents()
-        pasteboard.setString(prompt, forType: .string)
-        return prompt
+        _ = SettingsMenuModel.perform(
+            .copyAgentSkillPrompt,
+            settingsStore: activeSettingsStore,
+            noteStore: activeNoteStore,
+            pasteboard: pasteboard
+        )
+        return pasteboard.string(forType: .string) ?? ""
     }
 
     @objc func copyAgentSkillPromptFromMenu() {
-        copyAgentSkillPrompt(to: .general)
-        guard settingsStoreOverrideForTesting == nil else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = strings.agentSkillPromptCopiedTitle
-        alert.informativeText = strings.agentSkillPromptCopiedMessage
-        alert.addButton(withTitle: strings.ok)
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        let alertContent = performSharedSettingsAction(.copyAgentSkillPrompt)
+        presentMenuAlertIfNeeded(alertContent)
     }
 
     @objc func installCLICommandFromMenu() {
-        let title: String
-        let message: String
-        let style: NSAlert.Style
-        do {
-            let result = try CLIInstaller.install()
-            style = .informational
-            title = strings.cliInstalledTitle
-            message = strings.cliInstallSuccessMessage(for: result)
-        } catch {
-            style = .warning
-            title = strings.couldNotInstallCLITitle
-            message = strings.cliInstallErrorMessage(for: error)
-        }
-        guard settingsStoreOverrideForTesting == nil else { return }
+        let alertContent = performSharedSettingsAction(.installCLICommand)
+        presentMenuAlertIfNeeded(alertContent)
+    }
+
+    @discardableResult
+    private func performSharedSettingsAction(_ action: SettingsMenuAction) -> SettingsMenuAlertContent? {
+        SettingsMenuModel.perform(
+            action,
+            settingsStore: activeSettingsStore,
+            noteStore: activeNoteStore,
+            workspaceState: panelController?.workspaceState,
+            currentExpandedSize: panelController?.currentExpandedSize
+        )
+    }
+
+    private func presentMenuAlertIfNeeded(_ content: SettingsMenuAlertContent?) {
+        guard settingsStoreOverrideForTesting == nil, let content else { return }
         let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = message
+        alert.alertStyle = content.style
+        alert.messageText = content.title
+        alert.informativeText = content.message
         alert.addButton(withTitle: strings.ok)
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
