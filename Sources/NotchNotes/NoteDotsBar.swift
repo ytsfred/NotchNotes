@@ -273,17 +273,35 @@ struct NoteDotsTopBar: View {
         .accessibilityElement(children: .contain)
     }
 
+    static func resolvedDotFill(
+        isCurrent: Bool,
+        isGoalDot: Bool,
+        isHovered: Bool,
+        isActiveInteraction: Bool,
+        palette: NotchVisualPalette
+    ) -> Color {
+        if isCurrent {
+            if isActiveInteraction {
+                return palette.accent
+            }
+            return isGoalDot ? palette.todayGold : palette.capsuleFill
+        } else if isGoalDot {
+            return isHovered ? palette.goalDotHoverFill : palette.goalDotFill
+        } else {
+            return isHovered ? palette.dotHoverFill : palette.dotFill
+        }
+    }
+
     private func dotView(_ dot: NoteDotsLayout.Dot, barHovered: Bool, hoveredIndex: Int?) -> some View {
         let size = dot.visibleSize(hovered: barHovered)
         let isGoalDot = hasGoalFirstDot && dot.index == 0
-        let fill: Color
-        if dot.isCurrent {
-            fill = (isPressed || isWindowDragging || isSnapTargeted) ? palette.accent : palette.capsuleFill
-        } else if isGoalDot {
-            fill = hoveredIndex == dot.index ? palette.goalDotHoverFill : palette.goalDotFill
-        } else {
-            fill = hoveredIndex == dot.index ? palette.dotHoverFill : palette.dotFill
-        }
+        let fill = Self.resolvedDotFill(
+            isCurrent: dot.isCurrent,
+            isGoalDot: isGoalDot,
+            isHovered: hoveredIndex == dot.index,
+            isActiveInteraction: isPressed || isWindowDragging || isSnapTargeted,
+            palette: palette
+        )
         let title = titles.indices.contains(dot.index) ? titles[dot.index] : ""
         let a11yLabel = isGoalDot
             ? strings.todayDotAccessibility(title, count: ids.count)

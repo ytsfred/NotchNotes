@@ -150,49 +150,23 @@ struct TodayPageLiveVerifyTests {
                 try captureWindow(controller.drawerPanel, to: outDir.appendingPathComponent("02-long-wrap-\(tag).png"))
             }
 
-            // 3 & 4. 撕到一半两张 (t = 0.48s peel & t = 0.72s falling mid-way) + 5. 补上来之后
+            // 3 & 4. 撕到一半两张 (t = 0.48s peel & t = 0.86s falling) + 5. 补上来之后
+            // Uses the real GoalPageView trigger so live heroRootFrame & holdingHeroSlotHeight are exercised!
             try withRealPanel(mode: mode, seed: { gs in
                 _ = gs.appendTodo(text: "改完首页原型")
                 _ = gs.appendTodo(text: "给长文想三个标题")
                 _ = gs.appendTodo(text: "预约女儿的体检")
-            }) { controller, gs in
-                let hero = try #require(gs.heroTodo)
+            }) { controller, _ in
                 let coord = controller.drawerState.todayAnimationCoordinator
-                let metrics = TodayLayoutMetrics(size: controller.drawerPanel.frame.size, hasDoneItems: false)
-                let heroFont = EditorFontResolver.resolveGoalTitleNSFont(size: metrics.heroFontSize)
-                let heroAvail = metrics.heroTextWidth(for: controller.drawerPanel.frame.width)
-                let textWidth = ceil(
-                    (hero.text as NSString).boundingRect(
-                        with: NSSize(width: heroAvail, height: .greatestFiniteMagnitude),
-                        options: [.usesLineFragmentOrigin, .usesFontLeading],
-                        attributes: [.font: heroFont]
-                    ).width
-                )
-                let contentWidth = min(metrics.heroRingSize + metrics.heroGap + textWidth + 2, metrics.heroRingSize + metrics.heroGap + heroAvail)
-                let snap = TodayHeroTearSnapshot(
-                    originInRoot: CGPoint(x: metrics.horizontalPadding, y: metrics.topPadding),
-                    contentWidth: contentWidth,
-                    contentHeight: metrics.heroLineHeight + 19,
-                    underlineWidth: min(textWidth + 2, heroAvail),
-                    ringSize: metrics.heroRingSize,
-                    ringTopOffset: metrics.heroRingTopOffset,
-                    gap: metrics.heroGap,
-                    font: heroFont,
-                    lineHeight: metrics.heroLineHeight
-                )
-
-                // Pin elapsed to 0.48s (peeling from left on paper slip)
                 coord.pinnedElapsedForTesting = 0.48
-                coord.completeHero(item: hero, in: gs, reduceMotion: false, snapshot: snap)
-                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                #expect(controller.drawerState.triggerTodayHeroCompleteForTesting?() == true)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.18))
                 try captureWindow(controller.drawerPanel, to: outDir.appendingPathComponent("03-tear-mid1-\(tag).png"))
 
-                // Pin elapsed to 0.86s (falling mid-way over lower half — verify NO inner rect clipping!)
                 coord.pinnedElapsedForTesting = 0.86
-                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.18))
                 try captureWindow(controller.drawerPanel, to: outDir.appendingPathComponent("04-tear-mid2-\(tag).png"))
 
-                // Release animation to settle -> 5. 补上来之后
                 coord.pinnedElapsedForTesting = nil
                 coord.cancelAllAnimations()
                 RunLoop.current.run(until: Date().addingTimeInterval(0.18))
@@ -224,7 +198,7 @@ struct TodayPageLiveVerifyTests {
             }
         }
 
-        // Extra layout verification captures: Small, Large, Floating, Right-Edge, No-Notch
+        // Extra layout verification captures: Small (dark & light), Large, Floating (dark & light), Right-Edge, No-Notch, 12-todos (auto-grow & scrolled cap)
         let extraSeed: (GoalStore) -> Void = { gs in
             _ = gs.appendTodo(text: "改完首页原型")
             _ = gs.appendTodo(text: "给长文想三个标题")
@@ -233,17 +207,73 @@ struct TodayPageLiveVerifyTests {
         try withRealPanel(mode: .dark, sizePreset: .small, seed: extraSeed) { c, _ in
             try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("09-size-small-dark.png"))
         }
+        try withRealPanel(mode: .light, sizePreset: .small, seed: extraSeed) { c, _ in
+            try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("09-size-small-light.png"))
+        }
         try withRealPanel(mode: .light, sizePreset: .large, seed: extraSeed) { c, _ in
             try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("10-size-large-light.png"))
         }
         try withRealPanel(mode: .dark, placement: "floating", seed: extraSeed) { c, _ in
             try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("11-floating-dark.png"))
         }
+        try withRealPanel(mode: .light, placement: "floating", seed: extraSeed) { c, _ in
+            try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("11-floating-light.png"))
+        }
         try withRealPanel(mode: .light, placement: "rightEdge", seed: extraSeed) { c, _ in
             try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("12-right-edge-light.png"))
         }
         try withRealPanel(mode: .dark, hasPhysicalNotch: false, seed: extraSeed) { c, _ in
             try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("13-no-notch-dark.png"))
+        }
+
+        // 14. 12 todos auto-grow (dark & light) + 15. 12 todos on height-capped floating window scrolled to 「再加一件」
+        let twelveSeed: (GoalStore) -> Void = { gs in
+            let titles = [
+                "改完首页原型",
+                "给长文想三个标题",
+                "预约女儿的体检",
+                "核对新版待办页行距与金线",
+                "回完读者私信与评论",
+                "整理本周发布排期",
+                "给封面挑两版铜版画插画",
+                "确认周五晚饭餐厅",
+                "备份本地素材目录",
+                "更新个人简介链接",
+                "准备下周选题草稿",
+                "复盘昨晚数据曲线"
+            ]
+            for title in titles {
+                _ = gs.appendTodo(text: title)
+            }
+        }
+        try withRealPanel(mode: .dark, seed: twelveSeed) { c, _ in
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("14-twelve-todos-dark.png"))
+        }
+        try withRealPanel(mode: .light, seed: twelveSeed) { c, _ in
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("14-twelve-todos-light.png"))
+        }
+        try withRealPanel(mode: .dark, placement: "floating", seed: { gs in
+            for i in 1...10 {
+                _ = gs.appendTodo(text: "第 \(i) 件待办事项")
+            }
+        }) { c, gs in
+            // Cap floating panel height to 340pt to simulate hitting scroll ceiling, then append 2 more items
+            // so ScrollView auto-scrolls 「再加一件」 cleanly into view with bottom fade!
+            var frame = c.drawerPanel.frame
+            frame.size = NSSize(width: 480, height: 340)
+            c.drawerState.hasManualFloatingHeight = true
+            c.drawerState.floatingSize = frame.size
+            c.drawerPanel.isProgrammaticResize = true
+            c.drawerPanel.setFrame(frame, display: true)
+            c.drawerPanel.isProgrammaticResize = false
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            _ = gs.appendTodo(text: "第 11 件连续回车加入")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.10))
+            _ = gs.appendTodo(text: "第 12 件自动滚到可见")
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            try captureWindow(c.drawerPanel, to: outDir.appendingPathComponent("15-twelve-todos-scrolled-cap-dark.png"))
         }
 
         // Measure REAL-SCREEN live tear animation FPS & dropped frames!

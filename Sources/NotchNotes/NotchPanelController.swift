@@ -1366,6 +1366,8 @@ final class NotchPanelController: NSObject {
         }
         if !drawerState.isShowingGoalPage {
             editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+        } else {
+            updateAutoGrowHeight(allowShrink: false, animated: false, ensureCaretVisible: false)
         }
         if activate {
             activateEditor()
@@ -2206,6 +2208,8 @@ final class NotchPanelController: NSObject {
         hostingView?.layoutSubtreeIfNeeded()
         if !drawerState.isShowingGoalPage {
             editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+        } else {
+            updateAutoGrowHeight(allowShrink: false, animated: false, ensureCaretVisible: false)
         }
 
         if animated && shouldAnimateRightEdgeMotion {
@@ -3431,22 +3435,50 @@ final class NotchPanelController: NSObject {
     }
 
     private func estimatedGoalPageContentHeight(containerWidth: CGFloat) -> CGFloat {
+        if let measured = drawerState.todayMeasuredContentHeight,
+           measured > 20,
+           abs(drawerPanel.frame.width - containerWidth) <= 2 {
+            return measured
+        }
+        let metrics = TodayLayoutMetrics(
+            size: CGSize(width: containerWidth, height: 408),
+            hasDoneItems: goalStore.hasDoneTodos
+        )
         let undone = goalStore.undoneTodos
         guard let hero = undone.first else {
             return goalStore.hasDoneTodos ? 220 : 120
         }
-        let heroUsableWidth = max(140, containerWidth - 94)
-        let heroCharsPerLine = max(8, Int(heroUsableWidth / 33.0))
-        let heroLines = max(1, Int(ceil(Double(max(1, hero.text.count)) / Double(heroCharsPerLine))))
-        let heroHeight = CGFloat(heroLines) * 45 + 16
-        let restUsableWidth = max(140, containerWidth - 92)
-        let restCharsPerLine = max(12, Int(restUsableWidth / 17.0))
-        let restHeight = undone.dropFirst().reduce(CGFloat(0)) { partial, item in
-            let lines = max(1, Int(ceil(Double(max(1, item.text.count)) / Double(restCharsPerLine))))
-            return partial + CGFloat(lines) * 24 + 11
+        let heroFont = EditorFontResolver.resolveGoalTitleNSFont(size: metrics.heroFontSize)
+        let heroAvail = metrics.heroTextWidth(for: containerWidth)
+        let heroPara = NSMutableParagraphStyle()
+        heroPara.minimumLineHeight = metrics.heroLineHeight
+        heroPara.maximumLineHeight = metrics.heroLineHeight
+        heroPara.lineBreakMode = .byWordWrapping
+        let heroRect = (hero.text as NSString).boundingRect(
+            with: NSSize(width: heroAvail, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: heroFont, .paragraphStyle: heroPara]
+        )
+        let heroBlockHeight = max(metrics.heroLineHeight, ceil(heroRect.height)) + 2 + 11
+
+        let restFont = settingsStore.editorFontStyle == .handwritten
+            ? EditorFontResolver.resolveGoalTitleNSFont(size: metrics.restFontSize)
+            : NSFont.systemFont(ofSize: max(14.5, metrics.restFontSize - 1.5), weight: .regular)
+        let restAvail = metrics.restTextWidth(for: containerWidth)
+        let restPara = NSMutableParagraphStyle()
+        restPara.minimumLineHeight = metrics.restLineHeight
+        restPara.maximumLineHeight = metrics.restLineHeight
+        restPara.lineBreakMode = .byWordWrapping
+        let restRowsHeight = undone.dropFirst().reduce(CGFloat(0)) { partial, item in
+            let rect = (item.text as NSString).boundingRect(
+                with: NSSize(width: restAvail, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: restFont, .paragraphStyle: restPara]
+            )
+            return partial + max(metrics.restLineHeight, ceil(rect.height)) + metrics.restRowSpacing
         }
-        let footerReserve: CGFloat = goalStore.hasDoneTodos ? 44 : 16
-        return heroHeight + 22 + restHeight + 36 + footerReserve
+        let addRowHeight = metrics.restLineHeight
+        return metrics.topPadding + heroBlockHeight + metrics.restTopMargin + restRowsHeight + addRowHeight + metrics.footerReservedHeight
     }
 
     private func estimatedTextHeight(for text: String, containerWidth: CGFloat) -> CGFloat {
@@ -3534,6 +3566,33 @@ final class NotchPanelController: NSObject {
                 }
             }
             .store(in: &settingsCancellables)
+
+        goalStore.$todos
+            .dropFirst()
+            .sink { [weak self] _ in
+                guard let self, self.isExpanded, self.drawerState.isShowingGoalPage else { return }
+                let allowShrink = !self.drawerState.todayAnimationCoordinator.isHoldingHeroSlot
+                self.scheduleAutoGrow(allowShrink: allowShrink, ensureCaretVisible: false)
+            }
+            .store(in: &settingsCancellables)
+
+        drawerState.$isShowingGoalPage
+            .dropFirst()
+            .sink { [weak self] showingToday in
+                guard let self, self.isExpanded else { return }
+                if showingToday {
+                    self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
+                } else if self.isPinned || self.drawerState.dockedHeight != nil {
+                    self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
+                }
+            }
+            .store(in: &settingsCancellables)
+
+        drawerState.onTodayContentHeightChanged = { [weak self] in
+            guard let self, self.isExpanded, self.drawerState.isShowingGoalPage else { return }
+            let allowShrink = !self.drawerState.todayAnimationCoordinator.isHoldingHeroSlot
+            self.scheduleAutoGrow(allowShrink: allowShrink, ensureCaretVisible: false)
+        }
     }
 
     private func handleFloatingUserResize(to newSize: NSSize) {

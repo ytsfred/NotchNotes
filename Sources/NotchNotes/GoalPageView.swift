@@ -72,17 +72,17 @@ struct TodayLayoutMetrics: Equatable {
         self.heroFontSize = compact ? 27 : 33
         self.heroLineHeight = ceil((compact ? 27.0 : 33.0) * 1.36)
         self.heroRingSize = compact ? 23 : 26
-        self.heroRingTopOffset = compact ? 7 : 10
+        self.heroRingTopOffset = compact ? 7 : 9.5
         self.heroGap = compact ? 13 : 15
-        self.restTopMargin = compact ? 18 : 22
+        self.restTopMargin = compact ? 16 : 20
         // Optical alignment: hero ring center = 13 (compact 11.5); small ring = 19 -> leading offset ~3pt
         self.restLeadingOffset = compact ? 2 : 3
         self.restRowSpacing = 11
         self.restFontSize = compact ? 16 : 17
-        self.restLineHeight = ceil((compact ? 16.0 : 17.0) * 1.4)
+        self.restLineHeight = compact ? 22 : 24
         self.restRingSize = 19
         self.restGap = compact ? 15 : 18
-        self.footerReservedHeight = hasDoneItems ? 36 : 12
+        self.footerReservedHeight = hasDoneItems ? 44 : 24
     }
 
     func heroTextWidth(for containerWidth: CGFloat) -> CGFloat {
@@ -129,6 +129,14 @@ private struct TodayHeroRootFramePreferenceKey: PreferenceKey {
     }
 }
 
+private struct TodayListContentHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
 struct GoalPageView: View {
     @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
@@ -158,6 +166,8 @@ struct GoalPageView: View {
     @State private var isFooterHovered = false
     @State private var heroMeasuredWidth: CGFloat = 0
     @State private var heroRootFrame: CGRect = .zero
+    @State private var listContentHeight: CGFloat = 0
+    @State private var addRowScrollToken = 0
 
     // Drag-to-reorder state
     @State private var rowFrames: [UUID: CGRect] = [:]
@@ -211,6 +221,24 @@ struct GoalPageView: View {
                     .allowsHitTesting(false)
             }
 
+            // Soft bottom fade when content overflows and scrolls, preventing hard half-glyph slicing.
+            if listContentHeight > size.height - 2 {
+                let fadeHeight: CGFloat = done.isEmpty ? 26 : 44
+                LinearGradient(
+                    stops: [
+                        .init(color: palette.surfaceBottom.opacity(0), location: 0.0),
+                        .init(color: palette.surfaceBottom.opacity(0.85), location: 0.58),
+                        .init(color: palette.surfaceBottom, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(width: size.width, height: fadeHeight)
+                .frame(width: size.width, height: size.height, alignment: .bottom)
+                .allowsHitTesting(false)
+                .zIndex(1.5)
+            }
+
             if !done.isEmpty {
                 completedFooterButton(doneCount: done.count, metrics: currentMetrics)
                     .frame(width: size.width, height: size.height, alignment: .bottomLeading)
@@ -252,11 +280,19 @@ struct GoalPageView: View {
                     handlePendingFocusRequestIfNeeded()
                 }
             )
+            drawerState.triggerTodayHeroCompleteForTesting = {
+                guard let hero = goalStore.heroTodo else { return false }
+                let m = TodayLayoutMetrics(size: size, hasDoneItems: goalStore.hasDoneTodos)
+                editController.commitPendingEdits(excludingTodoID: hero.id)
+                triggerHeroCompletion(hero: hero, metrics: m, heroAvailWidth: m.heroTextWidth(for: size.width))
+                return true
+            }
             handlePendingFocusRequestIfNeeded()
         }
         .onDisappear {
             editController.commitPendingEdits()
             animationCoordinator.cancelAllAnimations()
+            drawerState.triggerTodayHeroCompleteForTesting = nil
             drawerState.unregisterTodayEditHandlers(owner: editController)
         }
         .onChange(of: drawerState.goalFocusRequestID) { _, _ in
@@ -284,20 +320,17 @@ struct GoalPageView: View {
         let restAvailWidth = metrics.restTextWidth(for: size.width)
         let canReorder = !isHoldingHero && undone.count > 1
 
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 0) {
-                if isHoldingHero {
-                    Color.clear
-                        .frame(height: max(54, animationCoordinator.holdingHeroSlotHeight))
-                        .allowsHitTesting(false)
-                } else if let hero {
-                    let activePromo = animationCoordinator.activeHeroPromotion?.todoID == hero.id
-                        ? animationCoordinator.activeHeroPromotion
-                        : nil
-                    VStack(alignment: .leading, spacing: 0) {
-                        dropIndicatorBar(visible: draggingTodoID != nil && draggingTodoID != hero.id && dragTargetIndex == 0)
-                            .padding(.bottom, 6)
-
+        ScrollViewReader { scrollProxy in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if isHoldingHero {
+                        Color.clear
+                            .frame(height: max(1, animationCoordinator.holdingHeroSlotHeight))
+                            .allowsHitTesting(false)
+                    } else if let hero {
+                        let activePromo = animationCoordinator.activeHeroPromotion?.todoID == hero.id
+                            ? animationCoordinator.activeHeroPromotion
+                            : nil
                         TodayHeroRowView(
                             item: hero,
                             font: heroFont,
@@ -333,6 +366,10 @@ struct GoalPageView: View {
                             },
                             measuredTextWidth: $heroMeasuredWidth
                         )
+                        .overlay(alignment: .top) {
+                            dropIndicatorBar(visible: draggingTodoID != nil && draggingTodoID != hero.id && dragTargetIndex == 0)
+                                .offset(y: -4)
+                        }
                         .background(
                             GeometryReader { proxy in
                                 Color.clear.preference(
@@ -341,32 +378,28 @@ struct GoalPageView: View {
                                 )
                             }
                         )
-                    }
-                    .background(rowFrameReader(id: hero.id))
-                    .offset(y: draggingTodoID == hero.id ? dragTranslationY : 0)
-                    .scaleEffect(draggingTodoID == hero.id ? 1.015 : 1.0, anchor: .leading)
-                    .opacity(draggingTodoID == hero.id ? 0.92 : 1.0)
-                    .zIndex(draggingTodoID == hero.id ? 20 : 1)
-                    .id(hero.id)
-                }
-
-                VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
-                    ForEach(animationCoordinator.fadingSecondaryItems) { fading in
-                        FadingSecondaryRowView(
-                            visual: fading,
-                            font: secondaryFont,
-                            ringSize: metrics.restRingSize,
-                            gap: metrics.restGap,
-                            config: animationCoordinator.config
-                        )
+                        .background(rowFrameReader(id: hero.id))
+                        .offset(y: draggingTodoID == hero.id ? dragTranslationY : 0)
+                        .scaleEffect(draggingTodoID == hero.id ? 1.015 : 1.0, anchor: .leading)
+                        .opacity(draggingTodoID == hero.id ? 0.92 : 1.0)
+                        .zIndex(draggingTodoID == hero.id ? 20 : 1)
+                        .id(hero.id)
                     }
 
-                    ForEach(Array(secondary.enumerated()), id: \.element.id) { offset, item in
-                        let undoneIndex = isHoldingHero ? offset : offset + 1
-                        let isDraggingThis = draggingTodoID == item.id
-                        VStack(alignment: .leading, spacing: 4) {
-                            dropIndicatorBar(visible: shouldShowDropBefore(undoneIndex: undoneIndex, undone: undone))
+                    VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
+                        ForEach(animationCoordinator.fadingSecondaryItems) { fading in
+                            FadingSecondaryRowView(
+                                visual: fading,
+                                font: secondaryFont,
+                                ringSize: metrics.restRingSize,
+                                gap: metrics.restGap,
+                                config: animationCoordinator.config
+                            )
+                        }
 
+                        ForEach(Array(secondary.enumerated()), id: \.element.id) { offset, item in
+                            let undoneIndex = isHoldingHero ? offset : offset + 1
+                            let isDraggingThis = draggingTodoID == item.id
                             TodaySecondaryRowView(
                                 item: item,
                                 font: secondaryFont,
@@ -402,66 +435,121 @@ struct GoalPageView: View {
                                     finishReorderDrag(undone: undone)
                                 }
                             )
-
-                            if undoneIndex == undone.count - 1 {
-                                dropIndicatorBar(visible: shouldShowDropAtEnd(undone: undone))
+                            .overlay(alignment: .top) {
+                                dropIndicatorBar(visible: shouldShowDropBefore(undoneIndex: undoneIndex, undone: undone))
+                                    .offset(y: -6)
                             }
+                            .overlay(alignment: .bottom) {
+                                if undoneIndex == undone.count - 1 {
+                                    dropIndicatorBar(visible: shouldShowDropAtEnd(undone: undone))
+                                        .offset(y: 6)
+                                }
+                            }
+                            .background(rowFrameReader(id: item.id))
+                            .offset(y: isDraggingThis ? dragTranslationY : 0)
+                            .scaleEffect(isDraggingThis ? 1.015 : 1.0, anchor: .leading)
+                            .opacity(isDraggingThis ? 0.92 : 1.0)
+                            .zIndex(isDraggingThis ? 20 : 1)
+                            .id(item.id)
                         }
-                        .background(rowFrameReader(id: item.id))
-                        .offset(y: isDraggingThis ? dragTranslationY : 0)
-                        .scaleEffect(isDraggingThis ? 1.015 : 1.0, anchor: .leading)
-                        .opacity(isDraggingThis ? 0.92 : 1.0)
-                        .zIndex(isDraggingThis ? 20 : 1)
-                        .id(item.id)
+
+                        TodayAddRowView(
+                            draft: $addRowDraft,
+                            placeholder: addRowPlaceholder,
+                            font: secondaryFont,
+                            lineHeight: metrics.restLineHeight,
+                            iconSize: metrics.restRingSize,
+                            gap: metrics.restGap,
+                            availableWidth: restAvailWidth,
+                            accessibilityLabel: strings.todayAddAnotherPlaceholder,
+                            editController: editController,
+                            onSubmit: { submitted in
+                                let trimmed = GoalStore.normalizedTodoText(submitted)
+                                guard !trimmed.isEmpty else { return }
+                                let wasEmpty = !goalStore.hasUndoneTodos
+                                if let created = goalStore.appendTodo(text: trimmed), wasEmpty {
+                                    animationCoordinator.triggerFirstHeroEntrance(
+                                        todoID: created.id,
+                                        reduceMotion: effectiveReduceMotion
+                                    )
+                                }
+                                addRowDraft = ""
+                                addRowScrollToken += 1
+                                editController.focusAddRow(stealthCaret: false)
+                            }
+                        )
+                        .id("todayAddRow")
                     }
+                    .padding(.top, (hero == nil && !isHoldingHero) ? 0 : metrics.restTopMargin)
+                    .padding(.leading, metrics.restLeadingOffset)
 
-                    TodayAddRowView(
-                        draft: $addRowDraft,
-                        placeholder: addRowPlaceholder,
-                        font: secondaryFont,
-                        lineHeight: metrics.restLineHeight,
-                        iconSize: metrics.restRingSize,
-                        gap: metrics.restGap,
-                        availableWidth: restAvailWidth,
-                        accessibilityLabel: strings.todayAddAnotherPlaceholder,
-                        editController: editController,
-                        onSubmit: { submitted in
-                            let trimmed = GoalStore.normalizedTodoText(submitted)
-                            guard !trimmed.isEmpty else { return }
-                            let wasEmpty = !goalStore.hasUndoneTodos
-                            if let created = goalStore.appendTodo(text: trimmed), wasEmpty {
-                                animationCoordinator.triggerFirstHeroEntrance(
-                                    todoID: created.id,
-                                    reduceMotion: effectiveReduceMotion
-                                )
-                            }
-                            addRowDraft = ""
-                            editController.focusAddRow(stealthCaret: false)
-                        }
-                    )
+                    Color.clear
+                        .frame(height: metrics.footerReservedHeight)
+                        .allowsHitTesting(false)
+                        .id("todayListBottom")
                 }
-                .padding(.top, (hero == nil && !isHoldingHero) ? 0 : metrics.restTopMargin)
-                .padding(.leading, metrics.restLeadingOffset)
-
-                // Clickable breathing area below the list so clicking empty space focuses the add row.
+                .padding(.horizontal, metrics.horizontalPadding)
+                .padding(.top, metrics.topPadding)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: TodayListContentHeightPreferenceKey.self,
+                            value: proxy.size.height
+                        )
+                    }
+                )
+                .frame(width: size.width, alignment: .leading)
+                .coordinateSpace(name: "todayListSpace")
+                .onPreferenceChange(TodayRowFramesPreferenceKey.self) { next in
+                    rowFrames = next
+                }
+            }
+            .scrollIndicators(.automatic)
+            .background(
                 Color.clear
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: max(48, size.height - 170))
                     .contentShape(Rectangle())
                     .onTapGesture {
                         editController.focusAddRow(stealthCaret: false)
                     }
+            )
+            .onPreferenceChange(TodayListContentHeightPreferenceKey.self) { nextHeight in
+                guard abs(listContentHeight - nextHeight) > 0.5 else { return }
+                listContentHeight = nextHeight
+                drawerState.todayMeasuredContentHeight = nextHeight
+                drawerState.onTodayContentHeightChanged?()
             }
-            .padding(.horizontal, metrics.horizontalPadding)
-            .padding(.top, metrics.topPadding)
-            .padding(.bottom, metrics.footerReservedHeight)
-            .frame(width: size.width, alignment: .leading)
-            .coordinateSpace(name: "todayListSpace")
-            .onPreferenceChange(TodayRowFramesPreferenceKey.self) { next in
-                rowFrames = next
+            .onChange(of: addRowScrollToken) { _, _ in
+                scrollToAddRow(proxy: scrollProxy)
+            }
+            .onChange(of: undone.count) { oldCount, newCount in
+                guard newCount > oldCount else { return }
+                scrollToAddRow(proxy: scrollProxy)
             }
         }
-        .scrollIndicators(.automatic)
+    }
+
+    private func scrollToAddRow(proxy: ScrollViewProxy) {
+        let controller = editController
+        final class ScrollBox: @unchecked Sendable {
+            let proxy: ScrollViewProxy
+            init(_ proxy: ScrollViewProxy) { self.proxy = proxy }
+        }
+        let box = ScrollBox(proxy)
+        // Schedule on RunLoop.main (.common) so it runs immediately after SwiftUI finishes
+        // laying out the newly appended row without blocking on Swift's MainActor queue.
+        RunLoop.main.perform(inModes: [.common]) {
+            MainActor.assumeIsolated {
+                box.proxy.scrollTo("todayListBottom", anchor: .bottom)
+                controller.scrollAddRowIntoView()
+            }
+        }
+        let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                box.proxy.scrollTo("todayListBottom", anchor: .bottom)
+                controller.scrollAddRowIntoView()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func rowFrameReader(id: UUID) -> some View {
@@ -632,7 +720,7 @@ struct GoalPageView: View {
                             .contentShape(Rectangle().inset(by: -6))
                         }
                         .buttonStyle(.plain)
-                        .padding(.top, 3)
+                        .padding(.top, 2.5)
                         .accessibilityLabel(strings.todayRestoreAction(item.text))
 
                         Text(item.text)
@@ -641,7 +729,7 @@ struct GoalPageView: View {
                             .strikethrough(true, color: palette.todayFaintText)
                             .lineSpacing(3)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: metrics.restLineHeight, alignment: .leading)
                     }
                     .id(item.id)
                 }
@@ -927,7 +1015,7 @@ private struct TodaySecondaryRowView: View {
                     .contentShape(Rectangle().inset(by: -9))
             }
             .buttonStyle(.plain)
-            .padding(.top, 5)
+            .padding(.top, 2.5)
             .onHover { hovering in
                 isRingHovered = hovering
             }
@@ -1003,7 +1091,7 @@ private struct TodayAddRowView: View {
     var body: some View {
         HStack(alignment: .top, spacing: gap) {
             TodayPlusGlyph(size: iconSize, color: palette.todayFaintText)
-                .padding(.top, 5)
+                .padding(.top, 2.5)
                 .contentShape(Rectangle().inset(by: -6))
                 .onTapGesture {
                     editController.focusAddRow(stealthCaret: false)
@@ -1097,6 +1185,24 @@ final class TodayPageEditController: ObservableObject {
         pendingAddFocusStealth = nil
     }
 
+    func scrollAddRowIntoView() {
+        guard let tv = addRowCoordinator?.textView else { return }
+        var ancestor: NSView? = tv.superview
+        while let current = ancestor {
+            if let scrollView = current as? NSScrollView, let docView = scrollView.documentView {
+                scrollView.layoutSubtreeIfNeeded()
+                let clipBounds = scrollView.contentView.bounds
+                let docBounds = docView.bounds
+                let maxY = max(0, docBounds.height - clipBounds.height)
+                let targetY = docView.isFlipped ? maxY : 0
+                scrollView.contentView.scroll(to: NSPoint(x: clipBounds.origin.x, y: targetY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                return
+            }
+            ancestor = current.superview
+        }
+    }
+
     func commitPendingEdits(excludingTodoID: UUID? = nil) {
         if let active = activeRowCoordinator {
             if excludingTodoID == nil || active.parent.todoID != excludingTodoID {
@@ -1125,7 +1231,7 @@ struct TodayEditableTextView: NSViewRepresentable {
     static let lineFragmentPadding: CGFloat = 2
     static let leadingCompensation: CGFloat = horizontalInset + lineFragmentPadding
     static let horizontalPaddingTotal: CGFloat = (horizontalInset + lineFragmentPadding) * 2
-    static let verticalInset: CGFloat = 3
+    static let verticalInset: CGFloat = 0
     static let verticalPaddingTotal: CGFloat = verticalInset * 2
 
     let todoID: UUID?

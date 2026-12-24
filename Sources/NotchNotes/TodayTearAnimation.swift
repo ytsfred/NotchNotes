@@ -673,7 +673,7 @@ struct FadingSecondaryRowView: View {
                         .frame(width: 12, height: 12)
                 }
                 .frame(width: ringSize, height: ringSize)
-                .padding(.top, 5)
+                .padding(.top, 2.5)
 
                 Text(visual.text)
                     .font(Font(font))

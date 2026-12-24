@@ -155,6 +155,9 @@ final class DrawerState: ObservableObject {
     @Published var isShowingGoalPage = false
     @Published var isShowingCompletedTodayList = false
     @Published var goalFocusRequestID: Int = 0
+    var todayMeasuredContentHeight: CGFloat?
+    var onTodayContentHeightChanged: (() -> Void)?
+    var triggerTodayHeroCompleteForTesting: (() -> Bool)?
     private weak var todayEditOwner: AnyObject?
     var onCommitPendingTodayEdits: (() -> Void)?
     var onCancelTodayEdit: (() -> Bool)?
