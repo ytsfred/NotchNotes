@@ -153,34 +153,31 @@ struct NotebookContentLayoutMetrics: Equatable {
 final class DrawerState: ObservableObject {
     @Published var highlightedNoteID: UUID?
     @Published var isShowingGoalPage = false
-    @Published var goalWriteAnimationPhase: GoalWriteAnimationPhase = .idle
-    @Published var isEditingGoalTitle = false
     @Published var goalFocusRequestID: Int = 0
-    private weak var goalTitleEditOwner: AnyObject?
-    var onCommitPendingGoalTitleEdit: (() -> Void)?
-    var onCancelGoalTitleEdit: (() -> Bool)?
+    private weak var todayEditOwner: AnyObject?
+    var onCommitPendingTodayEdits: (() -> Void)?
+    var onCancelTodayEdit: (() -> Bool)?
     var onRequestGoalDefaultFocus: (() -> Void)?
-    private var goalWriteAnimationGeneration = 0
 
-    func registerGoalTitleEditHandlers(
+    func registerTodayEditHandlers(
         owner: AnyObject,
         commit: @escaping () -> Void,
         cancel: @escaping () -> Bool,
         focusDefault: (() -> Void)? = nil
     ) {
-        goalTitleEditOwner = owner
-        onCommitPendingGoalTitleEdit = commit
-        onCancelGoalTitleEdit = cancel
+        todayEditOwner = owner
+        onCommitPendingTodayEdits = commit
+        onCancelTodayEdit = cancel
         if let focusDefault {
             onRequestGoalDefaultFocus = focusDefault
         }
     }
 
-    func unregisterGoalTitleEditHandlers(owner: AnyObject) {
-        guard goalTitleEditOwner === owner else { return }
-        goalTitleEditOwner = nil
-        onCommitPendingGoalTitleEdit = nil
-        onCancelGoalTitleEdit = nil
+    func unregisterTodayEditHandlers(owner: AnyObject) {
+        guard todayEditOwner === owner else { return }
+        todayEditOwner = nil
+        onCommitPendingTodayEdits = nil
+        onCancelTodayEdit = nil
         onRequestGoalDefaultFocus = nil
     }
 
@@ -194,30 +191,22 @@ final class DrawerState: ObservableObject {
             return false
         }
         guard let responder = window.firstResponder else { return false }
-        if responder is GoalRowNSTextView || responder is GoalTitleTextField {
-            return true
-        }
-        if let textView = responder as? NSTextView,
-           let delegate = textView.delegate as AnyObject?,
-           delegate is GoalTitleTextField {
-            return true
-        }
-        return false
+        return responder is GoalRowNSTextView
     }
 
-    func commitPendingGoalTitleEditIfNeeded() {
-        onCommitPendingGoalTitleEdit?()
+    func commitPendingTodayEditsIfNeeded() {
+        onCommitPendingTodayEdits?()
     }
 
-    func cancelPendingGoalTitleEditIfEditing() -> Bool {
-        if let cancel = onCancelGoalTitleEdit, cancel() {
+    func cancelPendingTodayEditIfEditing() -> Bool {
+        if let cancel = onCancelTodayEdit, cancel() {
             return true
         }
         return false
     }
 
     func showNotes(_ store: NoteStore) {
-        commitPendingGoalTitleEditIfNeeded()
+        commitPendingTodayEditsIfNeeded()
         highlightedNoteID = store.activeTabID
     }
 
@@ -227,12 +216,11 @@ final class DrawerState: ObservableObject {
         if !editor.hasMarkedText(), let range = editor.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        finishGoalWriteAnimationImmediately()
         isShowingGoalPage = true
     }
 
     func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
-        commitPendingGoalTitleEditIfNeeded()
+        commitPendingTodayEditsIfNeeded()
         highlightedNoteID = nil
         let wasShowingGoal = isShowingGoalPage
         if !wasShowingGoal && (store.activeTabID == id || editor.hasMarkedText()) {
@@ -241,28 +229,8 @@ final class DrawerState: ObservableObject {
         if !wasShowingGoal, let range = editor.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        finishGoalWriteAnimationImmediately()
         isShowingGoalPage = false
         store.selectTab(id)
-    }
-
-    @discardableResult
-    func prepareGoalWriteAnimation() -> Int {
-        goalWriteAnimationGeneration += 1
-        goalWriteAnimationPhase = .pending(generation: goalWriteAnimationGeneration)
-        return goalWriteAnimationGeneration
-    }
-
-    func startGoalWriteAnimation(generation: Int) {
-        guard goalWriteAnimationGeneration == generation, isShowingGoalPage else { return }
-        goalWriteAnimationPhase = .writing(generation: generation)
-    }
-
-    func finishGoalWriteAnimationImmediately() {
-        goalWriteAnimationGeneration += 1
-        if goalWriteAnimationPhase != .idle {
-            goalWriteAnimationPhase = .idle
-        }
     }
 
     let focusTimer: FocusTimer
@@ -491,7 +459,7 @@ struct NotebookView: View {
         let tabs = store.tabs
         let language = settingsStore.language
         let strings = settingsStore.strings
-        let goalTitle = goalStore.hasGoal ? goalStore.trimmedGoal : strings.goalPageTitle
+        let goalTitle = goalStore.heroTodo?.text ?? strings.todayPageTitle
         let dotTitles = [goalTitle] + tabs.map { store.title(for: $0.id, language: language) }
         let dotIDs = [GoalPageConstants.dotID] + tabs.map(\.id)
         let currentIndex: Int = {
@@ -523,10 +491,9 @@ struct NotebookView: View {
                 toggleList: toggleNoteList,
                 closeList: { drawerState.highlightedNoteID = nil },
                 addNote: {
-                    drawerState.commitPendingGoalTitleEditIfNeeded()
+                    drawerState.commitPendingTodayEditsIfNeeded()
                     rememberSelection()
                     drawerState.highlightedNoteID = nil
-                    drawerState.finishGoalWriteAnimationImmediately()
                     drawerState.isShowingGoalPage = false
                     store.addTab()
                 },
@@ -1144,7 +1111,7 @@ struct MarkdownShortcutToolbar: View {
             .fixedSize()
             .help(
                 isGoalPage
-                    ? settingsStore.strings.goalShareDisabledHelp
+                    ? settingsStore.strings.todayShareDisabledHelp
                     : (isShareEnabled ? settingsStore.strings.shareNote : settingsStore.strings.shareNoteEmptyHelp)
             )
             .accessibilityLabel(settingsStore.strings.shareNote)
@@ -1296,7 +1263,7 @@ private extension NotebookView {
 
     func goalListRow(height: CGFloat) -> some View {
         let selected = drawerState.isShowingGoalPage
-        let title = goalStore.hasGoal ? goalStore.trimmedGoal : settingsStore.strings.goalPageTitle
+        let title = goalStore.heroTodo?.text ?? settingsStore.strings.todayPageTitle
         return Button {
             drawerState.showGoalPage(store: store, editor: editorInteractionState)
         } label: {

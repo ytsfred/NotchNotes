@@ -44,26 +44,22 @@ struct GoalStorePersistenceAndRolloverTests {
 
         let (cal, day1) = makeCalendarAndDate(year: 2026, month: 12, day: 24, hour: 9)
         let goalStore = GoalStore(baseDirectoryURL: dir, calendar: cal, nowProvider: { day1 })
-        goalStore.updateGoal("一年内开通 X 创作者收益")
-        let firstID = try #require(goalStore.todos.first?.id)
-        goalStore.updateTodoText("写完第三段草稿", for: firstID)
-        let second = goalStore.insertTodo(after: firstID)
-        goalStore.updateTodoText("配封面图", for: second.id)
-        goalStore.toggleTodoDone(for: firstID)
+        let first = try #require(goalStore.appendTodo(text: "写完第三段草稿"))
+        _ = try #require(goalStore.appendTodo(text: "配封面图"))
+        goalStore.completeTodo(id: first.id)
         goalStore.flush()
 
         // notes.json stays untouched
         let notesData = try Data(contentsOf: dir.appendingPathComponent("notes.json"))
         let notesString = String(decoding: notesData, as: UTF8.self)
-        #expect(!notesString.contains("一年内开通 X 创作者收益"))
         #expect(!notesString.contains("写完第三段草稿"))
+        #expect(!notesString.contains("配封面图"))
         #expect(noteStore.tabs.count == 1)
         #expect(noteStore.text == "# 原有笔记\n内容不变")
 
         // goal.json reloads identically
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("goal.json").path))
         let reloaded = GoalStore(baseDirectoryURL: dir, calendar: cal, nowProvider: { day1 })
-        #expect(reloaded.goal == "一年内开通 X 创作者收益")
         #expect(reloaded.todos.count == 2)
         #expect(reloaded.todos[0].text == "写完第三段草稿")
         #expect(reloaded.todos[0].isDone == true)
@@ -96,22 +92,21 @@ struct GoalStorePersistenceAndRolloverTests {
         }
 
         let store = GoalStore(baseDirectoryURL: dir)
-        store.updateGoal("重要目标")
+        _ = try #require(store.appendTodo(text: "重要待办"))
         #expect(store.lastSaveErrorMessage == nil)
 
         // Make directory read-only so atomic temp file creation fails
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
-        let second = store.insertTodo(after: store.todos.first?.id)
-        store.updateTodoText("不能丢的待办", for: second.id)
+        _ = try #require(store.appendTodo(text: "不能丢的待办"))
         let saved = store.persistNow()
         #expect(saved == false)
         #expect(store.lastSaveErrorMessage != nil)
         // In-memory data must remain intact
-        #expect(store.goal == "重要目标")
+        #expect(store.todos.contains(where: { $0.text == "重要待办" }))
         #expect(store.todos.contains(where: { $0.text == "不能丢的待办" }))
     }
 
-    @Test func crossDayCleanupRemovesDoneKeepsUndoneInPlaceAndAppendsBlankRow() throws {
+    @Test func crossDayCleanupRemovesDoneAndKeepsUndoneInOrder() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -119,71 +114,58 @@ struct GoalStorePersistenceAndRolloverTests {
         var currentNow = day1Morning
         let store = GoalStore(baseDirectoryURL: dir, calendar: cal, nowProvider: { currentNow })
 
-        // Day 1 first open (empty goal -> no animation)
-        let open1 = store.handlePanelOpening(now: currentNow, reduceMotion: false)
+        // Day 1 first open (empty todos -> do not route to Today page)
+        let open1 = store.handlePanelOpening(now: currentNow)
         #expect(open1.isFirstOpenToday == true)
-        #expect(open1.shouldAnimateGoal == false)
+        #expect(open1.shouldRouteToTodayPage == false)
         #expect(open1.didCleanupCompletedTodos == false)
 
-        store.updateGoal("一年内开通 X 创作者收益")
-        let row0 = try #require(store.todos.first?.id)
-        store.updateTodoText("任务A-已完成", for: row0)
-        let row1 = store.insertTodo(after: row0)
-        store.updateTodoText("任务B-未完成", for: row1.id)
-        let row2 = store.insertTodo(after: row1.id)
-        store.updateTodoText("任务C-已完成", for: row2.id)
-        let row3 = store.insertTodo(after: row2.id)
-        store.updateTodoText("任务D-未完成", for: row3.id)
+        let row0 = try #require(store.appendTodo(text: "任务A-已完成"))
+        _ = try #require(store.appendTodo(text: "任务B-未完成"))
+        let row2 = try #require(store.appendTodo(text: "任务C-已完成"))
+        _ = try #require(store.appendTodo(text: "任务D-未完成"))
 
-        store.toggleTodoDone(for: row0)
-        store.toggleTodoDone(for: row2.id)
+        store.completeTodo(id: row0.id)
+        store.completeTodo(id: row2.id)
 
-        // Check order didn't auto-move on toggle
-        #expect(store.todos.map(\.text) == ["任务A-已完成", "任务B-未完成", "任务C-已完成", "任务D-未完成"])
+        #expect(store.undoneTodos.map(\.text) == ["任务B-未完成", "任务D-未完成"])
+        #expect(store.doneTodos.map(\.text) == ["任务A-已完成", "任务C-已完成"])
 
-        // Same day reopen -> no cleanup, not first open today, no replay
+        // Same day reopen -> no cleanup, not first open today
         currentNow = cal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 23, minute: 55))!
-        let sameDayOpen = store.handlePanelOpening(now: currentNow, reduceMotion: false)
+        let sameDayOpen = store.handlePanelOpening(now: currentNow)
         #expect(sameDayOpen.isFirstOpenToday == false)
         #expect(sameDayOpen.didCleanupCompletedTodos == false)
-        #expect(sameDayOpen.shouldAnimateGoal == false)
+        #expect(sameDayOpen.shouldRouteToTodayPage == false)
         #expect(store.todos.count == 4)
 
         // Midnight passes while app stays open: nothing cleared until handlePanelOpening is called!
         currentNow = cal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 0, minute: 5))!
         #expect(store.todos.count == 4)
 
-        // Next day first open -> cleans done items, keeps undone in original order, appends blank row
-        let day2Open = store.handlePanelOpening(now: currentNow, reduceMotion: false)
+        // Next day first open -> cleans done items, keeps undone in original order, routes to Today page
+        let day2Open = store.handlePanelOpening(now: currentNow)
         #expect(day2Open.isFirstOpenToday == true)
         #expect(day2Open.didCleanupCompletedTodos == true)
-        #expect(day2Open.shouldAnimateGoal == true)
-        #expect(store.todos.map(\.text) == ["任务B-未完成", "任务D-未完成", ""])
+        #expect(day2Open.shouldRouteToTodayPage == true)
+        #expect(store.todos.map(\.text) == ["任务B-未完成", "任务D-未完成"])
         #expect(store.todos.allSatisfy { !$0.isDone })
 
-        // Reopen on Day 2 -> no replay, no extra blank row
+        // Reopen on Day 2 -> no cleanup again
         currentNow = cal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 14, minute: 0))!
-        let day2SecondOpen = store.handlePanelOpening(now: currentNow, reduceMotion: false)
+        let day2SecondOpen = store.handlePanelOpening(now: currentNow)
         #expect(day2SecondOpen.isFirstOpenToday == false)
-        #expect(day2SecondOpen.shouldAnimateGoal == false)
-        #expect(store.todos.map(\.text) == ["任务B-未完成", "任务D-未完成", ""])
-
-        // Day 3 with reduceMotion == true -> shouldAnimateGoal is false
-        currentNow = cal.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: 8, minute: 0))!
-        let day3Reduced = store.handlePanelOpening(now: currentNow, reduceMotion: true)
-        #expect(day3Reduced.isFirstOpenToday == true)
-        #expect(day3Reduced.shouldAnimateGoal == false)
+        #expect(day2SecondOpen.shouldRouteToTodayPage == false)
+        #expect(store.todos.map(\.text) == ["任务B-未完成", "任务D-未完成"])
     }
 
-    @Test func emptyTodoCannotBeChecked() throws {
+    @Test func emptyTodoCannotBeAdded() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = GoalStore(baseDirectoryURL: dir)
-        store.updateGoal("测试目标")
-        let emptyID = try #require(store.todos.first?.id)
-        store.toggleTodoDone(for: emptyID)
-        #expect(store.todos[0].isDone == false)
+        #expect(store.appendTodo(text: "   ") == nil)
+        #expect(store.todos.isEmpty)
     }
 }
 
@@ -260,8 +242,8 @@ struct EditorFontResolverAndPaperTests {
         store.flush()
 
         let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("不该出现在 CLI 笔记列表的目标")
-        goalStore.appendTodo(text: "目标页待办")
+        goalStore.appendTodo(text: "不该出现在 CLI 笔记列表的待办")
+        goalStore.appendTodo(text: "待办页第二条")
         goalStore.flush()
 
         let listResult = NotchNotesCLIRunner.run(arguments: ["list", "--json"], environment: env)
@@ -276,7 +258,7 @@ struct EditorFontResolverAndPaperTests {
         let getResult = NotchNotesCLIRunner.run(arguments: ["get", "1", "--json"], environment: env)
         #expect(getResult.exitCode == 0)
         #expect(getResult.stdout.contains("第一篇笔记"))
-        #expect(!getResult.stdout.contains("不该出现在 CLI 笔记列表的目标"))
+        #expect(!getResult.stdout.contains("不该出现在 CLI 笔记列表的待办"))
 
         let deleteResult = NotchNotesCLIRunner.run(arguments: ["delete", note2.id.uuidString, "--json"], environment: env)
         #expect(deleteResult.exitCode == 0)
@@ -286,7 +268,7 @@ struct EditorFontResolverAndPaperTests {
         #expect(!listAfter.stdout.contains("第二篇笔记"))
         // Goal file must remain untouched by CLI delete
         let reloadedGoal = GoalStore(baseDirectoryURL: dir)
-        #expect(reloadedGoal.goal == "不该出现在 CLI 笔记列表的目标")
+        #expect(reloadedGoal.heroTodo?.text == "不该出现在 CLI 笔记列表的待办")
     }
 
     @Test func markdownEditorAppliesHandwrittenHeadingBoldObliqueItalicAndKeepsMonospaceCode() throws {
@@ -364,7 +346,6 @@ struct EditorFontResolverAndPaperTests {
         cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let day1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 9))!
         let goalStore = GoalStore(baseDirectoryURL: dir, calendar: cal, nowProvider: { day1 })
-        goalStore.updateGoal("一年内开通 X 创作者收益")
         goalStore.appendTodo(text: "写完长文草稿")
 
         let display = DisplayMetrics(
@@ -444,12 +425,9 @@ struct EditorFontResolverAndPaperTests {
         var reduceMotion = false
 
         let goalStore = GoalStore(baseDirectoryURL: dir, calendar: cal, nowProvider: { now })
-        goalStore.updateGoal("一年内开通 X 创作者收益")
-        let t1 = try #require(goalStore.todos.first?.id)
-        goalStore.updateTodoText("完成大纲", for: t1)
-        let t2 = goalStore.insertTodo(after: t1)
-        goalStore.updateTodoText("写完正文", for: t2.id)
-        goalStore.toggleTodoDone(for: t1)
+        let t1 = try #require(goalStore.appendTodo(text: "完成大纲"))
+        _ = try #require(goalStore.appendTodo(text: "写完正文"))
+        goalStore.completeTodo(id: t1.id)
 
         let display = DisplayMetrics(
             displayID: 1,
@@ -473,19 +451,16 @@ struct EditorFontResolverAndPaperTests {
             reduceMotionProvider: { reduceMotion }
         )
 
-        // Day 1 first open: lands on Goal page, animation triggered
+        // Day 1 first open with undone todo: lands on Today page
         controller.expand(animated: false)
         #expect(controller.drawerState.isShowingGoalPage == true)
-        #expect(controller.drawerState.goalWriteAnimationPhase != GoalWriteAnimationPhase.idle)
 
-        // Flip to note 2 -> animation stops, won't replay on flipping back
+        // Flip to note 2 and back
         controller.drawerState.selectNote(note2.id, store: store, editor: EditorInteractionState())
         #expect(controller.drawerState.isShowingGoalPage == false)
-        #expect(controller.drawerState.goalWriteAnimationPhase == .idle)
 
         controller.drawerState.showGoalPage(store: store, editor: EditorInteractionState())
         #expect(controller.drawerState.isShowingGoalPage == true)
-        #expect(controller.drawerState.goalWriteAnimationPhase == .idle)
 
         // Switch back to note 2, close and reopen same day -> remembers note 2
         controller.drawerState.selectNote(note2.id, store: store, editor: EditorInteractionState())
@@ -495,16 +470,15 @@ struct EditorFontResolverAndPaperTests {
         #expect(controller.drawerState.isShowingGoalPage == false)
         #expect(store.activeTabID == note2.id)
 
-        // Close, advance to Day 2 -> lands on Goal page and cleans up completed todos
+        // Close, advance to Day 2 -> lands on Today page and cleans up completed todos
         controller.collapse(animated: false)
         now = cal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 9))!
         reduceMotion = true
         controller.expand(animated: false)
         #expect(controller.drawerState.isShowingGoalPage == true)
-        #expect(controller.drawerState.goalWriteAnimationPhase == .idle) // Reduce motion skips animation
-        #expect(goalStore.todos.map(\.text) == ["写完正文", ""])
+        #expect(goalStore.todos.map(\.text) == ["写完正文"])
 
-        // Float (pin window) keeps Goal page visible
+        // Float (pin window) keeps Today page visible
         controller.setPinned(true, animated: false)
         #expect(controller.isPinned == true)
         #expect(controller.drawerState.isShowingGoalPage == true)
@@ -552,10 +526,7 @@ struct EditorFontResolverAndPaperTests {
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText("- [ ] 写文章")
         let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("一年内开通 X 创作者收益")
-        if let firstID = goalStore.todos.first?.id {
-            goalStore.updateTodoText("完成目标页待办", for: firstID)
-        }
+        goalStore.appendTodo(text: "完成待办页事项")
         let settings = AppSettingsStore(
             defaults: defaults,
             launchAtLoginController: GoalTestLaunchAtLoginStub()

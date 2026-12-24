@@ -63,13 +63,10 @@ struct GoalReviewFixesTests {
             let settings = makeSettings(defaults: defaults)
             let goalStore = GoalStore(baseDirectoryURL: dir, calendar: cal, nowProvider: nowBox)
             goalStore.markOpenedTodayForTesting(now: day1)
-            goalStore.updateGoal("一年内开通 X 创作者收益")
-            if let first = goalStore.todos.first {
-                goalStore.updateTodoText("已完成项", for: first.id)
-                goalStore.toggleTodoDone(for: first.id)
-                let second = goalStore.insertTodo(after: first.id)
-                goalStore.updateTodoText("未完成项", for: second.id)
+            if let first = goalStore.appendTodo(text: "已完成项") {
+                goalStore.completeTodo(id: first.id)
             }
+            _ = goalStore.appendTodo(text: "未完成项")
             let display = makeDisplay()
             let controller = NotchPanelController(
                 store: store,
@@ -100,28 +97,25 @@ struct GoalReviewFixesTests {
             controller.createNote()
             #expect(controller.isExpanded == true)
             #expect(controller.drawerState.isShowingGoalPage == false)
-            #expect(controller.drawerState.goalWriteAnimationPhase == .idle)
             #expect(store.tabs.count == 2)
             #expect(store.activeTabID == store.tabs.last?.id)
 
-            // Cross-day cleanup happened once (or will happen once without duplicating blank rows)
+            // Cross-day cleanup happened once
             controller.collapse(animated: false)
 
-            // Next ordinary open on Day 2 MUST still land on Goal page and play animation!
+            // Next ordinary open on Day 2 MUST still land on Today page!
             controller.expand(animated: false)
             #expect(controller.drawerState.isShowingGoalPage == true)
-            #expect(controller.drawerState.goalWriteAnimationPhase != .idle)
-            #expect(goalStore.todos.map(\.text) == ["未完成项", ""])
+            #expect(goalStore.todos.map(\.text) == ["未完成项"])
 
-            // Closing and opening a third time on Day 2 should not clean again or replay
+            // Closing and opening a third time on Day 2 keeps state cleanly
             controller.collapse(animated: false)
             controller.expand(animated: false)
-            #expect(controller.drawerState.goalWriteAnimationPhase == .idle)
-            #expect(goalStore.todos.map(\.text) == ["未完成项", ""])
+            #expect(goalStore.todos.map(\.text) == ["未完成项"])
         }
 
         // 1B. Floating mode: Day 2 first open via createNote, then pin floating -> stays on new note;
-        // unpin/close then normal open -> still lands on Goal page and animates.
+        // unpin/close then normal open -> still lands on Today page.
         do {
             let currentNow = day2
             let (controller, goalStore, store, cleanup) = try buildController { currentNow }
@@ -131,18 +125,16 @@ struct GoalReviewFixesTests {
             controller.setPinned(true, animated: false)
             #expect(controller.isPinned == true)
             #expect(controller.drawerState.isShowingGoalPage == false)
-            #expect(controller.drawerState.goalWriteAnimationPhase == .idle)
             #expect(store.activeTabID == store.tabs.last?.id)
 
             controller.collapse(animated: false)
             controller.expand(animated: false)
             #expect(controller.drawerState.isShowingGoalPage == true)
-            #expect(controller.drawerState.goalWriteAnimationPhase != .idle)
-            #expect(goalStore.todos.map(\.text) == ["未完成项", ""])
+            #expect(goalStore.todos.map(\.text) == ["未完成项"])
         }
 
         // 1C. Right-edge docked mode: dock on Day 1, collapse, advance to Day 2, createNote -> stays on new note;
-        // hide edge drawer then ordinary reveal -> lands on Goal page and animates.
+        // hide edge drawer then ordinary reveal -> lands on Today page.
         do {
             var currentNow = day1
             let (controller, goalStore, store, cleanup) = try buildController { currentNow }
@@ -159,163 +151,13 @@ struct GoalReviewFixesTests {
             controller.createNote()
             #expect(controller.isRightEdgeRevealed == true)
             #expect(controller.drawerState.isShowingGoalPage == false)
-            #expect(controller.drawerState.goalWriteAnimationPhase == .idle)
             #expect(store.activeTabID == store.tabs.last?.id)
 
             controller.hideEdgeDockedPanel(animated: false, returnFocus: false)
             controller.revealEdgeDockedPanel(animated: false, activate: true)
             #expect(controller.drawerState.isShowingGoalPage == true)
-            #expect(controller.drawerState.goalWriteAnimationPhase != .idle)
-            #expect(goalStore.todos.map(\.text) == ["未完成项", ""])
+            #expect(goalStore.todos.map(\.text) == ["未完成项"])
         }
-    }
-
-    // MARK: - Item 2: Editing goal title without pressing Enter must save on flip/collapse/pin/edge/migrate/quit & IME
-
-    @Test func pendingGoalTitleDraftSavesOnPageFlipCollapsePinEdgeHideMigrationAndQuitWhileEscapeReverts() throws {
-        let dir = try makeTempDir("GoalDraftSave")
-        let destDir = try makeTempDir("GoalDraftDest")
-        defer {
-            try? FileManager.default.removeItem(at: dir)
-            try? FileManager.default.removeItem(at: destDir)
-        }
-        let suite = "NotchNotesTests.GoalDraftSave.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
-        store.updateText("# 笔记")
-        let settings = makeSettings(defaults: defaults)
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("初始目标")
-        let display = makeDisplay()
-        let controller = NotchPanelController(
-            store: store,
-            goalStore: goalStore,
-            settingsStore: settings,
-            fileShelfStore: FileShelfStore(defaults: defaults),
-            startsIPCServer: false,
-            startsEventMonitoring: false,
-            displaysProvider: { [display] },
-            fullScreenChecker: { _ in false },
-            reduceMotionProvider: { true }
-        )
-        defer { controller.flush() }
-
-        func findGoalField(in view: NSView?) -> NSTextField? {
-            guard let view else { return nil }
-            if let field = view as? NSTextField, field.isEditable, field.window === controller.drawerPanel {
-                return field
-            }
-            for sub in view.subviews {
-                if let found = findGoalField(in: sub) { return found }
-            }
-            return nil
-        }
-
-        func waitUntil(timeout: TimeInterval = 2.0, _ predicate: () -> Bool) -> Bool {
-            let deadline = Date().addingTimeInterval(timeout)
-            while Date() < deadline {
-                controller.drawerPanel.layoutIfNeeded()
-                if predicate() { return true }
-                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
-            }
-            controller.drawerPanel.layoutIfNeeded()
-            return predicate()
-        }
-
-        func startTypingDraft(_ text: String, markedSuffix: String? = nil) throws -> NSTextField {
-            controller.drawerPanel.allowsKeyActivation = true
-            var activeField: NSTextField?
-            var activeEditor: NSTextView?
-            let becameEditing = waitUntil(timeout: 2.0) {
-                guard let field = findGoalField(in: controller.drawerPanel.contentView) else {
-                    return false
-                }
-                if field.currentEditor() == nil {
-                    _ = controller.drawerPanel.makeFirstResponder(field)
-                }
-                if let editor = field.currentEditor() as? NSTextView,
-                   controller.drawerPanel.firstResponder === editor,
-                   controller.drawerState.onCommitPendingGoalTitleEdit != nil {
-                    activeField = field
-                    activeEditor = editor
-                    return true
-                }
-                return false
-            }
-            #expect(becameEditing, "Goal text field must enter real editing state with active field editor")
-            let field = try #require(activeField)
-            let editor = try #require(activeEditor)
-
-            editor.string = text
-            editor.didChangeText()
-            if let markedSuffix {
-                let loc = (text as NSString).length
-                editor.setMarkedText(
-                    markedSuffix,
-                    selectedRange: NSRange(location: (markedSuffix as NSString).length, length: 0),
-                    replacementRange: NSRange(location: loc, length: 0)
-                )
-            }
-            return field
-        }
-
-        // Open on Goal page
-        controller.expand(animated: false, activate: true)
-        #expect(controller.drawerState.isShowingGoalPage == true)
-
-        // 2a. Flip to note via selectNote without pressing Enter -> must save draft!
-        _ = try startTypingDraft("翻页前未回车的目标")
-        controller.drawerState.selectNote(store.activeTabID, store: store, editor: EditorInteractionState())
-        #expect(goalStore.goal == "翻页前未回车的目标")
-
-        // Back to Goal page -> 2b. Collapse (mouse leave / close) without pressing Enter -> must save!
-        controller.drawerState.showGoalPage(store: store, editor: EditorInteractionState())
-        _ = try startTypingDraft("收起前未回车的目标")
-        controller.collapse(animated: false)
-        #expect(goalStore.goal == "收起前未回车的目标")
-
-        // 2c. Reopen and type with active IME marked text, then collapse -> committed text saved, marked text dropped, no crash!
-        controller.expand(animated: false, activate: true)
-        _ = try startTypingDraft("已上屏文字", markedSuffix: "pinyin")
-        controller.collapse(animated: false)
-        #expect(goalStore.goal == "已上屏文字")
-
-        // 2d. Shift+Cmd+P (togglePinned / setPinned) saves pending draft
-        controller.expand(animated: false, activate: true)
-        _ = try startTypingDraft("悬浮切换前目标")
-        controller.togglePinned(animated: false)
-        #expect(goalStore.goal == "悬浮切换前目标")
-
-        // 2e. Right-edge hide saves pending draft
-        controller.dockFloatingWindowToRightEdge(displayID: 1, verticalCenterRatio: 0.5, animated: false)
-        controller.revealEdgeDockedPanel(animated: false, activate: true)
-        #expect(controller.drawerState.isRightEdgeRevealed == true)
-        _ = try startTypingDraft("贴边滑回前目标")
-        controller.hideEdgeDockedPanel(animated: false, returnFocus: false)
-        #expect(goalStore.goal == "贴边滑回前目标")
-
-        // 2f. Escape still reverts instead of saving
-        controller.revealEdgeDockedPanel(animated: false, activate: true)
-        #expect(controller.drawerState.isRightEdgeRevealed == true)
-        _ = try startTypingDraft("要被Esc撤销的草稿")
-        #expect(controller.handleDrawerEscape() == true)
-        #expect(goalStore.goal == "贴边滑回前目标")
-
-        // 2g. Directory switch saves pending draft and migrates it
-        _ = try startTypingDraft("切目录前未回车目标")
-        _ = try store.switchStorageDirectory(to: destDir)
-        #expect(goalStore.goal == "切目录前未回车目标")
-        let migratedGoal = GoalStore(baseDirectoryURL: destDir)
-        #expect(migratedGoal.goal == "切目录前未回车目标")
-
-        // 2h. App quit (flush) saves pending draft
-        _ = try startTypingDraft("退出前未回车目标")
-        controller.flush()
-        #expect(goalStore.goal == "退出前未回车目标")
-        let diskAfterQuit = GoalStore(baseDirectoryURL: destDir)
-        #expect(diskAfterQuit.goal == "退出前未回车目标")
     }
 
     // MARK: - Item 3: Offline / missing storage directory protection & memory-only migration
@@ -334,7 +176,7 @@ struct GoalReviewFixesTests {
         #expect(!FileManager.default.fileExists(atPath: offlineDir.path))
 
         let offlineStore = GoalStore(baseDirectoryURL: offlineDir, calendar: cal, nowProvider: { day1 })
-        _ = offlineStore.handlePanelOpening(now: day1, reduceMotion: true)
+        _ = offlineStore.handlePanelOpening(now: day1)
         #expect(!FileManager.default.fileExists(atPath: offlineDir.path))
 
         // Simulate external drive reconnecting with real goal.json on disk
@@ -350,14 +192,14 @@ struct GoalReviewFixesTests {
         try realBytes.write(to: offlineDir.appendingPathComponent("goal.json"), options: .atomic)
 
         // Next open/persist on reconnected drive must read disk first and NEVER wipe real goal.json
-        _ = offlineStore.handlePanelOpening(now: day2, reduceMotion: true)
-        #expect(offlineStore.goal == "外接盘上真实的长期目标")
+        _ = offlineStore.handlePanelOpening(now: day2)
+        #expect(offlineStore.heroTodo?.text == "外接盘上真实的长期目标")
         #expect(offlineStore.todos.contains(where: { $0.text == "外接盘真实待办" }))
         let verifyReconnected = GoalStore(baseDirectoryURL: offlineDir, calendar: cal, nowProvider: { day2 })
-        #expect(verifyReconnected.goal == "外接盘上真实的长期目标")
+        #expect(verifyReconnected.heroTodo?.text == "外接盘上真实的长期目标")
 
         // 3b. allowMissingSource (memoryOnly) directory switch: source dir disappeared while running,
-        // switching to a new empty folder must carry in-memory goal & todos without recreating lost source dir!
+        // switching to a new empty folder must carry in-memory todos without recreating lost source dir!
         let sourceDir = try makeTempDir("GoalLostSource")
         let destDir = try makeTempDir("GoalMigratedDest")
         defer {
@@ -372,10 +214,7 @@ struct GoalReviewFixesTests {
         noteStore.updateText("内存里的笔记")
         let settings = makeSettings(defaults: defaults)
         let goalStore = GoalStore(baseDirectoryURL: sourceDir, calendar: cal, nowProvider: { day1 })
-        goalStore.updateGoal("不能丢失的内存目标")
-        if let firstID = goalStore.todos.first?.id {
-            goalStore.updateTodoText("不能丢失的内存待办", for: firstID)
-        }
+        _ = goalStore.appendTodo(text: "不能丢失的内存待办")
         let controller = NotchPanelController(
             store: noteStore,
             goalStore: goalStore,
@@ -394,17 +233,15 @@ struct GoalReviewFixesTests {
         // Switch storage with allowMissingSource: true -> memoryOnly migration
         _ = try noteStore.switchStorageDirectory(to: destDir, allowMissingSource: true)
         #expect(!FileManager.default.fileExists(atPath: sourceDir.path))
-        #expect(goalStore.goal == "不能丢失的内存目标")
         #expect(goalStore.todos.contains(where: { $0.text == "不能丢失的内存待办" }))
         let persistedAtDest = GoalStore(baseDirectoryURL: destDir)
-        #expect(persistedAtDest.goal == "不能丢失的内存目标")
         #expect(persistedAtDest.todos.contains(where: { $0.text == "不能丢失的内存待办" }))
 
         // 3c. Conflict rule: switching to a directory that already has an independent goal.json (without notes.json)
         // must fail and leave the destination's goal.json untouched!
         let conflictDest = try makeTempDir("GoalConflictDest")
         defer { try? FileManager.default.removeItem(at: conflictDest) }
-        let existingGoalState = PersistedGoalState(goal: "目标目录已有目标", todos: [], lastOpenedDay: "2026-12-24")
+        let existingGoalState = PersistedGoalState(goal: "", todos: [GoalTodoItem(text: "目标目录已有待办")], lastOpenedDay: "2026-12-24")
         let existingGoalBytes = try JSONEncoder().encode(existingGoalState)
         try existingGoalBytes.write(to: conflictDest.appendingPathComponent("goal.json"), options: .atomic)
 
@@ -424,10 +261,10 @@ struct GoalReviewFixesTests {
             nowProvider: { day1 },
             allowsCreatingMissingBaseDirectory: true
         )
-        freshStore.updateGoal("全新用户第一个目标")
+        _ = freshStore.appendTodo(text: "全新用户第一条待办")
         #expect(FileManager.default.fileExists(atPath: freshBuiltInDir.appendingPathComponent("goal.json").path))
         let freshReload = GoalStore(baseDirectoryURL: freshBuiltInDir)
-        #expect(freshReload.goal == "全新用户第一个目标")
+        #expect(freshReload.heroTodo?.text == "全新用户第一条待办")
     }
 
     @Test func briefExternalDriveDisconnectRewritesCleanlyAndTrueConflictPreservesBothWritable() throws {
@@ -445,9 +282,7 @@ struct GoalReviewFixesTests {
             try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
 
             let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
-            store.updateGoal("今年目标")
-            let todo1 = try #require(store.todos.first)
-            store.updateTodoText("初始待办", for: todo1.id)
+            let todo1 = try #require(store.appendTodo(text: "初始待办"))
             store.flush()
             #expect(store.isWriteBlockedDueToLoadError == false)
 
@@ -465,8 +300,7 @@ struct GoalReviewFixesTests {
             try FileManager.default.moveItem(at: parkedDir, to: driveDir)
 
             // Edit again -> should write cleanly with both edits, no conflict file, stays writable!
-            let todo2 = store.insertTodo(after: todo1.id)
-            store.updateTodoText("插回后再加的待办", for: todo2.id)
+            _ = try #require(store.appendTodo(text: "插回后再加的待办"))
             store.flush()
 
             #expect(store.isWriteBlockedDueToLoadError == false)
@@ -474,7 +308,6 @@ struct GoalReviewFixesTests {
             #expect(files.filter { $0.hasPrefix("goal.conflict-") }.isEmpty)
 
             let reloaded = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
-            #expect(reloaded.goal == "今年目标")
             #expect(reloaded.todos.map(\.text) == ["断盘期间改的待办", "插回后再加的待办"])
         }
 
@@ -488,23 +321,20 @@ struct GoalReviewFixesTests {
             try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
 
             let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
-            store.updateGoal("原始目标")
-            let todo1 = try #require(store.todos.first)
-            store.updateTodoText("原始待办", for: todo1.id)
+            let todo1 = try #require(store.appendTodo(text: "原始待办"))
             store.flush()
 
             // Disconnect
             try FileManager.default.moveItem(at: driveDir, to: parkedDir)
 
             // Edit in memory while offline
-            store.updateGoal("离线在内存改的目标")
             store.updateTodoText("离线待办", for: todo1.id)
             store.flush()
             #expect(!FileManager.default.fileExists(atPath: driveDir.path))
 
             // Meanwhile, another machine/process modified goal.json on the drive
             let externalState = PersistedGoalState(
-                goal: "别处修改的磁盘目标",
+                goal: "",
                 todos: [GoalTodoItem(text: "别处修改的磁盘待办", isDone: false)],
                 lastOpenedDay: "2026-12-24",
                 updatedAt: day1.addingTimeInterval(60)
@@ -518,7 +348,6 @@ struct GoalReviewFixesTests {
 
             // 1) Adopted disk state and stayed writable
             #expect(store.isWriteBlockedDueToLoadError == false)
-            #expect(store.goal == "别处修改的磁盘目标")
             #expect(store.todos.map(\.text) == ["别处修改的磁盘待办"])
 
             // 2) Conflict file preserves the offline in-memory copy
@@ -527,15 +356,12 @@ struct GoalReviewFixesTests {
             #expect(conflicts.count == 1)
             let conflictData = try Data(contentsOf: driveDir.appendingPathComponent(conflicts[0]))
             let conflictDecoded = try JSONDecoder().decode(PersistedGoalState.self, from: conflictData)
-            #expect(conflictDecoded.goal == "离线在内存改的目标")
             #expect(conflictDecoded.todos.map(\.text) == ["离线待办"])
 
             // 3) Store stays writable for subsequent edits
-            let nextTodo = store.insertTodo(after: store.todos.first?.id)
-            store.updateTodoText("冲突解决后的新待办", for: nextTodo.id)
+            _ = try #require(store.appendTodo(text: "冲突解决后的新待办"))
             store.flush()
             let reloaded = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
-            #expect(reloaded.goal == "别处修改的磁盘目标")
             #expect(reloaded.todos.map(\.text) == ["别处修改的磁盘待办", "冲突解决后的新待办"])
         }
 
@@ -552,14 +378,14 @@ struct GoalReviewFixesTests {
             try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
 
             let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
-            store.updateGoal("旧目标")
+            let todo1 = try #require(store.appendTodo(text: "旧待办"))
             store.flush()
 
             try FileManager.default.moveItem(at: driveDir, to: parkedDir)
-            store.updateGoal("离线新目标")
+            store.updateTodoText("离线新待办", for: todo1.id)
             store.flush()
 
-            let externalState = PersistedGoalState(goal: "外部磁盘目标", todos: [], lastOpenedDay: "2026-12-24")
+            let externalState = PersistedGoalState(goal: "", todos: [GoalTodoItem(text: "外部磁盘待办")], lastOpenedDay: "2026-12-24")
             let externalBytes = try JSONEncoder().encode(externalState)
             try externalBytes.write(to: parkedDir.appendingPathComponent("goal.json"), options: .atomic)
             try FileManager.default.moveItem(at: parkedDir, to: driveDir)
@@ -567,7 +393,7 @@ struct GoalReviewFixesTests {
 
             #expect(store.persistNow() == false)
             #expect(store.isWriteBlockedDueToLoadError == true)
-            #expect(store.goal == "离线新目标")
+            #expect(store.todos.map(\.text) == ["离线新待办"])
             #expect(try Data(contentsOf: driveDir.appendingPathComponent("goal.json")) == externalBytes)
         }
 
@@ -580,14 +406,14 @@ struct GoalReviewFixesTests {
             try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
 
             let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
-            store.updateGoal("旧目标")
+            _ = store.appendTodo(text: "旧待办")
             store.flush()
 
             try FileManager.default.moveItem(at: driveDir, to: parkedDir)
             _ = store.persistNow() // marks sawDirectoryMissingSinceLoad without local edits
 
             let externalState = PersistedGoalState(
-                goal: "别处更新的目标",
+                goal: "",
                 todos: [GoalTodoItem(text: "新待办", isDone: false)],
                 lastOpenedDay: "2026-12-24"
             )
@@ -595,8 +421,7 @@ struct GoalReviewFixesTests {
                 .write(to: parkedDir.appendingPathComponent("goal.json"), options: .atomic)
             try FileManager.default.moveItem(at: parkedDir, to: driveDir)
 
-            _ = store.handlePanelOpening(now: day1, reduceMotion: true)
-            #expect(store.goal == "别处更新的目标")
+            _ = store.handlePanelOpening(now: day1)
             #expect(store.todos.map(\.text) == ["新待办"])
             #expect(store.isWriteBlockedDueToLoadError == false)
             let files = try FileManager.default.contentsOfDirectory(atPath: driveDir.path)

@@ -68,10 +68,8 @@ struct FocusTimerRenderSnapshots {
             store.addTab(text: extra, select: false)
         }
         let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("一年内开通 X 创作者收益")
-        if let first = goalStore.todos.first {
-            goalStore.updateTodoText("完成本周长文终稿", for: first.id)
-        }
+        goalStore.appendTodo(text: "一年内开通 X 创作者收益")
+        goalStore.appendTodo(text: "完成本周长文终稿")
 
         let settings = AppSettingsStore(
             defaults: defaults,

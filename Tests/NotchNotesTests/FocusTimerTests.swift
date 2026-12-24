@@ -425,10 +425,9 @@ struct FocusTimerTests {
         #expect(c.focusTimer.active && c.focusTimer.clock == "25:00")
         #expect(c.drawerState.isShowingGoalPage)
 
-        // Edit goal title and toggle goal todo while timer runs
-        c.goalStore.updateGoal("完成番茄钟独立化")
-        if let firstTodo = c.goalStore.todos.first {
-            c.goalStore.updateTodoText("核对目标页计时", for: firstTodo.id)
+        // Add and toggle todo on Today page while timer runs
+        if let firstTodo = c.goalStore.appendTodo(text: "完成番茄钟独立化") {
+            c.goalStore.updateTodoText("核对待办页计时", for: firstTodo.id)
             c.goalStore.toggleTodoDone(for: firstTodo.id)
         }
         now += 60

@@ -424,29 +424,45 @@ struct AppStrings: Sendable {
         }
     }
 
-    // MARK: - Goal Page
+    // MARK: - Today To-Do Page
 
-    var goalPageTitle: String {
-        localized(zh: "目标", en: "Goal", ko: "목표")
+    var todayPageTitle: String {
+        localized(zh: "待办", en: "To-Do", ko: "할 일")
     }
 
-    var goalPlaceholder: String {
-        localized(zh: "写下一个目标", en: "Write a goal", ko: "목표를 적어보세요")
+    var todayAddFirstPlaceholder: String {
+        localized(zh: "想到什么，写这儿", en: "What’s on your mind?", ko: "떠오르는 일을 적어보세요")
     }
 
-    var goalTodoPlaceholder: String {
-        localized(zh: "今天先做哪一步？", en: "What’s the first step today?", ko: "오늘 첫 단계는 무엇인가요?")
+    var todayAddAnotherPlaceholder: String {
+        localized(zh: "再加一件", en: "Add another", ko: "하나 더 추가")
     }
 
-    var goalAccessibilityLabel: String {
-        localized(zh: "目标", en: "Goal", ko: "목표")
+    var todayAllDoneTitle: String {
+        localized(zh: "都做完了", en: "All done", ko: "모두 완료")
     }
 
-    var goalTodoToggleAccessibility: String {
-        localized(zh: "勾选待办", en: "Toggle to-do", ko: "할 일 완료 전환")
+    func todayDoneCount(_ count: Int) -> String {
+        localized(zh: "今天做完 \(count) 件", en: "\(count) done today", ko: "오늘 \(count)건 완료")
     }
 
-    func goalDotAccessibility(_ title: String, count: Int) -> String {
+    var todayBackToTodos: String {
+        localized(zh: "回到待办", en: "Back to to-dos", ko: "할 일로 돌아가기")
+    }
+
+    func todayCompleteAction(_ text: String) -> String {
+        localized(zh: "做完：\(text)", en: "Complete: \(text)", ko: "완료: \(text)")
+    }
+
+    func todayRestoreAction(_ text: String) -> String {
+        localized(zh: "找回来：\(text)", en: "Restore: \(text)", ko: "되돌리기: \(text)")
+    }
+
+    var todayTodoAccessibility: String {
+        localized(zh: "待办", en: "To-do", ko: "할 일")
+    }
+
+    func todayDotAccessibility(_ title: String, count: Int) -> String {
         localized(
             zh: "第 1 页，共 \(count) 页：\(title)",
             en: "Page 1 of \(count): \(title)",
@@ -454,12 +470,12 @@ struct AppStrings: Sendable {
         )
     }
 
-    var switchToGoalHint: String {
-        localized(zh: "切换到目标页", en: "Switches to the Goal page", ko: "목표 페이지로 전환합니다")
+    var switchToTodayHint: String {
+        localized(zh: "切换到待办页", en: "Switches to the To-Do page", ko: "할 일 페이지로 전환합니다")
     }
 
-    var goalShareDisabledHelp: String {
-        localized(zh: "目标页不支持分享", en: "Goal page cannot be shared", ko: "목표 페이지는 공유할 수 없습니다")
+    var todayShareDisabledHelp: String {
+        localized(zh: "待办页不支持分享", en: "To-Do page cannot be shared", ko: "할 일 페이지는 공유할 수 없습니다")
     }
 
     var languageHeader: String {

@@ -80,7 +80,7 @@ struct PreReleaseFollowUpFixesTests {
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText("# 普通笔记")
         let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("今日目标")
+        goalStore.appendTodo(text: "今日待办")
         goalStore.flush()
 
         let settings = AppSettingsStore(defaults: defaults, systemAppearanceIsDark: true)
@@ -286,7 +286,7 @@ struct PreReleaseFollowUpFixesTests {
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText("# 原笔记")
         let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("初始目标")
+        let firstTodo = try #require(goalStore.appendTodo(text: "初始待办"))
         goalStore.flush()
 
         let settings = AppSettingsStore(defaults: defaults, systemAppearanceIsDark: true)
@@ -308,21 +308,8 @@ struct PreReleaseFollowUpFixesTests {
         controller.drawerState.isShowingGoalPage = true
         controller.expand(animated: false, activate: true)
 
-        // Focus goal title and type an uncommitted edit, plus queue a debounced todo edit.
-        let titleFocused = waitUntil(panel: controller.drawerPanel) {
-            guard let field = self.findGoalTitleField(in: controller.drawerPanel.contentView) else { return false }
-            controller.drawerPanel.allowsKeyActivation = true
-            _ = controller.drawerPanel.makeFirstResponder(field)
-            return field.currentEditor() is NSTextView && controller.drawerState.onCommitPendingGoalTitleEdit != nil
-        }
-        #expect(titleFocused)
-        let titleField = try #require(findGoalTitleField(in: controller.drawerPanel.contentView))
-        let titleEditor = try #require(titleField.currentEditor() as? NSTextView)
-        titleEditor.selectAll(nil)
-        titleEditor.insertText("未回车的新目标", replacementRange: titleEditor.selectedRange())
-
-        let todoID = try #require(goalStore.todos.first?.id)
-        goalStore.updateTodoText("还在防抖中的待办", for: todoID)
+        // Queue a debounced todo edit before CLI switches to a newly added note.
+        goalStore.updateTodoText("还在防抖中的待办", for: firstTodo.id)
 
         // Send CLI `notch-notes add --text ... --select` over the live IPC socket.
         let outcome = try await Task.detached(priority: .userInitiated) {
@@ -340,14 +327,13 @@ struct PreReleaseFollowUpFixesTests {
         let createdNote = try #require(response.note)
         #expect(createdNote.isActive == true)
 
-        // Panel must have left Goal page and switched to the newly selected note.
+        // Panel must have left Today page and switched to the newly selected note.
         #expect(controller.drawerState.isShowingGoalPage == false)
         #expect(store.activeTabID.uuidString == createdNote.id)
         #expect(store.text == "# CLI 新建笔记\n已切换过来")
 
-        // Both the in-progress goal title and debounced todo must be saved to disk before leaving.
+        // The debounced todo edit must be flushed to disk before leaving.
         let reloadedGoalStore = GoalStore(baseDirectoryURL: dir)
-        #expect(reloadedGoalStore.goal == "未回车的新目标")
         #expect(reloadedGoalStore.todos.contains { $0.text == "还在防抖中的待办" })
     }
 
@@ -364,7 +350,7 @@ struct PreReleaseFollowUpFixesTests {
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText("# 原笔记")
         let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("保持留在目标页")
+        goalStore.appendTodo(text: "保持留在待办页")
         goalStore.flush()
 
         let settings = AppSettingsStore(defaults: defaults, systemAppearanceIsDark: true)

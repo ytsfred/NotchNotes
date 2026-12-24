@@ -46,10 +46,8 @@ struct BottomBarPolishTests {
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText(text)
         let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("收整刘海笔记底栏细节")
-        if let first = goalStore.todos.first {
-            goalStore.updateTodoText("核对右侧图标对齐与悬停反馈", for: first.id)
-        }
+        goalStore.appendTodo(text: "收整刘海笔记底栏细节")
+        goalStore.appendTodo(text: "核对右侧图标对齐与悬停反馈")
 
         let settings = AppSettingsStore(
             defaults: defaults,

@@ -1154,12 +1154,12 @@ final class NotchPanelController: NSObject {
             imageStore?.updateBaseDirectory(newDirectory)
         }
         store.onWillMigrateStorageDirectory = { [weak self] _, destinationDirectory in
-            self?.drawerState.commitPendingGoalTitleEditIfNeeded()
+            self?.drawerState.commitPendingTodayEditsIfNeeded()
             try self?.pinnedPaperStore.prepareMigration(to: destinationDirectory)
             try self?.goalStore.prepareMigration(to: destinationDirectory, memoryOnly: false)
         }
         store.onWillMigrateMemoryOnlyStorageDirectory = { [weak self] destinationDirectory in
-            self?.drawerState.commitPendingGoalTitleEditIfNeeded()
+            self?.drawerState.commitPendingTodayEditsIfNeeded()
             try self?.goalStore.prepareMigration(to: destinationDirectory, memoryOnly: true)
         }
         store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
@@ -1355,10 +1355,7 @@ final class NotchPanelController: NSObject {
         let layout = layout(for: display)
         fullScreenSource = nil
         cancelCollapse()
-        let pendingWriteGen = prepareGoalPageForOpening(
-            animated: animated,
-            routingToGoal: routingToGoalIfFirstOpenToday
-        )
+        prepareGoalPageForOpening(routingToGoal: routingToGoalIfFirstOpenToday)
         isExpanded = true
         isRevealedForFileDrag = false
         drawerState.dockedHeight = nil
@@ -1385,7 +1382,6 @@ final class NotchPanelController: NSObject {
         hotPanel.orderOut(nil)
         setDrawerExpanded(true, animated: animated)
         syncNotchIdleMonitoring()
-        scheduleGoalWriteAnimationStart(generation: pendingWriteGen, animated: animated)
         if startsEventMonitoring {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isExpanded, !self.isPinned, self.presentationGeneration == generation else { return }
@@ -1461,7 +1457,7 @@ final class NotchPanelController: NSObject {
     }
 
     func setPinned(_ pinned: Bool, animated: Bool = true) {
-        drawerState.commitPendingGoalTitleEditIfNeeded()
+        drawerState.commitPendingTodayEditsIfNeeded()
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: false)
         }
@@ -2037,9 +2033,7 @@ final class NotchPanelController: NSObject {
         isTrackingBackgroundMove = false
         cancelPendingDrawerWindowAnimations()
 
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -2047,9 +2041,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -2178,10 +2170,7 @@ final class NotchPanelController: NSObject {
             break
         }
 
-        let pendingWriteGen = prepareGoalPageForOpening(
-            animated: animated,
-            routingToGoal: routingToGoalIfFirstOpenToday
-        )
+        prepareGoalPageForOpening(routingToGoal: routingToGoalIfFirstOpenToday)
 
         let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
         let targetHeight: CGFloat
@@ -2245,46 +2234,19 @@ final class NotchPanelController: NSObject {
         syncEdgeMouseMovedMonitoring()
         syncMousePollingState()
         slashPopupController.sync()
-        scheduleGoalWriteAnimationStart(generation: pendingWriteGen, animated: animated && shouldAnimateRightEdgeMotion)
     }
 
-    private func prepareGoalPageForOpening(animated: Bool, routingToGoal: Bool = true) -> Int? {
+    private func prepareGoalPageForOpening(routingToGoal: Bool = true) {
         guard routingToGoal else {
             // Explicit note/new-note entry: run cross-day cleanup at most once without consuming
-            // today's first Goal-page display or playing the Goal write animation.
+            // today's first-open routing.
             _ = goalStore.performCrossDayCleanupIfNeeded(now: nowProvider())
-            drawerState.finishGoalWriteAnimationImmediately()
             drawerState.isShowingGoalPage = false
-            return nil
+            return
         }
-        let outcome = goalStore.handlePanelOpening(
-            now: nowProvider(),
-            reduceMotion: reduceMotionProvider()
-        )
+        let outcome = goalStore.handlePanelOpening(now: nowProvider())
         if outcome.isFirstOpenToday {
-            drawerState.isShowingGoalPage = true
-            if outcome.shouldAnimateGoal {
-                return drawerState.prepareGoalWriteAnimation()
-            } else {
-                drawerState.finishGoalWriteAnimationImmediately()
-                return nil
-            }
-        } else {
-            drawerState.finishGoalWriteAnimationImmediately()
-            return nil
-        }
-    }
-
-    private func scheduleGoalWriteAnimationStart(generation: Int?, animated: Bool) {
-        guard let generation else { return }
-        let delay: TimeInterval = (animated && startsEventMonitoring) ? 0.24 : 0.0
-        if delay <= 0 {
-            drawerState.startGoalWriteAnimation(generation: generation)
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, self.isExpanded, self.drawerState.isShowingGoalPage else { return }
-                self.drawerState.startGoalWriteAnimation(generation: generation)
-            }
+            drawerState.isShowingGoalPage = outcome.shouldRouteToTodayPage
         }
     }
 
@@ -2313,9 +2275,7 @@ final class NotchPanelController: NSObject {
             return
         }
 
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -2375,9 +2335,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         isExpanded = false
@@ -3142,9 +3100,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -3470,18 +3426,22 @@ final class NotchPanelController: NSObject {
     }
 
     private func estimatedGoalPageContentHeight(containerWidth: CGFloat) -> CGFloat {
-        let headlineHeight: CGFloat = 54
-        guard goalStore.hasGoal else {
-            return headlineHeight + 48
+        let undone = goalStore.undoneTodos
+        guard let hero = undone.first else {
+            return goalStore.hasDoneTodos ? 220 : 120
         }
-        let usableWidth = max(140, containerWidth - 64)
-        let charsPerLine = max(12, Int(usableWidth / 15.0))
-        let rowsHeight = goalStore.todos.reduce(CGFloat(0)) { partial, item in
-            let count = max(1, item.text.count)
-            let lines = max(1, Int(ceil(Double(count) / Double(charsPerLine))))
-            return partial + CGFloat(lines) * 26 + 4
+        let heroUsableWidth = max(140, containerWidth - 94)
+        let heroCharsPerLine = max(8, Int(heroUsableWidth / 33.0))
+        let heroLines = max(1, Int(ceil(Double(max(1, hero.text.count)) / Double(heroCharsPerLine))))
+        let heroHeight = CGFloat(heroLines) * 45 + 16
+        let restUsableWidth = max(140, containerWidth - 92)
+        let restCharsPerLine = max(12, Int(restUsableWidth / 17.0))
+        let restHeight = undone.dropFirst().reduce(CGFloat(0)) { partial, item in
+            let lines = max(1, Int(ceil(Double(max(1, item.text.count)) / Double(restCharsPerLine))))
+            return partial + CGFloat(lines) * 24 + 11
         }
-        return headlineHeight + max(30, rowsHeight) + 28
+        let footerReserve: CGFloat = goalStore.hasDoneTodos ? 44 : 16
+        return heroHeight + 22 + restHeight + 36 + footerReserve
     }
 
     private func estimatedTextHeight(for text: String, containerWidth: CGFloat) -> CGFloat {
@@ -3679,9 +3639,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
@@ -3718,9 +3676,8 @@ final class NotchPanelController: NSObject {
 
     private func prepareForIPCNoteSelection() {
         if drawerState.isShowingGoalPage {
-            drawerState.commitPendingGoalTitleEditIfNeeded()
+            drawerState.commitPendingTodayEditsIfNeeded()
             goalStore.flush()
-            drawerState.finishGoalWriteAnimationImmediately()
             drawerState.highlightedNoteID = nil
             drawerState.isShowingGoalPage = false
         } else if let range = editorInteractionState.currentSelectionRange() {
@@ -3791,9 +3748,7 @@ final class NotchPanelController: NSObject {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let targetDisplay = resolveShareDisplay() else { return }
 
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -3801,9 +3756,7 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingGoalTitleEditIfNeeded()
-        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
-        drawerState.finishGoalWriteAnimationImmediately()
+        drawerState.commitPendingTodayEditsIfNeeded()
         goalStore.flush()
         store.flush(waitForDisk: false)
 
@@ -3845,7 +3798,7 @@ final class NotchPanelController: NSObject {
 
     @discardableResult
     func handleDrawerEscape() -> Bool {
-        if drawerState.cancelPendingGoalTitleEditIfEditing() {
+        if drawerState.cancelPendingTodayEditIfEditing() {
             return true
         }
         if printPreviewController.isPresenting {
@@ -3884,11 +3837,10 @@ final class NotchPanelController: NSObject {
     }
 
     func createNote() {
-        drawerState.commitPendingGoalTitleEditIfNeeded()
+        drawerState.commitPendingTodayEditsIfNeeded()
         if !drawerState.isShowingGoalPage, let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.finishGoalWriteAnimationImmediately()
         drawerState.isShowingGoalPage = false
         store.addTab()
         expand(animated: true, activate: true, routingToGoalIfFirstOpenToday: false)
@@ -5452,7 +5404,7 @@ final class NotchPanelController: NSObject {
         ipcServer = nil
         printPreviewController.dismiss(animated: false)
         pinnedPaperManager.closeAllWindowsWithoutDeleting()
-        drawerState.commitPendingGoalTitleEditIfNeeded()
+        drawerState.commitPendingTodayEditsIfNeeded()
         pinnedPaperStore.flush()
         goalStore.flush()
         hotPanel.orderOut(nil)

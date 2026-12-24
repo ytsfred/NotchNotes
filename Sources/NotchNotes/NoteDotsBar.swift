@@ -286,11 +286,11 @@ struct NoteDotsTopBar: View {
         }
         let title = titles.indices.contains(dot.index) ? titles[dot.index] : ""
         let a11yLabel = isGoalDot
-            ? strings.goalDotAccessibility(title, count: ids.count)
+            ? strings.todayDotAccessibility(title, count: ids.count)
             : strings.noteDotAccessibility(title, position: dot.index + 1, count: ids.count)
         let a11yHint = dot.isCurrent
             ? strings.showNoteListHint
-            : (isGoalDot ? strings.switchToGoalHint : strings.switchToThisNoteHint)
+            : (isGoalDot ? strings.switchToTodayHint : strings.switchToThisNoteHint)
         return Capsule(style: .continuous)
             .fill(fill)
             .frame(width: size.width, height: size.height)

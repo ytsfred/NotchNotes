@@ -45,7 +45,7 @@ struct PersistedGoalState: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
-        goal = try container.decode(String.self, forKey: .goal)
+        goal = try container.decodeIfPresent(String.self, forKey: .goal) ?? ""
         todos = try container.decode([GoalTodoItem].self, forKey: .todos)
         lastOpenedDay = try container.decodeIfPresent(String.self, forKey: .lastOpenedDay)
         lastCleanupDay = try container.decodeIfPresent(String.self, forKey: .lastCleanupDay) ?? lastOpenedDay
@@ -78,7 +78,7 @@ private struct GoalDiskContent: Equatable {
 struct GoalOpenOutcome: Equatable, Sendable {
     let isFirstOpenToday: Bool
     let didCleanupCompletedTodos: Bool
-    let shouldAnimateGoal: Bool
+    let shouldRouteToTodayPage: Bool
 }
 
 enum GoalStoreError: LocalizedError, Sendable {
@@ -93,7 +93,7 @@ enum GoalStoreError: LocalizedError, Sendable {
         case let .directoryUnavailable(path):
             return "Storage directory is unavailable: \(path)"
         case let .persistFailed(reason):
-            return "Failed to save goal page: \(reason)"
+            return "Failed to save to-do page: \(reason)"
         }
     }
 }
@@ -102,7 +102,6 @@ enum GoalStoreError: LocalizedError, Sendable {
 final class GoalStore: ObservableObject {
     static let archiveFileName = "goal.json"
 
-    @Published private(set) var goal: String = ""
     @Published private(set) var todos: [GoalTodoItem] = []
     @Published private(set) var lastOpenedDay: String?
     @Published private(set) var lastCleanupDay: String?
@@ -124,9 +123,6 @@ final class GoalStore: ObservableObject {
     private var hasUnsavedLocalChanges = false
     private var pendingSave: DispatchWorkItem?
     private var isDirty = false
-    /// In-memory-only trailing empty todo appended solely to receive default focus when opening
-    /// Goal page; discarded without writing disk if the user closes before typing into it.
-    private(set) var transientTrailingEmptyTodoID: UUID?
     private static let saveDelay: TimeInterval = 0.25
 
     init(
@@ -167,16 +163,36 @@ final class GoalStore: ObservableObject {
         )
     }
 
-    var trimmedGoal: String {
-        goal.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var hasGoal: Bool {
-        !trimmedGoal.isEmpty
-    }
-
     var fileURL: URL {
         archiveURL
+    }
+
+    var undoneTodos: [GoalTodoItem] {
+        todos.filter { !$0.isDone && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    var doneTodos: [GoalTodoItem] {
+        todos.filter { $0.isDone && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    var heroTodo: GoalTodoItem? {
+        undoneTodos.first
+    }
+
+    var secondaryUndoneTodos: [GoalTodoItem] {
+        Array(undoneTodos.dropFirst())
+    }
+
+    var hasUndoneTodos: Bool {
+        heroTodo != nil
+    }
+
+    var hasDoneTodos: Bool {
+        !doneTodos.isEmpty
+    }
+
+    var hasAnyTodos: Bool {
+        hasUndoneTodos || hasDoneTodos
     }
 
     static func localDayKey(for date: Date, calendar: Calendar = .current) -> String {
@@ -187,8 +203,16 @@ final class GoalStore: ObservableObject {
         return String(format: "%04d-%02d-%02d", year, month, day)
     }
 
+    static func normalizedTodoText(_ rawText: String) -> String {
+        rawText
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Performs cross-day cleanup at most once per local calendar day, without consuming
-    /// today's first-open Goal page routing (`lastOpenedDay`).
+    /// today's first-open routing (`lastOpenedDay`).
     @discardableResult
     func performCrossDayCleanupIfNeeded(now: Date? = nil) -> Bool {
         _ = reconcileDiskIfDirectoryReturned()
@@ -209,11 +233,7 @@ final class GoalStore: ObservableObject {
             if hadDone || surviving.count != todos.count {
                 didCleanup = hadDone
             }
-            var nextTodos = surviving
-            if hasGoal {
-                nextTodos.append(GoalTodoItem(text: "", isDone: false))
-            }
-            todos = nextTodos
+            todos = surviving
             lastCleanupDay = today
             hasUnsavedLocalChanges = true
             persistNow()
@@ -223,11 +243,12 @@ final class GoalStore: ObservableObject {
         return didCleanup
     }
 
-    /// Evaluates whether this ordinary panel open is the first Goal-page open on the current local calendar day.
+    /// Evaluates whether this ordinary panel open is the first open on the current local calendar day.
     /// - Never runs on a timer; only invoked when the panel opens so midnight rollover never
     ///   interrupts active typing.
+    /// - Routes to the Today page ONLY if there is at least one undone todo after cross-day cleanup.
     @discardableResult
-    func handlePanelOpening(now: Date? = nil, reduceMotion: Bool = false) -> GoalOpenOutcome {
+    func handlePanelOpening(now: Date? = nil) -> GoalOpenOutcome {
         _ = reconcileDiskIfDirectoryReturned()
         let currentDate = now ?? nowProvider()
         let today = Self.localDayKey(for: currentDate, calendar: calendar)
@@ -237,12 +258,8 @@ final class GoalStore: ObservableObject {
             return GoalOpenOutcome(
                 isFirstOpenToday: false,
                 didCleanupCompletedTodos: didCleanup,
-                shouldAnimateGoal: false
+                shouldRouteToTodayPage: false
             )
-        }
-
-        if hasGoal {
-            ensureTrailingEmptyTodoInMemory()
         }
 
         lastOpenedDay = today
@@ -254,11 +271,10 @@ final class GoalStore: ObservableObject {
         }
         persistNow()
 
-        let shouldAnimate = hasGoal && !reduceMotion
         return GoalOpenOutcome(
             isFirstOpenToday: true,
             didCleanupCompletedTodos: didCleanup,
-            shouldAnimateGoal: shouldAnimate
+            shouldRouteToTodayPage: hasUndoneTodos
         )
     }
 
@@ -269,159 +285,103 @@ final class GoalStore: ObservableObject {
         let today = Self.localDayKey(for: currentDate, calendar: calendar)
         lastOpenedDay = today
         lastCleanupDay = today
-        if hasGoal {
-            ensureTrailingEmptyTodoInMemory()
-        }
         hasUnsavedLocalChanges = true
         persistNow()
     }
 
-    func updateGoal(_ rawText: String) {
-        _ = reconcileDiskIfDirectoryReturned()
-        let normalized = rawText
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard goal != normalized else {
-            if hasGoal { ensureTrailingEmptyTodoInMemory() }
-            return
-        }
-        goal = normalized
-        hasUnsavedLocalChanges = true
-        if hasGoal {
-            ensureTrailingEmptyTodoInMemory()
-        }
-        persistNow()
-    }
-
-    func updateTodoText(_ text: String, for id: UUID) {
-        _ = reconcileDiskIfDirectoryReturned()
-        guard let index = todos.firstIndex(where: { $0.id == id }) else { return }
-        guard todos[index].text != text else { return }
-        if id == transientTrailingEmptyTodoID {
-            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                todos[index].text = text
-                return
-            }
-            transientTrailingEmptyTodoID = nil
-        }
-        todos[index].text = text
-        hasUnsavedLocalChanges = true
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && todos[index].isDone {
-            todos[index].isDone = false
-        }
-        scheduleSave()
-    }
-
-    func toggleTodoDone(for id: UUID) {
-        _ = reconcileDiskIfDirectoryReturned()
-        guard let index = todos.firstIndex(where: { $0.id == id }) else { return }
-        guard !todos[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return
-        }
-        todos[index].isDone.toggle()
-        hasUnsavedLocalChanges = true
-        persistNow()
-    }
-
-    /// Inserts a new unchecked todo right after `id` (or at the end if not found) immediately
-    /// so it renders on the same frame with zero delay.
     @discardableResult
-    func insertTodo(after id: UUID?, persist: Bool = true) -> GoalTodoItem {
-        if persist {
-            _ = reconcileDiskIfDirectoryReturned()
-        }
-        if persist, let id, id == transientTrailingEmptyTodoID {
-            transientTrailingEmptyTodoID = nil
-        }
-        let newItem = GoalTodoItem(text: "", isDone: false)
-        if let id, let index = todos.firstIndex(where: { $0.id == id }) {
-            todos.insert(newItem, at: index + 1)
-        } else {
-            todos.append(newItem)
-        }
-        if persist {
-            hasUnsavedLocalChanges = true
-            persistNow()
-        } else {
-            transientTrailingEmptyTodoID = newItem.id
-        }
-        return newItem
-    }
-
-    /// Returns the existing trailing empty todo if present; otherwise appends an in-memory
-    /// transient empty todo (without marking dirty or writing to disk) via `insertTodo`.
-    @discardableResult
-    func prepareTrailingEmptyTodoForFocus() -> GoalTodoItem? {
-        guard hasGoal else { return nil }
-        if let last = todos.last,
-           last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return last
-        }
-        return insertTodo(after: todos.last?.id, persist: false)
-    }
-
-    /// Removes the transient focus-only trailing empty todo if the user never typed into it,
-    /// without marking dirty or touching disk.
-    func discardTransientTrailingEmptyTodoIfUntouched() {
-        guard let id = transientTrailingEmptyTodoID else { return }
-        transientTrailingEmptyTodoID = nil
-        if let index = todos.firstIndex(where: { $0.id == id }),
-           todos[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           !todos[index].isDone {
-            todos.remove(at: index)
-        }
-    }
-
-    @discardableResult
-    func appendTodo(text: String, isDone: Bool = false) -> GoalTodoItem {
+    func appendTodo(text: String, isDone: Bool = false) -> GoalTodoItem? {
         _ = reconcileDiskIfDirectoryReturned()
-        let item = GoalTodoItem(text: text, isDone: isDone)
+        let normalized = Self.normalizedTodoText(text)
+        guard !normalized.isEmpty else { return nil }
+        let item = GoalTodoItem(text: normalized, isDone: isDone)
         todos.append(item)
         hasUnsavedLocalChanges = true
         persistNow()
         return item
     }
 
-    /// Removes the todo with `id`, preserving at least one empty row when a goal exists.
-    /// Returns the ID of the neighbor item that should receive focus next.
+    func updateTodoText(_ text: String, for id: UUID, persistImmediately: Bool = false) {
+        _ = reconcileDiskIfDirectoryReturned()
+        guard let index = todos.firstIndex(where: { $0.id == id }) else { return }
+        let flattened = text
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        if flattened.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            _ = removeTodo(id: id)
+            return
+        }
+        let targetText = persistImmediately ? flattened.trimmingCharacters(in: .whitespacesAndNewlines) : flattened
+        guard todos[index].text != targetText else {
+            if persistImmediately && (isDirty || hasUnsavedLocalChanges) {
+                persistNow()
+            }
+            return
+        }
+        todos[index].text = targetText
+        hasUnsavedLocalChanges = true
+        if persistImmediately {
+            persistNow()
+        } else {
+            scheduleSave()
+        }
+    }
+
+    /// Marks the todo done and persists immediately so closing, flipping pages, or quitting
+    /// mid-animation never loses or mis-toggles data.
+    @discardableResult
+    func completeTodo(id: UUID) -> Bool {
+        _ = reconcileDiskIfDirectoryReturned()
+        guard let index = todos.firstIndex(where: { $0.id == id }) else { return false }
+        guard !todos[index].isDone else { return false }
+        guard !todos[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        todos[index].isDone = true
+        hasUnsavedLocalChanges = true
+        persistNow()
+        return true
+    }
+
+    /// Restores a completed todo back to the end of the undone list and persists immediately.
+    @discardableResult
+    func restoreTodo(id: UUID) -> Bool {
+        _ = reconcileDiskIfDirectoryReturned()
+        guard let index = todos.firstIndex(where: { $0.id == id }) else { return false }
+        guard todos[index].isDone else { return false }
+        var item = todos.remove(at: index)
+        item.isDone = false
+        todos.append(item)
+        hasUnsavedLocalChanges = true
+        persistNow()
+        return true
+    }
+
+    func toggleTodoDone(for id: UUID) {
+        _ = reconcileDiskIfDirectoryReturned()
+        guard let index = todos.firstIndex(where: { $0.id == id }) else { return }
+        if todos[index].isDone {
+            _ = restoreTodo(id: id)
+        } else {
+            _ = completeTodo(id: id)
+        }
+    }
+
+    /// Removes the todo with `id` and persists immediately.
+    /// Returns the ID of a neighboring undone item if available.
     @discardableResult
     func removeTodo(id: UUID) -> UUID? {
         _ = reconcileDiskIfDirectoryReturned()
         guard let index = todos.firstIndex(where: { $0.id == id }) else { return nil }
-        hasUnsavedLocalChanges = true
-        if todos.count == 1 {
-            todos[0].text = ""
-            todos[0].isDone = false
-            persistNow()
-            return todos[0].id
-        }
         todos.remove(at: index)
-        let focusIndex = max(0, index - 1)
+        hasUnsavedLocalChanges = true
         persistNow()
+        let focusIndex = max(0, index - 1)
         return todos.indices.contains(focusIndex) ? todos[focusIndex].id : nil
     }
 
-    func ensureTrailingEmptyTodo() {
-        guard hasGoal else { return }
-        let before = todos
-        ensureTrailingEmptyTodoInMemory()
-        if todos != before {
-            hasUnsavedLocalChanges = true
-            persistNow()
-        }
-    }
-
-    private func ensureTrailingEmptyTodoInMemory() {
-        guard hasGoal else { return }
-        if todos.isEmpty {
-            todos.append(GoalTodoItem(text: "", isDone: false))
-        }
-    }
-
     func flush() {
-        discardTransientTrailingEmptyTodoIfUntouched()
         pendingSave?.cancel()
         pendingSave = nil
         if isDirty || hasUnsavedLocalChanges {
@@ -463,7 +423,7 @@ final class GoalStore: ObservableObject {
             throw StorageDirectoryError.migrationFailed("无法读取 " + url.path)
         }
         guard let state = try? JSONDecoder().decode(PersistedGoalState.self, from: data) else {
-            throw StorageDirectoryError.migrationFailed("目标页存档损坏 " + url.path)
+            throw StorageDirectoryError.migrationFailed("待办页存档损坏 " + url.path)
         }
         return state
     }
@@ -474,9 +434,9 @@ final class GoalStore: ObservableObject {
 
         if memoryOnly {
             guard !isWriteBlockedDueToLoadError else {
-                throw StorageDirectoryError.migrationFailed("目标页存档不可读 " + archiveURL.path)
+                throw StorageDirectoryError.migrationFailed("待办页存档不可读 " + archiveURL.path)
             }
-            guard hasGoal || !todos.isEmpty || lastOpenedDay != nil || lastCleanupDay != nil else {
+            guard !todos.isEmpty || lastOpenedDay != nil || lastCleanupDay != nil else {
                 return
             }
             let snapshot = currentSnapshot()
@@ -486,7 +446,7 @@ final class GoalStore: ObservableObject {
             let target = staging.appendingPathComponent(Self.archiveFileName)
             try data.write(to: target, options: .withoutOverwriting)
             guard try Self.checkedArchive(in: staging) == snapshot else {
-                throw StorageDirectoryError.migrationFailed("目标页存档校验失败 " + target.path)
+                throw StorageDirectoryError.migrationFailed("待办页存档校验失败 " + target.path)
             }
             return
         }
@@ -496,30 +456,25 @@ final class GoalStore: ObservableObject {
         }
         let saved = try Self.checkedArchive(in: baseDirectoryURL)
         guard !isWriteBlockedDueToLoadError else {
-            throw StorageDirectoryError.migrationFailed("目标页存档不可读 " + archiveURL.path)
+            throw StorageDirectoryError.migrationFailed("待办页存档不可读 " + archiveURL.path)
         }
         guard saved != nil else { return }
         let data = try Data(contentsOf: archiveURL)
         let target = staging.appendingPathComponent(Self.archiveFileName)
         try data.write(to: target, options: .withoutOverwriting)
         guard try Self.checkedArchive(in: staging) == saved else {
-            throw StorageDirectoryError.migrationFailed("目标页存档校验失败 " + archiveURL.path)
+            throw StorageDirectoryError.migrationFailed("待办页存档校验失败 " + target.path)
         }
     }
 
     private var persistedTodos: [GoalTodoItem] {
-        guard let transientID = transientTrailingEmptyTodoID else { return todos }
-        return todos.filter { item in
-            !(item.id == transientID
-                && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !item.isDone)
-        }
+        todos.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private func currentSnapshot() -> PersistedGoalState {
         PersistedGoalState(
             version: 1,
-            goal: goal,
+            goal: "",
             todos: persistedTodos,
             lastOpenedDay: lastOpenedDay,
             lastCleanupDay: lastCleanupDay,
@@ -529,7 +484,7 @@ final class GoalStore: ObservableObject {
 
     private func currentDiskContent() -> GoalDiskContent {
         GoalDiskContent(
-            goal: goal,
+            goal: "",
             todos: persistedTodos,
             lastOpenedDay: lastOpenedDay,
             lastCleanupDay: lastCleanupDay
@@ -703,18 +658,33 @@ final class GoalStore: ObservableObject {
         }
     }
 
+    private func normalizeLoadedState(_ state: PersistedGoalState) -> (todos: [GoalTodoItem], didMigrateLegacyGoal: Bool) {
+        let migratedGoal = Self.normalizedTodoText(state.goal)
+        var cleaned = state.todos.filter {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if !migratedGoal.isEmpty {
+            cleaned.insert(GoalTodoItem(text: migratedGoal, isDone: false), at: 0)
+            return (cleaned, true)
+        }
+        return (cleaned, false)
+    }
+
     private func applyDiskState(_ state: PersistedGoalState, content: GoalDiskContent) {
-        transientTrailingEmptyTodoID = nil
-        goal = state.goal
-        todos = state.todos
+        let normalized = normalizeLoadedState(state)
+        todos = normalized.todos
         lastOpenedDay = state.lastOpenedDay
         lastCleanupDay = state.lastCleanupDay
         lastSyncedDiskContent = content
-        hasUnsavedLocalChanges = false
-        isDirty = false
+        hasUnsavedLocalChanges = normalized.didMigrateLegacyGoal
+        isDirty = normalized.didMigrateLegacyGoal
         isWriteBlockedDueToLoadError = false
         wasDirectoryMissingAtLoad = false
         sawDirectoryMissingSinceLoad = false
+        if normalized.didMigrateLegacyGoal {
+            // Persist immediately so legacy goal.json migration happens once and never duplicates.
+            persistNow()
+        }
     }
 
     private func loadFromCurrentArchive() {
@@ -722,7 +692,6 @@ final class GoalStore: ObservableObject {
         lastSaveErrorMessage = nil
 
         if !directoryExistsOnDisk() {
-            goal = ""
             todos = []
             lastOpenedDay = nil
             lastCleanupDay = nil
@@ -740,7 +709,6 @@ final class GoalStore: ObservableObject {
             rawData = try Data(contentsOf: archiveURL)
         } catch {
             if Self.isFileNotFoundError(error) {
-                goal = ""
                 todos = []
                 lastOpenedDay = nil
                 lastCleanupDay = nil
@@ -752,7 +720,6 @@ final class GoalStore: ObservableObject {
                 sawDirectoryMissingSinceLoad = false
                 return
             }
-            goal = ""
             todos = []
             lastOpenedDay = nil
             lastCleanupDay = nil
@@ -772,7 +739,6 @@ final class GoalStore: ObservableObject {
 
         // Archive is corrupted: back up original bytes before deciding whether writes are safe.
         let backedUp = backupArchiveBytes(rawData, prefix: "goal.corrupt")
-        goal = ""
         todos = []
         lastOpenedDay = nil
         lastCleanupDay = nil
