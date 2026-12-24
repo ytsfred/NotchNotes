@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import NotchNotesCore
 import Testing
 @testable import NotchNotes
 
@@ -54,17 +53,6 @@ struct PreReleaseFollowUpFixesTests {
             result.append(contentsOf: findGoalTodoTextViews(in: sub))
         }
         return result
-    }
-
-    private func findGoalTitleField(in view: NSView?) -> NSTextField? {
-        guard let view else { return nil }
-        if let field = view as? NSTextField, field.isEditable {
-            return field
-        }
-        for sub in view.subviews {
-            if let found = findGoalTitleField(in: sub) { return found }
-        }
-        return nil
     }
 
     // MARK: - Fix 1: Clicking Goal page must not let EditorInteractionState hijack todo NSTextView
@@ -271,133 +259,7 @@ struct PreReleaseFollowUpFixesTests {
         #expect(overlay.restWindowsByDisplayID[1]?.frame == soloBuiltInFrame)
     }
 
-    // MARK: - Fix 3: CLI note switch leaves Goal page and flushes pending goal / todo edits
-
-    @Test func cliAddSelectWhileOnGoalPageSavesPendingGoalAndTodoAndExitsGoalPage() async throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir("CLIGoalExit")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let socketPath = "/tmp/nn-fix3-\(UUID().uuidString.prefix(8)).sock"
-        defer { try? FileManager.default.removeItem(atPath: socketPath) }
-        let suite = "NotchNotesTests.CLIGoalExit.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
-        store.updateText("# 原笔记")
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("初始目标")
-        goalStore.flush()
-
-        let settings = AppSettingsStore(defaults: defaults, systemAppearanceIsDark: true)
-        let display = makeDisplay()
-        let controller = NotchPanelController(
-            store: store,
-            goalStore: goalStore,
-            settingsStore: settings,
-            fileShelfStore: FileShelfStore(defaults: defaults),
-            startsIPCServer: true,
-            ipcSocketPath: socketPath,
-            startsEventMonitoring: false,
-            displaysProvider: { [display] },
-            fullScreenChecker: { _ in false },
-            reduceMotionProvider: { true }
-        )
-        defer { controller.flush() }
-
-        controller.drawerState.isShowingGoalPage = true
-        controller.expand(animated: false, activate: true)
-
-        // Focus goal title and type an uncommitted edit, plus queue a debounced todo edit.
-        let titleFocused = waitUntil(panel: controller.drawerPanel) {
-            guard let field = self.findGoalTitleField(in: controller.drawerPanel.contentView) else { return false }
-            controller.drawerPanel.allowsKeyActivation = true
-            _ = controller.drawerPanel.makeFirstResponder(field)
-            return field.currentEditor() is NSTextView && controller.drawerState.onCommitPendingGoalTitleEdit != nil
-        }
-        #expect(titleFocused)
-        let titleField = try #require(findGoalTitleField(in: controller.drawerPanel.contentView))
-        let titleEditor = try #require(titleField.currentEditor() as? NSTextView)
-        titleEditor.selectAll(nil)
-        titleEditor.insertText("未回车的新目标", replacementRange: titleEditor.selectedRange())
-
-        let todoID = try #require(goalStore.todos.first?.id)
-        goalStore.updateTodoText("还在防抖中的待办", for: todoID)
-
-        // Send CLI `notch-notes add --text ... --select` over the live IPC socket.
-        let outcome = try await Task.detached(priority: .userInitiated) {
-            try IPCClient.sendIfRunning(
-                IPCRequest(action: .add, text: "# CLI 新建笔记\n已切换过来", select: true),
-                customSocketPath: socketPath
-            )
-        }.value
-
-        guard case let .connected(response) = outcome else {
-            Issue.record("Expected connected IPC response")
-            return
-        }
-        #expect(response.ok == true)
-        let createdNote = try #require(response.note)
-        #expect(createdNote.isActive == true)
-
-        // Panel must have left Goal page and switched to the newly selected note.
-        #expect(controller.drawerState.isShowingGoalPage == false)
-        #expect(store.activeTabID.uuidString == createdNote.id)
-        #expect(store.text == "# CLI 新建笔记\n已切换过来")
-
-        // Both the in-progress goal title and debounced todo must be saved to disk before leaving.
-        let reloadedGoalStore = GoalStore(baseDirectoryURL: dir)
-        #expect(reloadedGoalStore.goal == "未回车的新目标")
-        #expect(reloadedGoalStore.todos.contains { $0.text == "还在防抖中的待办" })
-    }
-
-    @Test func cliAddWithoutSelectWhileOnGoalPageStaysOnGoalPage() async throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir("CLIGoalStay")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let socketPath = "/tmp/nn-fix3-stay-\(UUID().uuidString.prefix(8)).sock"
-        defer { try? FileManager.default.removeItem(atPath: socketPath) }
-        let suite = "NotchNotesTests.CLIGoalStay.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
-        store.updateText("# 原笔记")
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.updateGoal("保持留在目标页")
-        goalStore.flush()
-
-        let settings = AppSettingsStore(defaults: defaults, systemAppearanceIsDark: true)
-        let display = makeDisplay()
-        let controller = NotchPanelController(
-            store: store,
-            goalStore: goalStore,
-            settingsStore: settings,
-            fileShelfStore: FileShelfStore(defaults: defaults),
-            startsIPCServer: true,
-            ipcSocketPath: socketPath,
-            startsEventMonitoring: false,
-            displaysProvider: { [display] },
-            fullScreenChecker: { _ in false },
-            reduceMotionProvider: { true }
-        )
-        defer { controller.flush() }
-
-        controller.drawerState.isShowingGoalPage = true
-        controller.expand(animated: false, activate: false)
-
-        let outcome = try await Task.detached(priority: .userInitiated) {
-            try IPCClient.sendIfRunning(
-                IPCRequest(action: .add, text: "# 后台追加笔记", select: false),
-                customSocketPath: socketPath
-            )
-        }.value
-
-        guard case let .connected(response) = outcome else {
-            Issue.record("Expected connected IPC response")
-            return
-        }
-        #expect(response.ok == true)
-        #expect(controller.drawerState.isShowingGoalPage == true)
-    }
+    // Note: Fix 3 live Unix-socket CLI tests live in `CLIIPCTests` (XCTest, serial `@MainActor`)
+    // so parallel Swift Testing `@MainActor` suites cannot starve `IPCClient`'s 5s read timeout
+    // or the IPC server's 10s reply semaphore.
 }
