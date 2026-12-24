@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import XCTest
@@ -485,6 +486,162 @@ final class CLIIPCTests: XCTestCase {
         // Verify the old directory was NOT touched by the CLI write.
         let oldSnapshot = try NoteStorage.readArchiveSnapshot(at: env.archiveURL)
         XCTAssertEqual(oldSnapshot.tabs.count, 1)
+    }
+
+    func testCLIAddSelectWhileOnGoalPageSavesPendingGoalAndTodoAndExitsGoalPage() async throws {
+        _ = NSApplication.shared
+        let env = try makeIsolatedEnvironment()
+        defer { env.cleanUp() }
+
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.updateText("# 原笔记")
+        let goalStore = GoalStore(baseDirectoryURL: env.directory)
+        let hero = try XCTUnwrap(goalStore.appendTodo(text: "初始待办"))
+        let second = try XCTUnwrap(goalStore.appendTodo(text: "第二条待办"))
+        goalStore.flush()
+
+        let settings = AppSettingsStore(defaults: env.defaults, systemAppearanceIsDark: true)
+        let display = makeMockDisplay()
+        let controller = NotchPanelController(
+            store: store,
+            goalStore: goalStore,
+            settingsStore: settings,
+            fileShelfStore: FileShelfStore(defaults: env.defaults),
+            startsIPCServer: true,
+            ipcSocketPath: env.socketPath,
+            startsEventMonitoring: false,
+            displaysProvider: { [display] },
+            fullScreenChecker: { _ in false },
+            reduceMotionProvider: { true }
+        )
+        defer { controller.flush() }
+
+        controller.drawerState.isShowingGoalPage = true
+        controller.expand(animated: false, activate: true)
+
+        // Focus hero todo and type an uncommitted edit, plus queue a debounced edit on second todo.
+        let heroFocused = waitUntil(panel: controller.drawerPanel) {
+            guard let heroTV = self.findHeroTextView(in: controller.drawerPanel.contentView) else { return false }
+            controller.drawerPanel.allowsKeyActivation = true
+            _ = controller.drawerPanel.makeFirstResponder(heroTV)
+            return controller.drawerPanel.firstResponder === heroTV && controller.drawerState.onCommitPendingTodayEdits != nil
+        }
+        XCTAssertTrue(heroFocused)
+        let heroTV = try XCTUnwrap(findHeroTextView(in: controller.drawerPanel.contentView))
+        heroTV.selectAll(nil)
+        heroTV.insertText("未回车的新头一条", replacementRange: heroTV.selectedRange())
+
+        goalStore.updateTodoText("还在防抖中的待办", for: second.id)
+
+        let socketPath = env.socketPath
+        let outcome = try await Task.detached(priority: .userInitiated) {
+            try IPCClient.sendIfRunning(
+                IPCRequest(action: .add, text: "# CLI 新建笔记\n已切换过来", select: true),
+                customSocketPath: socketPath
+            )
+        }.value
+
+        guard case let .connected(response) = outcome else {
+            XCTFail("Expected connected IPC response")
+            return
+        }
+        XCTAssertTrue(response.ok)
+        let createdNote = try XCTUnwrap(response.note)
+        XCTAssertTrue(createdNote.isActive)
+
+        // Panel must have left Today page and switched to the newly selected note.
+        XCTAssertFalse(controller.drawerState.isShowingGoalPage)
+        XCTAssertEqual(store.activeTabID.uuidString, createdNote.id)
+        XCTAssertEqual(store.text, "# CLI 新建笔记\n已切换过来")
+
+        // Both the in-progress hero edit and debounced todo edit must be saved to disk before leaving.
+        let reloadedGoalStore = GoalStore(baseDirectoryURL: env.directory)
+        XCTAssertEqual(reloadedGoalStore.todos.first(where: { $0.id == hero.id })?.text, "未回车的新头一条")
+        XCTAssertTrue(reloadedGoalStore.todos.contains { $0.text == "还在防抖中的待办" })
+    }
+
+    func testCLIAddWithoutSelectWhileOnGoalPageStaysOnGoalPage() async throws {
+        _ = NSApplication.shared
+        let env = try makeIsolatedEnvironment()
+        defer { env.cleanUp() }
+
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.updateText("# 原笔记")
+        let goalStore = GoalStore(baseDirectoryURL: env.directory)
+        _ = goalStore.appendTodo(text: "保持留在待办页")
+        goalStore.flush()
+
+        let settings = AppSettingsStore(defaults: env.defaults, systemAppearanceIsDark: true)
+        let display = makeMockDisplay()
+        let controller = NotchPanelController(
+            store: store,
+            goalStore: goalStore,
+            settingsStore: settings,
+            fileShelfStore: FileShelfStore(defaults: env.defaults),
+            startsIPCServer: true,
+            ipcSocketPath: env.socketPath,
+            startsEventMonitoring: false,
+            displaysProvider: { [display] },
+            fullScreenChecker: { _ in false },
+            reduceMotionProvider: { true }
+        )
+        defer { controller.flush() }
+
+        controller.drawerState.isShowingGoalPage = true
+        controller.expand(animated: false, activate: false)
+
+        let socketPath = env.socketPath
+        let outcome = try await Task.detached(priority: .userInitiated) {
+            try IPCClient.sendIfRunning(
+                IPCRequest(action: .add, text: "# 后台追加笔记", select: false),
+                customSocketPath: socketPath
+            )
+        }.value
+
+        guard case let .connected(response) = outcome else {
+            XCTFail("Expected connected IPC response")
+            return
+        }
+        XCTAssertTrue(response.ok)
+        XCTAssertTrue(controller.drawerState.isShowingGoalPage)
+    }
+
+    private func makeMockDisplay() -> DisplayMetrics {
+        DisplayMetrics(
+            displayID: 1,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 950),
+            measuredNotchSize: NSSize(width: 185, height: 32),
+            isBuiltIn: true,
+            isMain: true,
+            backingScaleFactor: 2
+        )
+    }
+
+    private func waitUntil(
+        panel: NSWindow,
+        timeout: TimeInterval = 1.5,
+        _ predicate: () -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            panel.layoutIfNeeded()
+            if predicate() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.015))
+        }
+        panel.layoutIfNeeded()
+        return predicate()
+    }
+
+    private func findHeroTextView(in view: NSView?) -> GoalRowNSTextView? {
+        guard let view else { return nil }
+        if let tv = view as? GoalRowNSTextView, tv.role == .hero {
+            return tv
+        }
+        for sub in view.subviews {
+            if let found = findHeroTextView(in: sub) { return found }
+        }
+        return nil
     }
 
     private func makeIsolatedEnvironment() throws -> IsolatedCLIEnvironment {
