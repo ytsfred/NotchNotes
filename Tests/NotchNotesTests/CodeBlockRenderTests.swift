@@ -249,4 +249,311 @@ struct CodeBlockRenderTests {
             "Middle line scrolled to top of viewport must not draw rounded top corners (color=\(topVisibleEdge))"
         )
     }
+
+    // MARK: - Edit-path verification helpers
+
+    private func tokenizedCodeBlockFragmentFrames(
+        in textView: NativeTextView,
+        containing substring: String
+    ) -> [CGRect] {
+        guard let tlm = textView.textLayoutManager,
+              let tcs = tlm.textContentManager as? NSTextContentStorage else { return [] }
+        let ns = textView.string as NSString
+        let needle = ns.range(of: substring)
+        guard needle.location != NSNotFound else { return [] }
+        let codeTokens = MarkdownTokenizer.parseTokens(in: textView.string).filter { $0.kind == .codeBlock }
+        guard let block = codeTokens.first(where: { NSIntersectionRange($0.range, needle).length > 0 }) else {
+            return []
+        }
+        tlm.ensureLayout(for: tlm.documentRange)
+        var frames: [CGRect] = []
+        tlm.enumerateTextLayoutFragments(from: tlm.documentRange.location, options: [.ensuresLayout]) { frag in
+            let start = tcs.offset(from: tcs.documentRange.location, to: frag.rangeInElement.location)
+            let end = tcs.offset(from: tcs.documentRange.location, to: frag.rangeInElement.endLocation)
+            guard start != NSNotFound, end > start else { return true }
+            let fragRange = NSRange(location: start, length: end - start)
+            if NSIntersectionRange(fragRange, block.range).length > 0 {
+                frames.append(frag.layoutFragmentFrame)
+            }
+            return true
+        }
+        return frames
+    }
+
+    private func assertContinuousCodeBlock(
+        in textView: NativeTextView,
+        containing substring: String,
+        label: String
+    ) throws {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        textView.textLayoutManager?.ensureLayout(for: textView.textLayoutManager!.documentRange)
+        let frames = tokenizedCodeBlockFragmentFrames(in: textView, containing: substring)
+        try #require(frames.count >= 2, "[\(label)] Expected >= 2 fragments for block containing '\(substring)', got \(frames.count)")
+
+        let rep = try captureBitmap(textView)
+        let tvSize = textView.bounds.size
+        let originX = textView.textContainerOrigin.x
+        let originY = textView.textContainerOrigin.y
+        let containerW = textView.textContainer!.size.width
+        let clearX = originX + containerW - 24
+        let midIdx = min(1, frames.count - 1)
+        let renderedCodeBg = try sampleSRGB(rep, point: CGPoint(x: clearX, y: originY + frames[midIdx].midY), viewSize: tvSize)
+
+        // 1. No interior horizontal borders or left/right corner notches between consecutive fragments.
+        for idx in 0..<(frames.count - 1) {
+            let seamY = originY + frames[idx].maxY
+            for dy in stride(from: CGFloat(-2.0), through: CGFloat(2.0), by: 0.5) {
+                let c = try sampleSRGB(rep, point: CGPoint(x: clearX, y: seamY + dy), viewSize: tvSize)
+                let dist = colorDistance(c, renderedCodeBg)
+                #expect(
+                    dist < 0.01,
+                    "[\(label)] Interior horizontal seam/border between fragment \(idx) and \(idx + 1) at y=\(seamY + dy) (dist=\(dist))"
+                )
+            }
+            let leftNotch = try sampleSRGB(rep, point: CGPoint(x: originX + 2.5, y: seamY), viewSize: tvSize)
+            #expect(
+                colorDistance(leftNotch, renderedCodeBg) < 0.02,
+                "[\(label)] Left corner notch at seam \(idx) (color=\(leftNotch))"
+            )
+            let rightNotch = try sampleSRGB(rep, point: CGPoint(x: originX + containerW - 2.5, y: seamY), viewSize: tvSize)
+            #expect(
+                colorDistance(rightNotch, renderedCodeBg) < 0.02,
+                "[\(label)] Right corner notch at seam \(idx) (color=\(rightNotch))"
+            )
+        }
+
+        // 2. All four outer corners are rounded (transparent outside corner arc).
+        let first = frames.first!
+        let last = frames.last!
+        let outerCorners: [(String, CGPoint)] = [
+            ("top-left", CGPoint(x: originX + 0.5, y: originY + first.minY + 0.5)),
+            ("top-right", CGPoint(x: originX + containerW - 0.5, y: originY + first.minY + 0.5)),
+            ("bottom-left", CGPoint(x: originX + 0.5, y: originY + last.maxY - 0.5)),
+            ("bottom-right", CGPoint(x: originX + containerW - 0.5, y: originY + last.maxY - 0.5))
+        ]
+        for (cornerName, pt) in outerCorners {
+            let c = try sampleSRGB(rep, point: pt, viewSize: tvSize)
+            #expect(
+                c.alphaComponent < 0.05,
+                "[\(label)] Outer \(cornerName) corner is not rounded (alpha=\(c.alphaComponent), color=\(c))"
+            )
+        }
+
+        // 3. Outer top border and outer bottom border are both drawn.
+        let topBorder = try sampleSRGB(rep, point: CGPoint(x: clearX, y: originY + first.minY + 0.5), viewSize: tvSize)
+        let bottomBorder = try sampleSRGB(rep, point: CGPoint(x: clearX, y: originY + last.maxY - 0.5), viewSize: tvSize)
+        #expect(
+            colorDistance(topBorder, renderedCodeBg) > 0.03,
+            "[\(label)] Outer top border missing (topBorder=\(topBorder), bg=\(renderedCodeBg))"
+        )
+        #expect(
+            colorDistance(bottomBorder, renderedCodeBg) > 0.03,
+            "[\(label)] Outer bottom border missing (bottomBorder=\(bottomBorder), bg=\(renderedCodeBg))"
+        )
+    }
+
+    private func performEdit(in textView: NativeTextView, _ edit: () -> Void) {
+        textView.undoManager?.beginUndoGrouping()
+        edit()
+        textView.undoManager?.endUndoGrouping()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+    }
+
+    @Test func editingAboveCodeBlockAndUndoRedoPreservesContinuousCard() throws {
+        // Place two paragraphs above the code block so editing paragraph 1 does NOT
+        // include the code block in `nextParagraph` during incremental restyling.
+        let markdown = """
+        第一段引言文字
+
+        第二段隔开正文
+
+        ```swift
+        let alpha = 1
+        let beta = 2
+        let gamma = 3
+        let delta = 4
+        ```
+
+        尾段正文
+        """
+        let host = makeEditor(markdown: markdown, theme: .light, size: CGSize(width: 440, height: 520))
+        defer { host.window.contentView = nil }
+        let tv = host.textView
+        tv.allowsUndo = true
+
+        try assertContinuousCodeBlock(in: tv, containing: "let alpha", label: "above:initial")
+
+        // 1. Insert several characters in paragraph 1 above the code block.
+        performEdit(in: tv) {
+            let loc = (tv.string as NSString).range(of: "第一段引言文字").location + 3
+            tv.setSelectedRange(NSRange(location: loc, length: 0))
+            tv.insertText("新增五个字", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try assertContinuousCodeBlock(in: tv, containing: "let alpha", label: "above:insert-chars")
+
+        // 2. Insert a whole new line in paragraph 1 above the code block.
+        performEdit(in: tv) {
+            let loc = (tv.string as NSString).range(of: "引言文字").location
+            tv.setSelectedRange(NSRange(location: loc, length: 0))
+            tv.insertText("\n上方新插入一整行内容", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try assertContinuousCodeBlock(in: tv, containing: "let alpha", label: "above:insert-line")
+
+        // 3. Delete several characters above the code block.
+        performEdit(in: tv) {
+            let range = (tv.string as NSString).range(of: "上方新插入")
+            tv.setSelectedRange(NSRange(location: NSMaxRange(range), length: 0))
+            for _ in 0..<5 {
+                tv.deleteBackward(nil)
+            }
+        }
+        try assertContinuousCodeBlock(in: tv, containing: "let alpha", label: "above:delete-chars")
+
+        // 4. Undo and Redo.
+        tv.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tv, containing: "let alpha", label: "above:after-undo-1")
+
+        tv.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tv, containing: "let alpha", label: "above:after-undo-2")
+
+        tv.undoManager?.redo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tv, containing: "let alpha", label: "above:after-redo")
+    }
+
+    @Test func editingInsideCodeBlockAndUndoRedoPreservesContinuousCard() throws {
+        let markdown = """
+        说明段落
+
+        ```swift
+        let row1 = 1
+        let row2 = 2
+        let row3 = 3
+        let row4 = 4
+        let row5 = 5
+        ```
+
+        结束段落
+        """
+        let host = makeEditor(markdown: markdown, theme: .light, size: CGSize(width: 440, height: 520))
+        defer { host.window.contentView = nil }
+        let tv = host.textView
+        tv.allowsUndo = true
+
+        try assertContinuousCodeBlock(in: tv, containing: "let row1", label: "inside:initial")
+
+        // 1. Add a line in the middle of the code block.
+        performEdit(in: tv) {
+            let r = (tv.string as NSString).range(of: "let row2 = 2")
+            tv.setSelectedRange(NSRange(location: NSMaxRange(r), length: 0))
+            tv.insertText("\nlet rowMid = 25", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try assertContinuousCodeBlock(in: tv, containing: "let row1", label: "inside:add-mid-line")
+
+        // 2. Delete a line in the middle of the code block.
+        performEdit(in: tv) {
+            let r = (tv.string as NSString).range(of: "let row3 = 3\n")
+            tv.setSelectedRange(r)
+            tv.deleteBackward(nil)
+        }
+        try assertContinuousCodeBlock(in: tv, containing: "let row1", label: "inside:delete-mid-line")
+
+        // 3. Type right before the last (closing fence) line.
+        performEdit(in: tv) {
+            let r = (tv.string as NSString).range(of: "let row5 = 5")
+            tv.setSelectedRange(NSRange(location: NSMaxRange(r), length: 0))
+            tv.insertText(" + 10\nlet row6 = 6", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try assertContinuousCodeBlock(in: tv, containing: "let row1", label: "inside:type-before-last-line")
+
+        // 4. Undo and Redo.
+        tv.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tv, containing: "let row1", label: "inside:undo")
+
+        tv.undoManager?.redo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tv, containing: "let row1", label: "inside:redo")
+    }
+
+    @Test func stackedCodeBlocksBlankLineAndImmediatelyAdjacentStayIndependentAfterEdits() throws {
+        // Case A: Two code blocks separated by a single blank line.
+        let markdownWithBlank = """
+        ```swift
+        let firstA = 1
+        let firstB = 2
+        ```
+
+        ```swift
+        let secondA = 10
+        let secondB = 20
+        let secondC = 30
+        ```
+        """
+        let hostBlank = makeEditor(markdown: markdownWithBlank, theme: .light, size: CGSize(width: 440, height: 520))
+        defer { hostBlank.window.contentView = nil }
+        let tvBlank = hostBlank.textView
+        tvBlank.allowsUndo = true
+
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let firstA", label: "stacked-blank:b1-initial")
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let secondA", label: "stacked-blank:b2-initial")
+
+        performEdit(in: tvBlank) {
+            let r = (tvBlank.string as NSString).range(of: "let firstA = 1")
+            tvBlank.setSelectedRange(NSRange(location: NSMaxRange(r), length: 0))
+            tvBlank.insertText("\nlet firstExtra = 99", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let firstA", label: "stacked-blank:b1-after-edit")
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let secondA", label: "stacked-blank:b2-after-edit")
+
+        tvBlank.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let firstA", label: "stacked-blank:b1-undo")
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let secondA", label: "stacked-blank:b2-undo")
+
+        tvBlank.undoManager?.redo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let firstA", label: "stacked-blank:b1-redo")
+        try assertContinuousCodeBlock(in: tvBlank, containing: "let secondA", label: "stacked-blank:b2-redo")
+
+        // Case B: Two code blocks immediately adjacent with ZERO blank line between them.
+        let markdownAdjacent = """
+        ```swift
+        let adjFirst1 = 1
+        let adjFirst2 = 2
+        ```
+        ```swift
+        let adjSecond1 = 10
+        let adjSecond2 = 20
+        let adjSecond3 = 30
+        ```
+        """
+        let hostAdj = makeEditor(markdown: markdownAdjacent, theme: .light, size: CGSize(width: 440, height: 520))
+        defer { hostAdj.window.contentView = nil }
+        let tvAdj = hostAdj.textView
+        tvAdj.allowsUndo = true
+
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjFirst1", label: "stacked-adjacent:b1-initial")
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjSecond1", label: "stacked-adjacent:b2-initial")
+
+        performEdit(in: tvAdj) {
+            let r = (tvAdj.string as NSString).range(of: "let adjFirst1 = 1")
+            tvAdj.setSelectedRange(NSRange(location: NSMaxRange(r), length: 0))
+            tvAdj.insertText(" + 5\nlet adjInserted = 3", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjFirst1", label: "stacked-adjacent:b1-after-edit")
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjSecond1", label: "stacked-adjacent:b2-after-edit")
+
+        tvAdj.undoManager?.undo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjFirst1", label: "stacked-adjacent:b1-undo")
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjSecond1", label: "stacked-adjacent:b2-undo")
+
+        tvAdj.undoManager?.redo()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjFirst1", label: "stacked-adjacent:b1-redo")
+        try assertContinuousCodeBlock(in: tvAdj, containing: "let adjSecond1", label: "stacked-adjacent:b2-redo")
+    }
 }

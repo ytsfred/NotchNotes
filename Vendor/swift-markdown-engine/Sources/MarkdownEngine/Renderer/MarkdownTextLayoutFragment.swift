@@ -17,7 +17,7 @@ extension NSAttributedString.Key {
     static let latexBounds = NSAttributedString.Key("LatexImageBounds")
     static let latexIsBlock = NSAttributedString.Key("LatexIsBlock")
     static let latexBlockOffsetY = NSAttributedString.Key("LatexBlockOffsetY")
-    static let codeBlockRange = NSAttributedString.Key("MarkdownCodeBlockRange")
+    static let codeBlockEdge = NSAttributedString.Key("MarkdownCodeBlockEdge")
 }
 
 final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
@@ -217,11 +217,8 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
     }
 
     private func codeBlockBoundaryFlags(for range: NSRange, in ts: NSTextStorage) -> (isFirst: Bool, isLast: Bool) {
-        if let blockRangeValue = ts.attribute(.codeBlockRange, at: range.location, effectiveRange: nil) as? NSValue {
-            let blockRange = blockRangeValue.rangeValue
-            let isFirst = range.location <= blockRange.location
-            let isLast = NSMaxRange(range) >= NSMaxRange(blockRange)
-            return (isFirst, isLast)
+        if let edgeMask = ts.attribute(.codeBlockEdge, at: range.location, effectiveRange: nil) as? Int {
+            return ((edgeMask & 1) != 0, (edgeMask & 2) != 0)
         }
         let hasPrev: Bool = {
             guard range.location > 0,

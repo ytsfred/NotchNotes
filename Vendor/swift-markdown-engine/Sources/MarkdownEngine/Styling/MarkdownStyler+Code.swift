@@ -24,7 +24,7 @@ extension MarkdownStyler {
                 .font: ctx.codeFont,
                 .backgroundColor: ctx.codeBackgroundColor,
                 .paragraphStyle: ctx.codeParagraphStyle,
-                .codeBlockRange: NSValue(range: token.range)
+                .codeBlockEdge: 0
             ]))
 
             if !codeContent.isEmpty,
@@ -38,7 +38,21 @@ extension MarkdownStyler {
             let markerAttributes: [NSAttributedString.Key: Any] = isActive
                 ? [.foregroundColor: ctx.configuration.theme.mutedText, .font: ctx.codeFont]
                 : [.foregroundColor: NSColor.clear, .font: ctx.hiddenMarkerFont]
-            token.markerRanges.forEach { attrs.append(($0, markerAttributes)) }
+            if token.markerRanges.count >= 2 {
+                var openAttrs = markerAttributes
+                openAttrs[.codeBlockEdge] = 1
+                var closeAttrs = markerAttributes
+                closeAttrs[.codeBlockEdge] = 2
+                attrs.append((token.markerRanges[0], openAttrs))
+                attrs.append((token.markerRanges[1], closeAttrs))
+                for extra in token.markerRanges.dropFirst(2) {
+                    attrs.append((extra, markerAttributes))
+                }
+            } else if let onlyMarker = token.markerRanges.first {
+                var bothAttrs = markerAttributes
+                bothAttrs[.codeBlockEdge] = 3
+                attrs.append((onlyMarker, bothAttrs))
+            }
         }
         return attrs
     }

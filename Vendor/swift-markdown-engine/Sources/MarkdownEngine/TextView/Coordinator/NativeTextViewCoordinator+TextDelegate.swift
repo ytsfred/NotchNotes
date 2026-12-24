@@ -34,7 +34,7 @@ extension NativeTextViewCoordinator {
         var result = newTypingAttributes
         for key: NSAttributedString.Key in [
             .bulletDot, .taskCheckbox, .kern, .baselineOffset, .strikethroughStyle, .strikethroughColor,
-            .inlineCodePill, .blockquoteBar, .horizontalRuleLine, .backgroundColor, .codeBlockRange,
+            .inlineCodePill, .blockquoteBar, .horizontalRuleLine, .backgroundColor, .codeBlockEdge,
             .link, .wikiLinkID, .latexImage, .latexBounds, .latexIsBlock, .latexBlockOffsetY
         ] {
             result.removeValue(forKey: key)

@@ -244,4 +244,184 @@ struct ImageEmbedRenderTests {
             "Click on line below image hit \(afterHit), expected within \(afterLineRange)"
         )
     }
+
+    // MARK: - Explicit-width image (![[图|200]]) and standalone block LaTeX ($$...$$)
+
+    private final class StubBlockLatexRenderer: LatexRenderer, @unchecked Sendable {
+        let imageSize: CGSize
+        init(size: CGSize) { self.imageSize = size }
+
+        func render(latex: String, fontSize: CGFloat, theme: MarkdownEditorTheme) -> LatexRenderResult? {
+            let img = NSImage(size: imageSize)
+            img.lockFocus()
+            let rect = NSRect(origin: .zero, size: imageSize)
+            NSColor(srgbRed: 0.90, green: 0.35, blue: 0.12, alpha: 1.0).setFill()
+            rect.fill()
+            NSColor(srgbRed: 0.14, green: 0.18, blue: 0.24, alpha: 1.0).setFill()
+            rect.insetBy(dx: 6, dy: 6).fill()
+            img.unlockFocus()
+            return LatexRenderResult(image: img, size: imageSize, baselineOffset: 0)
+        }
+    }
+
+    private func measureOrangeBounds(in textView: NativeTextView) throws -> CGRect {
+        textView.layoutSubtreeIfNeeded()
+        let rep = try #require(textView.bitmapImageRepForCachingDisplay(in: textView.bounds))
+        textView.cacheDisplay(in: textView.bounds, to: rep)
+        let scaleX = CGFloat(rep.pixelsWide) / max(textView.bounds.width, 1)
+        let scaleY = CGFloat(rep.pixelsHigh) / max(textView.bounds.height, 1)
+
+        func isOrangeBorder(_ c: NSColor) -> Bool {
+            c.alphaComponent > 0.9 && c.redComponent > 0.75 && c.greenComponent < 0.55 && c.blueComponent < 0.35
+        }
+
+        var minX: CGFloat = .infinity
+        var maxX: CGFloat = -.infinity
+        var minY: CGFloat = .infinity
+        var maxY: CGFloat = -.infinity
+        for py in stride(from: 0, to: rep.pixelsHigh, by: 2) {
+            for px in stride(from: 0, to: rep.pixelsWide, by: 2) {
+                if let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB), isOrangeBorder(c) {
+                    let ptX = CGFloat(px) / scaleX
+                    let ptY = CGFloat(py) / scaleY
+                    minX = min(minX, ptX)
+                    maxX = max(maxX, ptX)
+                    minY = min(minY, ptY)
+                    maxY = max(maxY, ptY)
+                }
+            }
+        }
+        try #require(minX.isFinite && minY.isFinite, "No rendered orange border found in textView")
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    @Test func explicitWidthImageEmbedRendersUnclippedAtRequestedWidth() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ImageEmbedWidthTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let imageStore = LocalImageStore(baseDirectoryURL: tempDir)
+        let savedEmbed = try #require(imageStore.saveImageData(makeTestImageData(width: 800, height: 360), name: "narrow-card"))
+        // Turn ![[name|id]] into ![[name|id|200]] (requested width = 200pt -> height = 90pt).
+        let resizedEmbed = savedEmbed.replacingOccurrences(of: "]]", with: "|200]]")
+        var markdown = "窄图前一行：\n\(resizedEmbed)\n窄图后一行。"
+
+        let binding = Binding<String>(get: { markdown }, set: { markdown = $0 })
+        let theme = NotchTheme.light
+        let config = MarkdownEditorConfiguration(
+            theme: theme.editorTheme,
+            services: MarkdownEditorServices(images: imageStore, syntaxHighlighter: theme.syntaxHighlighter),
+            imageEmbed: ImageEmbedStyle(fallbackMaxWidth: 440, paragraphSpacing: 6, imageGap: 6),
+            scrollers: .vertical,
+            textInsets: TextInsets(horizontal: 20, vertical: 14)
+        )
+        let wrapper = NativeTextViewWrapper(
+            text: binding,
+            configuration: config,
+            fontName: NSFont.systemFont(ofSize: NoteMetrics.body).fontName,
+            fontSize: NoteMetrics.body,
+            documentId: UUID().uuidString,
+            isEditable: true
+        )
+        let size = CGSize(width: 480, height: 360)
+        let hosting = NSHostingView(rootView: wrapper)
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.contentView = nil }
+        window.appearance = NSAppearance(named: theme.appearanceName)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        hosting.layoutSubtreeIfNeeded()
+
+        func findTV(_ v: NSView) -> NativeTextView? {
+            if let tv = v as? NativeTextView { return tv }
+            for sub in v.subviews { if let m = findTV(sub) { return m } }
+            return nil
+        }
+        let tv = try #require(findTV(hosting))
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        tv.textLayoutManager?.ensureLayout(for: tv.textLayoutManager!.documentRange)
+
+        let ns = tv.string as NSString
+        let imageLoc = ns.range(of: "![[").location
+        let imageFrag = try #require(fragment(at: imageLoc, in: tv))
+        #expect(imageFrag.textLineFragments.count == 1)
+
+        let drawnRect = try measureOrangeBounds(in: tv)
+        #expect(abs(drawnRect.width - 200) <= 4, "Requested 200pt width image rendered at \(drawnRect.width)pt")
+        #expect(abs(drawnRect.height - 90) <= 4, "Requested 200pt width image (800x360) height rendered at \(drawnRect.height)pt, expected 90pt")
+        #expect(abs(drawnRect.minX - tv.textContainerOrigin.x) <= 4, "Explicit-width image left edge \(drawnRect.minX) shifted from \(tv.textContainerOrigin.x)")
+    }
+
+    @Test func standaloneBlockLatexRendersCenteredAndUnclipped() throws {
+        _ = NSApplication.shared
+        let stubLatex = StubBlockLatexRenderer(size: CGSize(width: 220, height: 56))
+        var markdown = "公式前一行：\n$$E = mc^2 + \\int_0^1 x^2 dx$$\n公式后一行。"
+
+        let binding = Binding<String>(get: { markdown }, set: { markdown = $0 })
+        let theme = NotchTheme.light
+        let config = MarkdownEditorConfiguration(
+            theme: theme.editorTheme,
+            services: MarkdownEditorServices(syntaxHighlighter: theme.syntaxHighlighter, latex: stubLatex),
+            scrollers: .vertical,
+            textInsets: TextInsets(horizontal: 20, vertical: 14)
+        )
+        let wrapper = NativeTextViewWrapper(
+            text: binding,
+            configuration: config,
+            fontName: NSFont.systemFont(ofSize: NoteMetrics.body).fontName,
+            fontSize: NoteMetrics.body,
+            documentId: UUID().uuidString,
+            isEditable: true
+        )
+        let size = CGSize(width: 480, height: 320)
+        let hosting = NSHostingView(rootView: wrapper)
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.contentView = nil }
+        window.appearance = NSAppearance(named: theme.appearanceName)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        hosting.layoutSubtreeIfNeeded()
+
+        func findTV(_ v: NSView) -> NativeTextView? {
+            if let tv = v as? NativeTextView { return tv }
+            for sub in v.subviews { if let m = findTV(sub) { return m } }
+            return nil
+        }
+        let tv = try #require(findTV(hosting))
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        tv.textLayoutManager?.ensureLayout(for: tv.textLayoutManager!.documentRange)
+
+        let ns = tv.string as NSString
+        let latexLoc = ns.range(of: "$$").location
+        let latexFrag = try #require(fragment(at: latexLoc, in: tv))
+        #expect(latexFrag.textLineFragments.count == 1)
+
+        let drawnRect = try measureOrangeBounds(in: tv)
+        #expect(abs(drawnRect.width - 220) <= 5, "Block LaTeX width clipped/shifted: rendered \(drawnRect.width)pt vs 220pt")
+        #expect(abs(drawnRect.height - 56) <= 5, "Block LaTeX height clipped: rendered \(drawnRect.height)pt vs 56pt")
+        // Verify it is roughly centered in the text container (440pt wide -> center x ≈ 20 + 220 = 240pt).
+        let expectedCenterX = tv.textContainerOrigin.x + (tv.textContainer?.size.width ?? 440) / 2
+        #expect(
+            abs(drawnRect.midX - expectedCenterX) <= 12,
+            "Block LaTeX should stay centered (midX=\(drawnRect.midX), expected≈\(expectedCenterX))"
+        )
+    }
 }
