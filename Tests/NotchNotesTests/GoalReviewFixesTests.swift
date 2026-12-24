@@ -95,6 +95,7 @@ struct GoalReviewFixesTests {
                 startsIPCServer: false,
                 startsEventMonitoring: false,
                 displaysProvider: { [display] },
+                fullScreenChecker: { _ in false },
                 calendar: cal,
                 nowProvider: nowBox,
                 reduceMotionProvider: { false }
@@ -212,39 +213,66 @@ struct GoalReviewFixesTests {
             startsIPCServer: false,
             startsEventMonitoring: false,
             displaysProvider: { [display] },
+            fullScreenChecker: { _ in false },
             reduceMotionProvider: { true }
         )
         defer { controller.flush() }
 
         func findGoalField(in view: NSView?) -> NSTextField? {
             guard let view else { return nil }
-            if let field = view as? NSTextField, field.isEditable { return field }
+            if let field = view as? NSTextField, field.isEditable, field.window === controller.drawerPanel {
+                return field
+            }
             for sub in view.subviews {
                 if let found = findGoalField(in: sub) { return found }
             }
             return nil
         }
 
+        func waitUntil(timeout: TimeInterval = 2.0, _ predicate: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                controller.drawerPanel.layoutIfNeeded()
+                if predicate() { return true }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            controller.drawerPanel.layoutIfNeeded()
+            return predicate()
+        }
+
         func startTypingDraft(_ text: String, markedSuffix: String? = nil) throws -> NSTextField {
             controller.drawerPanel.allowsKeyActivation = true
-            controller.drawerPanel.layoutIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
-            let field = try #require(findGoalField(in: controller.drawerPanel.contentView))
-            controller.drawerPanel.makeFirstResponder(field)
-            RunLoop.current.run(until: Date().addingTimeInterval(0.04))
-            if let editor = field.currentEditor() as? NSTextView {
-                editor.string = text
-                editor.didChangeText()
-                if let markedSuffix {
-                    let loc = (text as NSString).length
-                    editor.setMarkedText(
-                        markedSuffix,
-                        selectedRange: NSRange(location: (markedSuffix as NSString).length, length: 0),
-                        replacementRange: NSRange(location: loc, length: 0)
-                    )
+            var activeField: NSTextField?
+            var activeEditor: NSTextView?
+            let becameEditing = waitUntil(timeout: 2.0) {
+                guard let field = findGoalField(in: controller.drawerPanel.contentView) else {
+                    return false
                 }
-            } else {
-                field.stringValue = text
+                if field.currentEditor() == nil {
+                    _ = controller.drawerPanel.makeFirstResponder(field)
+                }
+                if let editor = field.currentEditor() as? NSTextView,
+                   controller.drawerPanel.firstResponder === editor,
+                   controller.drawerState.onCommitPendingGoalTitleEdit != nil {
+                    activeField = field
+                    activeEditor = editor
+                    return true
+                }
+                return false
+            }
+            #expect(becameEditing, "Goal text field must enter real editing state with active field editor")
+            let field = try #require(activeField)
+            let editor = try #require(activeEditor)
+
+            editor.string = text
+            editor.didChangeText()
+            if let markedSuffix {
+                let loc = (text as NSString).length
+                editor.setMarkedText(
+                    markedSuffix,
+                    selectedRange: NSRange(location: (markedSuffix as NSString).length, length: 0),
+                    replacementRange: NSRange(location: loc, length: 0)
+                )
             }
             return field
         }
@@ -279,12 +307,14 @@ struct GoalReviewFixesTests {
         // 2e. Right-edge hide saves pending draft
         controller.dockFloatingWindowToRightEdge(displayID: 1, verticalCenterRatio: 0.5, animated: false)
         controller.revealEdgeDockedPanel(animated: false, activate: true)
+        #expect(controller.drawerState.isRightEdgeRevealed == true)
         _ = try startTypingDraft("贴边滑回前目标")
         controller.hideEdgeDockedPanel(animated: false, returnFocus: false)
         #expect(goalStore.goal == "贴边滑回前目标")
 
         // 2f. Escape still reverts instead of saving
         controller.revealEdgeDockedPanel(animated: false, activate: true)
+        #expect(controller.drawerState.isRightEdgeRevealed == true)
         _ = try startTypingDraft("要被Esc撤销的草稿")
         #expect(controller.handleDrawerEscape() == true)
         #expect(goalStore.goal == "贴边滑回前目标")
@@ -414,6 +444,180 @@ struct GoalReviewFixesTests {
         #expect(FileManager.default.fileExists(atPath: freshBuiltInDir.appendingPathComponent("goal.json").path))
         let freshReload = GoalStore(baseDirectoryURL: freshBuiltInDir)
         #expect(freshReload.goal == "全新用户第一个目标")
+    }
+
+    @Test func briefExternalDriveDisconnectRewritesCleanlyAndTrueConflictPreservesBothWritable() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 9))!
+
+        // Case 1a + 1d: Normal save -> disconnect -> edit todo -> reconnect (disk untouched) -> edit again ->
+        // both edits persisted, NO conflict file, NOT read-only!
+        do {
+            let root = try makeTempDir("GoalBriefDisconnect")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let driveDir = root.appendingPathComponent("Drive", isDirectory: true)
+            let parkedDir = root.appendingPathComponent("DriveParked", isDirectory: true)
+            try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
+
+            let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
+            store.updateGoal("今年目标")
+            let todo1 = try #require(store.todos.first)
+            store.updateTodoText("初始待办", for: todo1.id)
+            store.flush()
+            #expect(store.isWriteBlockedDueToLoadError == false)
+
+            // Simulate drive disconnect by moving folder away
+            try FileManager.default.moveItem(at: driveDir, to: parkedDir)
+            #expect(!FileManager.default.fileExists(atPath: driveDir.path))
+
+            // Edit while disconnected -> must NOT recreate driveDir
+            store.updateTodoText("断盘期间改的待办", for: todo1.id)
+            store.flush()
+            #expect(!FileManager.default.fileExists(atPath: driveDir.path))
+            #expect(store.todos[0].text == "断盘期间改的待办")
+
+            // Reconnect drive (disk still holds our last synced snapshot)
+            try FileManager.default.moveItem(at: parkedDir, to: driveDir)
+
+            // Edit again -> should write cleanly with both edits, no conflict file, stays writable!
+            let todo2 = store.insertTodo(after: todo1.id)
+            store.updateTodoText("插回后再加的待办", for: todo2.id)
+            store.flush()
+
+            #expect(store.isWriteBlockedDueToLoadError == false)
+            let files = try FileManager.default.contentsOfDirectory(atPath: driveDir.path)
+            #expect(files.filter { $0.hasPrefix("goal.conflict-") }.isEmpty)
+
+            let reloaded = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
+            #expect(reloaded.goal == "今年目标")
+            #expect(reloaded.todos.map(\.text) == ["断盘期间改的待办", "插回后再加的待办"])
+        }
+
+        // Case 1b: True conflict — disk was edited elsewhere while disconnected AND memory has unsaved edits ->
+        // memory copy written to goal.conflict-*.json, disk copy adopted, and store remains writable!
+        do {
+            let root = try makeTempDir("GoalTrueConflict")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let driveDir = root.appendingPathComponent("Drive", isDirectory: true)
+            let parkedDir = root.appendingPathComponent("DriveParked", isDirectory: true)
+            try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
+
+            let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
+            store.updateGoal("原始目标")
+            let todo1 = try #require(store.todos.first)
+            store.updateTodoText("原始待办", for: todo1.id)
+            store.flush()
+
+            // Disconnect
+            try FileManager.default.moveItem(at: driveDir, to: parkedDir)
+
+            // Edit in memory while offline
+            store.updateGoal("离线在内存改的目标")
+            store.updateTodoText("离线待办", for: todo1.id)
+            store.flush()
+            #expect(!FileManager.default.fileExists(atPath: driveDir.path))
+
+            // Meanwhile, another machine/process modified goal.json on the drive
+            let externalState = PersistedGoalState(
+                goal: "别处修改的磁盘目标",
+                todos: [GoalTodoItem(text: "别处修改的磁盘待办", isDone: false)],
+                lastOpenedDay: "2026-12-24",
+                updatedAt: day1.addingTimeInterval(60)
+            )
+            try JSONEncoder().encode(externalState)
+                .write(to: parkedDir.appendingPathComponent("goal.json"), options: .atomic)
+
+            // Reconnect drive and trigger save/reconcile
+            try FileManager.default.moveItem(at: parkedDir, to: driveDir)
+            store.flush()
+
+            // 1) Adopted disk state and stayed writable
+            #expect(store.isWriteBlockedDueToLoadError == false)
+            #expect(store.goal == "别处修改的磁盘目标")
+            #expect(store.todos.map(\.text) == ["别处修改的磁盘待办"])
+
+            // 2) Conflict file preserves the offline in-memory copy
+            let files = try FileManager.default.contentsOfDirectory(atPath: driveDir.path)
+            let conflicts = files.filter { $0.hasPrefix("goal.conflict-") }
+            #expect(conflicts.count == 1)
+            let conflictData = try Data(contentsOf: driveDir.appendingPathComponent(conflicts[0]))
+            let conflictDecoded = try JSONDecoder().decode(PersistedGoalState.self, from: conflictData)
+            #expect(conflictDecoded.goal == "离线在内存改的目标")
+            #expect(conflictDecoded.todos.map(\.text) == ["离线待办"])
+
+            // 3) Store stays writable for subsequent edits
+            let nextTodo = store.insertTodo(after: store.todos.first?.id)
+            store.updateTodoText("冲突解决后的新待办", for: nextTodo.id)
+            store.flush()
+            let reloaded = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
+            #expect(reloaded.goal == "别处修改的磁盘目标")
+            #expect(reloaded.todos.map(\.text) == ["别处修改的磁盘待办", "冲突解决后的新待办"])
+        }
+
+        // Case 1b-fallback: Conflict file cannot be written (read-only drive) -> keep memory & refuse overwriting disk.
+        do {
+            let root = try makeTempDir("GoalConflictReadOnly")
+            defer {
+                let driveDir = root.appendingPathComponent("Drive", isDirectory: true)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: driveDir.path)
+                try? FileManager.default.removeItem(at: root)
+            }
+            let driveDir = root.appendingPathComponent("Drive", isDirectory: true)
+            let parkedDir = root.appendingPathComponent("DriveParked", isDirectory: true)
+            try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
+
+            let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
+            store.updateGoal("旧目标")
+            store.flush()
+
+            try FileManager.default.moveItem(at: driveDir, to: parkedDir)
+            store.updateGoal("离线新目标")
+            store.flush()
+
+            let externalState = PersistedGoalState(goal: "外部磁盘目标", todos: [], lastOpenedDay: "2026-12-24")
+            let externalBytes = try JSONEncoder().encode(externalState)
+            try externalBytes.write(to: parkedDir.appendingPathComponent("goal.json"), options: .atomic)
+            try FileManager.default.moveItem(at: parkedDir, to: driveDir)
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: driveDir.path)
+
+            #expect(store.persistNow() == false)
+            #expect(store.isWriteBlockedDueToLoadError == true)
+            #expect(store.goal == "离线新目标")
+            #expect(try Data(contentsOf: driveDir.appendingPathComponent("goal.json")) == externalBytes)
+        }
+
+        // Case 1c: No unsaved local changes -> reconnecting adopts external disk update cleanly.
+        do {
+            let root = try makeTempDir("GoalReconnectCleanAdopt")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let driveDir = root.appendingPathComponent("Drive", isDirectory: true)
+            let parkedDir = root.appendingPathComponent("DriveParked", isDirectory: true)
+            try FileManager.default.createDirectory(at: driveDir, withIntermediateDirectories: true)
+
+            let store = GoalStore(baseDirectoryURL: driveDir, calendar: cal, nowProvider: { day1 })
+            store.updateGoal("旧目标")
+            store.flush()
+
+            try FileManager.default.moveItem(at: driveDir, to: parkedDir)
+            _ = store.persistNow() // marks sawDirectoryMissingSinceLoad without local edits
+
+            let externalState = PersistedGoalState(
+                goal: "别处更新的目标",
+                todos: [GoalTodoItem(text: "新待办", isDone: false)],
+                lastOpenedDay: "2026-12-24"
+            )
+            try JSONEncoder().encode(externalState)
+                .write(to: parkedDir.appendingPathComponent("goal.json"), options: .atomic)
+            try FileManager.default.moveItem(at: parkedDir, to: driveDir)
+
+            _ = store.handlePanelOpening(now: day1, reduceMotion: true)
+            #expect(store.goal == "别处更新的目标")
+            #expect(store.todos.map(\.text) == ["新待办"])
+            #expect(store.isWriteBlockedDueToLoadError == false)
+            let files = try FileManager.default.contentsOfDirectory(atPath: driveDir.path)
+            #expect(files.filter { $0.hasPrefix("goal.conflict-") }.isEmpty)
+        }
     }
 
     // MARK: - Item 4: Real visual italic & bold-italic slant in rendered pixels

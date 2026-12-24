@@ -155,9 +155,27 @@ final class DrawerState: ObservableObject {
     @Published var isShowingGoalPage = false
     @Published var goalWriteAnimationPhase: GoalWriteAnimationPhase = .idle
     @Published var isEditingGoalTitle = false
+    private weak var goalTitleEditOwner: AnyObject?
     var onCommitPendingGoalTitleEdit: (() -> Void)?
     var onCancelGoalTitleEdit: (() -> Bool)?
     private var goalWriteAnimationGeneration = 0
+
+    func registerGoalTitleEditHandlers(
+        owner: AnyObject,
+        commit: @escaping () -> Void,
+        cancel: @escaping () -> Bool
+    ) {
+        goalTitleEditOwner = owner
+        onCommitPendingGoalTitleEdit = commit
+        onCancelGoalTitleEdit = cancel
+    }
+
+    func unregisterGoalTitleEditHandlers(owner: AnyObject) {
+        guard goalTitleEditOwner === owner else { return }
+        goalTitleEditOwner = nil
+        onCommitPendingGoalTitleEdit = nil
+        onCancelGoalTitleEdit = nil
+    }
 
     func commitPendingGoalTitleEditIfNeeded() {
         onCommitPendingGoalTitleEdit?()

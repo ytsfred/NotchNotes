@@ -151,20 +151,18 @@ struct GoalPageView: View {
                 goalStore.ensureTrailingEmptyTodo()
             }
             syncAnimationPhase(drawerState.goalWriteAnimationPhase)
-            drawerState.onCommitPendingGoalTitleEdit = { [editBridge] in
-                editBridge.commitPending?()
-            }
-            drawerState.onCancelGoalTitleEdit = { [editBridge] in
-                editBridge.cancelEditing?() ?? false
-            }
+            drawerState.registerGoalTitleEditHandlers(
+                owner: editBridge,
+                commit: { [editBridge] in editBridge.commitPending?() },
+                cancel: { [editBridge] in editBridge.cancelEditing?() ?? false }
+            )
         }
         .onDisappear {
             editBridge.commitPending?()
             animationTask?.cancel()
             animationTask = nil
             drawerState.isEditingGoalTitle = false
-            drawerState.onCommitPendingGoalTitleEdit = nil
-            drawerState.onCancelGoalTitleEdit = nil
+            drawerState.unregisterGoalTitleEditHandlers(owner: editBridge)
             drawerState.finishGoalWriteAnimationImmediately()
         }
         .onChange(of: goalStore.goal) { _, newValue in
@@ -187,58 +185,70 @@ struct GoalPageView: View {
         let currentTextReveal: CGFloat = isAnimating ? textReveal : 1
         let currentLineReveal: CGFloat = isAnimating ? lineReveal : 1
 
-        return VStack(alignment: .leading, spacing: 0) {
-            GoalHeadlineField(
-                text: Binding(
-                    get: { isEditingGoal ? draftGoal : goalStore.goal },
-                    set: { newValue in
-                        draftGoal = newValue
-                    }
-                ),
-                savedGoal: goalStore.goal,
-                placeholder: strings.goalPlaceholder,
-                textColor: NSColor(palette.goalTitleText),
-                placeholderColor: NSColor(palette.goalPlaceholderText),
-                caretColor: NSColor(palette.goalUnderlineStroke),
-                focusNonce: goalFocusNonce,
-                editBridge: editBridge,
-                onEditingChanged: { editing in
-                    isEditingGoal = editing
-                    drawerState.isEditingGoalTitle = editing
-                    if editing {
-                        draftGoal = goalStore.goal
-                        stopWriteAnimationIfNeeded()
-                    }
-                },
-                onCommit: { committed, moveToTodo in
-                    goalStore.updateGoal(committed)
-                    draftGoal = goalStore.goal
-                    isEditingGoal = false
-                    drawerState.isEditingGoalTitle = false
-                    if moveToTodo, goalStore.hasGoal {
-                        goalStore.ensureTrailingEmptyTodo()
-                        if let firstTodo = goalStore.todos.first {
-                            focusedTodoID = firstTodo.id
-                            todoFocusNonce += 1
-                        }
-                    }
-                },
-                onCancel: {
-                    draftGoal = goalStore.goal
-                    isEditingGoal = false
-                    drawerState.isEditingGoalTitle = false
+        // NSTextField adds a ~2pt internal leading inset that gives Hannotate SC's negative
+        // left side bearings (e.g. 收 / 一 / 人) room without clipping the leftmost strokes.
+        // We extend the field 2pt to the left via negative leading padding (NOT .offset inside
+        // a 0-based mask) so the visual text origin aligns cleanly with the underline and todos,
+        // and only apply the reveal mask during the pen-writing animation with a 6pt leading margin.
+        let headlineField = GoalHeadlineField(
+            text: Binding(
+                get: { isEditingGoal ? draftGoal : goalStore.goal },
+                set: { newValue in
+                    draftGoal = newValue
                 }
-            )
-            .frame(width: contentWidth, height: 32, alignment: .leading)
-            .offset(x: -2)
-            .mask(alignment: .leading) {
-                GeometryReader { proxy in
-                    Rectangle()
-                        .frame(
-                            width: max(0, proxy.size.width * currentTextReveal),
-                            height: proxy.size.height + 12
-                        )
-                        .offset(y: -6)
+            ),
+            savedGoal: goalStore.goal,
+            placeholder: strings.goalPlaceholder,
+            textColor: NSColor(palette.goalTitleText),
+            placeholderColor: NSColor(palette.goalPlaceholderText),
+            caretColor: NSColor(palette.goalUnderlineStroke),
+            focusNonce: goalFocusNonce,
+            editBridge: editBridge,
+            drawerState: drawerState,
+            onEditingChanged: { editing in
+                isEditingGoal = editing
+                drawerState.isEditingGoalTitle = editing
+                if editing {
+                    draftGoal = goalStore.goal
+                    stopWriteAnimationIfNeeded()
+                }
+            },
+            onCommit: { committed, moveToTodo in
+                goalStore.updateGoal(committed)
+                draftGoal = goalStore.goal
+                isEditingGoal = false
+                drawerState.isEditingGoalTitle = false
+                if moveToTodo, goalStore.hasGoal {
+                    goalStore.ensureTrailingEmptyTodo()
+                    if let firstTodo = goalStore.todos.first {
+                        focusedTodoID = firstTodo.id
+                        todoFocusNonce += 1
+                    }
+                }
+            },
+            onCancel: {
+                draftGoal = goalStore.goal
+                isEditingGoal = false
+                drawerState.isEditingGoalTitle = false
+            }
+        )
+        .frame(width: contentWidth + 4, height: 32, alignment: .leading)
+        .padding(.leading, -2)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if isAnimating {
+                    headlineField
+                        .mask(alignment: .leading) {
+                            GeometryReader { proxy in
+                                let revealWidth = max(0, (proxy.size.width + 14) * currentTextReveal)
+                                Rectangle()
+                                    .frame(width: revealWidth, height: proxy.size.height + 12)
+                                    .offset(x: -6, y: -6)
+                            }
+                        }
+                } else {
+                    headlineField
                 }
             }
 
@@ -384,6 +394,7 @@ private struct GoalHeadlineField: NSViewRepresentable {
     let caretColor: NSColor
     let focusNonce: Int
     let editBridge: GoalHeadlineEditBridge
+    let drawerState: DrawerState
     let onEditingChanged: (Bool) -> Void
     let onCommit: (_ committedText: String, _ moveToTodo: Bool) -> Void
     let onCancel: () -> Void
@@ -454,6 +465,11 @@ private struct GoalHeadlineField: NSViewRepresentable {
         editBridge.cancelEditing = { [weak coordinator] in
             coordinator?.cancelEditing() ?? false
         }
+        drawerState.registerGoalTitleEditHandlers(
+            owner: editBridge,
+            commit: { [editBridge] in editBridge.commitPending?() },
+            cancel: { [editBridge] in editBridge.cancelEditing?() ?? false }
+        )
     }
 
     private func applyPlaceholder(to field: NSTextField) {
@@ -482,6 +498,7 @@ private struct GoalHeadlineField: NSViewRepresentable {
         func controlTextDidBeginEditing(_ obj: Notification) {
             isActivelyEditing = true
             suppressEndEditingCommit = false
+            parent.bindBridge(coordinator: self)
             if let field = obj.object as? GoalTitleTextField,
                let editor = field.currentEditor() as? NSTextView {
                 editor.insertionPointColor = field.caretColor
@@ -491,6 +508,8 @@ private struct GoalHeadlineField: NSViewRepresentable {
 
         func controlTextDidChange(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else { return }
+            suppressEndEditingCommit = false
+            parent.bindBridge(coordinator: self)
             if !isActivelyEditing {
                 isActivelyEditing = true
                 parent.onEditingChanged(true)
@@ -534,6 +553,7 @@ private struct GoalHeadlineField: NSViewRepresentable {
 
             let committed = committedString(from: field)
             suppressEndEditingCommit = true
+            defer { suppressEndEditingCommit = false }
             isActivelyEditing = false
 
             if let editor {
@@ -559,6 +579,7 @@ private struct GoalHeadlineField: NSViewRepresentable {
                 return false
             }
             suppressEndEditingCommit = true
+            defer { suppressEndEditingCommit = false }
             isActivelyEditing = false
             let reverted = parent.savedGoal
             if let editor = field.currentEditor() as? NSTextView {

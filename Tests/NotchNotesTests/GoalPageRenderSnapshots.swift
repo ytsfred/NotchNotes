@@ -282,8 +282,22 @@ struct GoalPageRenderSnapshots {
         // 15: First open of the day via Create Note -> lands on the brand new note (not covered by Goal page)
         try renderFirstOpenCreateNote("15-first-open-create-note-dark")
 
-        // 16: Goal title edited without pressing Enter, panel collapsed, then reopened -> draft preserved
+        // 16: Goal title edited without pressing Enter, panel collapsed, then reopened -> draft preserved (starts with 收)
         try renderGoalEditCollapseReopen("16-goal-edit-collapse-reopen-light")
+
+        // 17-18: Leading-glyph left-edge stroke checks for 一 and 人
+        try render("17-goal-leading-yi-light", mode: .light) { f in
+            f.goalStore.updateGoal("一年内开通 X 创作者收益")
+            if let first = f.goalStore.todos.first {
+                f.goalStore.updateTodoText("核对首字左缘与笔线对齐", for: first.id)
+            }
+        }
+        try render("18-goal-leading-ren-light", mode: .light) { f in
+            f.goalStore.updateGoal("人生第一次独立产品上线")
+            if let first = f.goalStore.todos.first {
+                f.goalStore.updateTodoText("核对「人」字撇画左缘完整无裁切", for: first.id)
+            }
+        }
     }
 
     private func renderFirstOpenCreateNote(_ name: String) throws {
