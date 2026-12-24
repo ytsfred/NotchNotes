@@ -962,4 +962,61 @@ struct AppStrings: Sendable {
     var findPrevious: String {
         localized(zh: "查找上一个", en: "Find Previous", ko: "이전 찾기")
     }
+
+    // MARK: - Print & Share Paper
+
+    var shareNote: String {
+        localized(zh: "分享笔记", en: "Share Note", ko: "메모 공유")
+    }
+
+    var shareNoteEmptyHelp: String {
+        localized(zh: "空笔记不可分享", en: "Empty notes cannot be shared", ko: "빈 메모는 공유할 수 없습니다")
+    }
+
+    var copyImage: String {
+        localized(zh: "复制图片", en: "Copy Image", ko: "이미지 복사")
+    }
+
+    var shareMore: String {
+        localized(zh: "分享…", en: "Share…", ko: "공유…")
+    }
+
+    var saveAsImage: String {
+        localized(zh: "存成图片…", en: "Save as Image…", ko: "이미지로 저장…")
+    }
+
+    var pinToDesktop: String {
+        localized(zh: "钉在桌面", en: "Pin to Desktop", ko: "바탕화면에 고정")
+    }
+
+    var dismissPaper: String {
+        localized(zh: "关闭", en: "Close", ko: "닫기")
+    }
+
+    var removePinnedPaper: String {
+        localized(zh: "收掉这张", en: "Dismiss Pinned Note", ko: "고정 메모 닫기")
+    }
+
+    var toastImageCopied: String {
+        localized(zh: "图片已复制", en: "Image Copied", ko: "이미지를 복사했습니다")
+    }
+
+    var toastImageSaved: String {
+        localized(zh: "图片已保存", en: "Image Saved", ko: "이미지를 저장했습니다")
+    }
+
+    var toastPaperPinned: String {
+        localized(zh: "钉住了，可以拖着走", en: "Pinned — drag anywhere", ko: "고정됨 — 드래그하여 이동")
+    }
+
+    func paperStyleTitle(_ style: PaperStyle) -> String {
+        switch style {
+        case .receipt:
+            return localized(zh: "小票", en: "Receipt", ko: "영수증")
+        case .warm:
+            return localized(zh: "暖纸", en: "Warm Paper", ko: "따뜻한 종이")
+        case .ink:
+            return localized(zh: "夜墨", en: "Night Ink", ko: "밤먹")
+        }
+    }
 }

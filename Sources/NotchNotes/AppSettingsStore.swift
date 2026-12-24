@@ -210,6 +210,11 @@ final class AppSettingsStore: ObservableObject {
             refreshTheme()
         }
     }
+    @Published var printPaperStyle: PaperStyle {
+        didSet {
+            defaults.set(printPaperStyle.rawValue, forKey: Self.printPaperStyleKey)
+        }
+    }
     /// The theme drawn right now: the chosen appearance, or the system's when following it.
     @Published private(set) var theme: NotchTheme
     private var systemAppearanceIsDark: Bool
@@ -237,6 +242,7 @@ final class AppSettingsStore: ObservableObject {
     private static let customDrawerHeightKey = "notchNotes.customDrawerHeight"
     private static let languageKey = "notchNotes.language"
     private static let appearanceModeKey = "notchNotes.appearanceMode"
+    private static let printPaperStyleKey = "notchNotes.printPaperStyle"
     private static let interruptedByRevocationKey = "notchNotes.interruptedByBackgroundPermission"
     var hasRevocationNotice: Bool { defaults.bool(forKey: Self.interruptedByRevocationKey) }
     // The system can deliver the quit requested for this process after access
@@ -383,6 +389,8 @@ final class AppSettingsStore: ObservableObject {
             ?? AppLanguage.defaultLanguage(forPreferredLanguages: preferredLanguages)
         let initialAppearance = defaults.string(forKey: Self.appearanceModeKey)
             .flatMap(AppearanceMode.init(rawValue:)) ?? .system
+        printPaperStyle = defaults.string(forKey: Self.printPaperStyleKey)
+            .flatMap(PaperStyle.init(rawValue:)) ?? .receipt
         let systemIsDark = systemAppearanceIsDark ?? Self.currentSystemAppearanceIsDark()
         appearanceMode = initialAppearance
         self.systemAppearanceIsDark = systemIsDark

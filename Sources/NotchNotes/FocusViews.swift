@@ -123,7 +123,7 @@ struct FocusMenu: View {
         }
         .foregroundStyle(timer.active ? timer.color(in: palette) : palette.foreground(0.76))
         .drawingGroup()
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 4)
         .frame(height: 26)
         .contentShape(Rectangle())
     }

@@ -192,6 +192,7 @@ struct NotebookView: View {
     @ObservedObject var slashSession: SlashCommandSession
     let layout: NotchLayout
     var onResetFloatingHeight: (() -> Void)? = nil
+    var onShareNote: (() -> Void)? = nil
     var onWindowDragBegin: ((NSEvent) -> Void)? = nil
     var onWindowDragChange: ((NSEvent) -> Void)? = nil
     var onWindowDragEnd: ((NSEvent) -> Void)? = nil
@@ -411,7 +412,8 @@ struct NotebookView: View {
                         slashSession: slashSession,
                         size: metrics.noteEditorPanelSize,
                         drawerSize: size,
-                        onResetFloatingHeight: onResetFloatingHeight
+                        onResetFloatingHeight: onResetFloatingHeight,
+                        onShareNote: onShareNote
                     )
                     .frame(width: size.width, height: metrics.noteEditorPanelSize.height)
 
@@ -890,7 +892,7 @@ private struct KeepAwakeButton: View {
                         .allowsHitTesting(false)
                 }
             }
-            .frame(width: 28, height: 28)
+            .frame(width: 24, height: 24)
             .overlay(alignment: .bottomTrailing) {
                 if settingsStore.isUsingExternalKeepAwake {
                     Image(systemName: "link")
@@ -1046,6 +1048,7 @@ struct MarkdownEditorPanel: View {
     let size: CGSize
     let drawerSize: NSSize
     var onResetFloatingHeight: (() -> Void)? = nil
+    var onShareNote: (() -> Void)? = nil
 
     private let toolbarHeight: CGFloat = NotebookContentLayoutMetrics.markdownToolbarHeight
     private let separatorHeight: CGFloat = NotebookContentLayoutMetrics.markdownSeparatorHeight
@@ -1077,7 +1080,8 @@ struct MarkdownEditorPanel: View {
                 drawerState: drawerState,
                 editorInteractionState: editorInteractionState,
                 drawerSize: drawerSize,
-                onResetFloatingHeight: onResetFloatingHeight
+                onResetFloatingHeight: onResetFloatingHeight,
+                onShareNote: onShareNote
             )
                 .frame(width: size.width, height: toolbarHeight)
                 .background(palette.footerSurface)
@@ -1100,6 +1104,7 @@ struct MarkdownShortcutToolbar: View {
     let editorInteractionState: EditorInteractionState
     let drawerSize: NSSize
     var onResetFloatingHeight: (() -> Void)? = nil
+    var onShareNote: (() -> Void)? = nil
 
     private var characterCountLabel: String? {
         let count = store.text.count
@@ -1107,12 +1112,16 @@ struct MarkdownShortcutToolbar: View {
         return settingsStore.language == .chinese ? "\(count) 字" : "\(count)"
     }
 
+    private var isShareEnabled: Bool {
+        !store.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     @Environment(\.notchPalette) private var palette
 
     /// Minimum toolbar width that fits all 9 formatting buttons, right-side controls
-    /// (including an active Pomodoro countdown), and the right-aligned character count.
+    /// (including an active Pomodoro countdown and share icon), and the right-aligned character count.
     static func characterCountMinWidth(isPinned: Bool) -> CGFloat {
-        isPinned ? 495 : 465
+        isPinned ? 515 : 485
     }
 
     private var showsCharacterCount: Bool {
@@ -1154,7 +1163,7 @@ struct MarkdownShortcutToolbar: View {
                                 ? palette.accentText
                                 : palette.foreground(0.46)
                         )
-                        .frame(width: 24, height: 22)
+                        .frame(width: 22, height: 22)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(
@@ -1169,8 +1178,21 @@ struct MarkdownShortcutToolbar: View {
                 .pointingHandCursor()
                 .help(settingsStore.strings.fitHeightToContent)
                 .accessibilityLabel(settingsStore.strings.fitHeightToContent)
-                .padding(.trailing, 2)
             }
+
+            Button {
+                onShareNote?()
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(KeepAwakeButtonStyle(isActive: false))
+            .disabled(!isShareEnabled)
+            .fixedSize()
+            .help(isShareEnabled ? settingsStore.strings.shareNote : settingsStore.strings.shareNoteEmptyHelp)
+            .accessibilityLabel(settingsStore.strings.shareNote)
 
             FocusMenu(timer: drawerState.focusTimer, settings: settingsStore,
                       store: store, editor: editorInteractionState)
