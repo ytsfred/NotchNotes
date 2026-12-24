@@ -1335,7 +1335,7 @@ final class NotchPanelController: NSObject {
         if isExpanded {
             finishFileDragRevealIfNeeded()
             if activate {
-                if editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: startsEventMonitoring) {
+                if hasActiveEditorKeyboardFocus(requireActiveKeyWindow: startsEventMonitoring) {
                     drawerPanel.allowsKeyActivation = true
                     if startsEventMonitoring {
                         drawerPanel.makeKeyAndOrderFront(nil)
@@ -1392,7 +1392,7 @@ final class NotchPanelController: NSObject {
         guard activate else { return }
         let retry = DispatchWorkItem { [weak self] in
             guard let self, self.presentationGeneration == generation, self.isDrawerActivated, self.startsEventMonitoring, self.isDrawerOnCurrentSpace,
-                  !self.editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: true) else { return }
+                  !self.hasActiveEditorKeyboardFocus(requireActiveKeyWindow: true) else { return }
             self.activateEditor()
         }
         activationRetry = retry
@@ -2034,6 +2034,7 @@ final class NotchPanelController: NSObject {
         cancelPendingDrawerWindowAnimations()
 
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
@@ -2043,6 +2044,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -2306,6 +2308,7 @@ final class NotchPanelController: NSObject {
         }
 
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
@@ -2367,6 +2370,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -3133,6 +3137,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -3669,6 +3674,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -3768,6 +3774,7 @@ final class NotchPanelController: NSObject {
         guard let targetDisplay = resolveShareDisplay() else { return }
 
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         drawerState.highlightedNoteID = nil
@@ -3777,6 +3784,7 @@ final class NotchPanelController: NSObject {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         drawerState.commitPendingGoalTitleEditIfNeeded()
+        goalStore.discardTransientTrailingEmptyTodoIfUntouched()
         drawerState.finishGoalWriteAnimationImmediately()
         goalStore.flush()
         store.flush(waitForDisk: false)
@@ -5439,14 +5447,31 @@ final class NotchPanelController: NSObject {
         store.flush(waitForDisk: true)
     }
 
+    private func hasActiveEditorKeyboardFocus(requireActiveKeyWindow: Bool) -> Bool {
+        if drawerState.isShowingGoalPage {
+            return drawerState.hasGoalInputFocus(
+                in: drawerPanel,
+                requireActiveKeyWindow: requireActiveKeyWindow
+            )
+        }
+        return editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: requireActiveKeyWindow)
+    }
+
     private func activateEditor() {
         drawerPanel.allowsKeyActivation = true
         cancelCollapse()
         syncNotchIdleMonitoring()
+        if drawerState.isShowingGoalPage {
+            if startsEventMonitoring {
+                rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
+                drawerPanel.makeKeyAndOrderFront(nil)
+            }
+            drawerState.requestGoalDefaultFocus()
+            return
+        }
         guard startsEventMonitoring else { return }
         rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
         drawerPanel.makeKeyAndOrderFront(nil)
-        guard !drawerState.isShowingGoalPage else { return }
         editorInteractionState.restoreSelection(
             store.selectionRange(for: store.activeTabID),
             searchingIn: hostingView

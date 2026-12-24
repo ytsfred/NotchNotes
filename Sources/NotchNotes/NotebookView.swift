@@ -155,19 +155,25 @@ final class DrawerState: ObservableObject {
     @Published var isShowingGoalPage = false
     @Published var goalWriteAnimationPhase: GoalWriteAnimationPhase = .idle
     @Published var isEditingGoalTitle = false
+    @Published var goalFocusRequestID: Int = 0
     private weak var goalTitleEditOwner: AnyObject?
     var onCommitPendingGoalTitleEdit: (() -> Void)?
     var onCancelGoalTitleEdit: (() -> Bool)?
+    var onRequestGoalDefaultFocus: (() -> Void)?
     private var goalWriteAnimationGeneration = 0
 
     func registerGoalTitleEditHandlers(
         owner: AnyObject,
         commit: @escaping () -> Void,
-        cancel: @escaping () -> Bool
+        cancel: @escaping () -> Bool,
+        focusDefault: (() -> Void)? = nil
     ) {
         goalTitleEditOwner = owner
         onCommitPendingGoalTitleEdit = commit
         onCancelGoalTitleEdit = cancel
+        if let focusDefault {
+            onRequestGoalDefaultFocus = focusDefault
+        }
     }
 
     func unregisterGoalTitleEditHandlers(owner: AnyObject) {
@@ -175,6 +181,28 @@ final class DrawerState: ObservableObject {
         goalTitleEditOwner = nil
         onCommitPendingGoalTitleEdit = nil
         onCancelGoalTitleEdit = nil
+        onRequestGoalDefaultFocus = nil
+    }
+
+    func requestGoalDefaultFocus() {
+        goalFocusRequestID += 1
+        onRequestGoalDefaultFocus?()
+    }
+
+    func hasGoalInputFocus(in window: NSWindow, requireActiveKeyWindow: Bool) -> Bool {
+        if requireActiveKeyWindow && !window.isKeyWindow {
+            return false
+        }
+        guard let responder = window.firstResponder else { return false }
+        if responder is GoalRowNSTextView || responder is GoalTitleTextField {
+            return true
+        }
+        if let textView = responder as? NSTextView,
+           let delegate = textView.delegate as AnyObject?,
+           delegate is GoalTitleTextField {
+            return true
+        }
+        return false
     }
 
     func commitPendingGoalTitleEditIfNeeded() {

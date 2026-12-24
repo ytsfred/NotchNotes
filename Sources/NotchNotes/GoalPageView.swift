@@ -48,6 +48,7 @@ struct GoalPageView: View {
     @State private var editBridge = GoalHeadlineEditBridge()
     @State private var focusedTodoID: UUID?
     @State private var todoFocusNonce = 0
+    @State private var lastHandledGoalFocusRequestID = 0
 
     // Pen-writing reveal progress (kept at 0 during .pending to prevent any flash)
     @State private var textReveal: CGFloat = 1
@@ -96,6 +97,7 @@ struct GoalPageView: View {
                                     isFocused: focusedTodoID == item.id,
                                     focusNonce: todoFocusNonce,
                                     onTextChange: { next in
+                                        stopWriteAnimationIfNeeded()
                                         goalStore.updateTodoText(next, for: item.id)
                                     },
                                     onToggleDone: {
@@ -110,9 +112,11 @@ struct GoalPageView: View {
                                     onNavigateVertical: { delta in
                                         moveTodoFocus(from: item.id, delta: delta)
                                     },
-                                    onDidFocus: {
+                                    onDidFocus: { isUserInitiated in
                                         focusedTodoID = item.id
-                                        stopWriteAnimationIfNeeded()
+                                        if isUserInitiated {
+                                            stopWriteAnimationIfNeeded()
+                                        }
                                     }
                                 )
                                 .id(item.id)
@@ -127,7 +131,7 @@ struct GoalPageView: View {
                         .frame(minHeight: max(60, size.height - 140))
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            focusDefaultInput()
+                            focusDefaultInput(stopAnimation: true)
                         }
                 }
                 .padding(.horizontal, 20)
@@ -154,16 +158,24 @@ struct GoalPageView: View {
             drawerState.registerGoalTitleEditHandlers(
                 owner: editBridge,
                 commit: { [editBridge] in editBridge.commitPending?() },
-                cancel: { [editBridge] in editBridge.cancelEditing?() ?? false }
+                cancel: { [editBridge] in editBridge.cancelEditing?() ?? false },
+                focusDefault: {
+                    handlePendingGoalFocusRequestIfNeeded()
+                }
             )
+            handlePendingGoalFocusRequestIfNeeded()
         }
         .onDisappear {
             editBridge.commitPending?()
+            goalStore.discardTransientTrailingEmptyTodoIfUntouched()
             animationTask?.cancel()
             animationTask = nil
             drawerState.isEditingGoalTitle = false
             drawerState.unregisterGoalTitleEditHandlers(owner: editBridge)
             drawerState.finishGoalWriteAnimationImmediately()
+        }
+        .onChange(of: drawerState.goalFocusRequestID) { _, _ in
+            handlePendingGoalFocusRequestIfNeeded()
         }
         .onChange(of: goalStore.goal) { _, newValue in
             if !isEditingGoal {
@@ -210,7 +222,9 @@ struct GoalPageView: View {
                 drawerState.isEditingGoalTitle = editing
                 if editing {
                     draftGoal = goalStore.goal
-                    stopWriteAnimationIfNeeded()
+                    if goalStore.hasGoal {
+                        stopWriteAnimationIfNeeded()
+                    }
                 }
             },
             onCommit: { committed, moveToTodo in
@@ -295,15 +309,23 @@ struct GoalPageView: View {
         todoFocusNonce += 1
     }
 
-    private func focusDefaultInput() {
-        stopWriteAnimationIfNeeded()
+    private func handlePendingGoalFocusRequestIfNeeded() {
+        let requestID = drawerState.goalFocusRequestID
+        guard requestID > 0, requestID != lastHandledGoalFocusRequestID else { return }
+        lastHandledGoalFocusRequestID = requestID
+        focusDefaultInput(stopAnimation: false)
+    }
+
+    private func focusDefaultInput(stopAnimation: Bool) {
+        if stopAnimation {
+            stopWriteAnimationIfNeeded()
+        }
         if !goalStore.hasGoal {
             goalFocusNonce += 1
             return
         }
-        goalStore.ensureTrailingEmptyTodo()
-        if let last = goalStore.todos.last {
-            focusedTodoID = last.id
+        if let target = goalStore.prepareTrailingEmptyTodoForFocus() {
+            focusedTodoID = target.id
             todoFocusNonce += 1
         }
     }
@@ -420,15 +442,22 @@ private struct GoalHeadlineField: NSViewRepresentable {
         field.stringValue = text
         field.delegate = context.coordinator
         field.setAccessibilityLabel(placeholder)
+        field.onDidMoveToWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.applyPendingFocusIfNeeded()
+        }
         applyPlaceholder(to: field)
         context.coordinator.textField = field
         bindBridge(coordinator: context.coordinator)
+        context.coordinator.applyPendingFocusIfNeeded()
         return field
     }
 
     func updateNSView(_ nsView: GoalTitleTextField, context: Context) {
         context.coordinator.parent = self
         context.coordinator.textField = nsView
+        nsView.onDidMoveToWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.applyPendingFocusIfNeeded()
+        }
         bindBridge(coordinator: context.coordinator)
 
         let font = EditorFontResolver.resolveGoalTitleNSFont()
@@ -446,16 +475,7 @@ private struct GoalHeadlineField: NSViewRepresentable {
             nsView.stringValue = text
         }
 
-        if context.coordinator.lastFocusNonce != focusNonce {
-            context.coordinator.lastFocusNonce = focusNonce
-            if let window = nsView.window, window.canBecomeKey {
-                window.makeFirstResponder(nsView)
-                if let editor = nsView.currentEditor() as? NSTextView {
-                    editor.insertionPointColor = caretColor
-                    editor.setSelectedRange(NSRange(location: (nsView.stringValue as NSString).length, length: 0))
-                }
-            }
-        }
+        context.coordinator.applyPendingFocusIfNeeded()
     }
 
     private func bindBridge(coordinator: Coordinator) {
@@ -490,14 +510,32 @@ private struct GoalHeadlineField: NSViewRepresentable {
         var lastFocusNonce = 0
         private var suppressEndEditingCommit = false
         private var isActivelyEditing = false
+        private var hadMarkedTextBeforeEndEditing = false
 
         init(parent: GoalHeadlineField) {
             self.parent = parent
         }
 
+        func applyPendingFocusIfNeeded() {
+            guard lastFocusNonce != parent.focusNonce,
+                  let nsView = textField,
+                  let window = nsView.window,
+                  window.canBecomeKey else {
+                return
+            }
+            if window.makeFirstResponder(nsView) {
+                lastFocusNonce = parent.focusNonce
+                if let editor = nsView.currentEditor() as? NSTextView {
+                    editor.insertionPointColor = parent.caretColor
+                    editor.setSelectedRange(NSRange(location: (nsView.stringValue as NSString).length, length: 0))
+                }
+            }
+        }
+
         func controlTextDidBeginEditing(_ obj: Notification) {
             isActivelyEditing = true
             suppressEndEditingCommit = false
+            hadMarkedTextBeforeEndEditing = false
             parent.bindBridge(coordinator: self)
             if let field = obj.object as? GoalTitleTextField,
                let editor = field.currentEditor() as? NSTextView {
@@ -509,6 +547,7 @@ private struct GoalHeadlineField: NSViewRepresentable {
         func controlTextDidChange(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else { return }
             suppressEndEditingCommit = false
+            hadMarkedTextBeforeEndEditing = false
             parent.bindBridge(coordinator: self)
             if !isActivelyEditing {
                 isActivelyEditing = true
@@ -517,15 +556,28 @@ private struct GoalHeadlineField: NSViewRepresentable {
             parent.text = committedString(from: field)
         }
 
+        func control(_ control: NSControl, textShouldEndEditing fieldEditor: NSText) -> Bool {
+            hadMarkedTextBeforeEndEditing = (fieldEditor as? NSTextView)?.hasMarkedText() == true
+            return true
+        }
+
         func controlTextDidEndEditing(_ obj: Notification) {
             guard let field = obj.object as? NSTextField else { return }
             isActivelyEditing = false
+            let wasComposing = hadMarkedTextBeforeEndEditing
+            hadMarkedTextBeforeEndEditing = false
             if suppressEndEditingCommit {
                 suppressEndEditingCommit = false
                 parent.onEditingChanged(false)
                 return
             }
-            let committed = committedString(from: field)
+            let editor = field.currentEditor() as? NSTextView
+            let hadMarkedText = (editor?.hasMarkedText() == true) || wasComposing
+            let committed = Self.resolveCommittedGoalText(
+                committed: committedString(from: field),
+                hadMarkedText: hadMarkedText,
+                savedGoal: parent.savedGoal
+            )
             field.stringValue = committed
             parent.onCommit(committed, false)
         }
@@ -551,8 +603,14 @@ private struct GoalHeadlineField: NSViewRepresentable {
             let editor = field.currentEditor() as? NSTextView
             guard isActivelyEditing || editor != nil else { return }
 
-            let committed = committedString(from: field)
+            let hadMarkedText = (editor?.hasMarkedText() == true) || hadMarkedTextBeforeEndEditing
+            let committed = Self.resolveCommittedGoalText(
+                committed: committedString(from: field),
+                hadMarkedText: hadMarkedText,
+                savedGoal: parent.savedGoal
+            )
             suppressEndEditingCommit = true
+            hadMarkedTextBeforeEndEditing = false
             defer { suppressEndEditingCommit = false }
             isActivelyEditing = false
 
@@ -569,6 +627,18 @@ private struct GoalHeadlineField: NSViewRepresentable {
                 field.window?.makeFirstResponder(nil)
             }
             parent.onCommit(committed, moveToTodo)
+        }
+
+        static func resolveCommittedGoalText(
+            committed: String,
+            hadMarkedText: Bool,
+            savedGoal: String
+        ) -> String {
+            if hadMarkedText,
+               committed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return savedGoal
+            }
+            return committed
         }
 
         @discardableResult
@@ -618,8 +688,16 @@ private struct GoalHeadlineField: NSViewRepresentable {
     }
 }
 
-private final class GoalTitleTextField: NSTextField {
+final class GoalTitleTextField: NSTextField {
     var caretColor: NSColor = NSColor(hex: 0xBD8B41)
+    var onDidMoveToWindow: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            onDidMoveToWindow?()
+        }
+    }
 
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
@@ -644,7 +722,7 @@ private struct GoalTodoRowView: View {
     let onSubmitNewLine: () -> Void
     let onDeleteEmptyRow: () -> Void
     let onNavigateVertical: (Int) -> Void
-    let onDidFocus: () -> Void
+    let onDidFocus: (Bool) -> Void
 
     @Environment(\.notchPalette) private var palette
     @State private var measuredHeight: CGFloat = 26
@@ -745,7 +823,7 @@ private struct GoalTodoTextView: NSViewRepresentable {
     let onSubmitNewLine: () -> Void
     let onDeleteEmptyRow: () -> Void
     let onNavigateVertical: (Int) -> Void
-    let onDidFocus: () -> Void
+    let onDidFocus: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -772,17 +850,25 @@ private struct GoalTodoTextView: NSViewRepresentable {
         tv.textContainer?.widthTracksTextView = false
         tv.textContainer?.containerSize = NSSize(width: availableWidth, height: CGFloat.greatestFiniteMagnitude)
         tv.delegate = context.coordinator
-        tv.onDidBecomeFirstResponder = {
-            context.coordinator.parent.onDidFocus()
+        tv.onDidBecomeFirstResponder = { [weak coordinator = context.coordinator] isProgrammatic in
+            coordinator?.parent.onDidFocus(!isProgrammatic)
+        }
+        tv.onDidMoveToWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.applyPendingFocusIfNeeded()
         }
         applyStyling(to: tv, text: text)
         context.coordinator.textView = tv
         updateHeight(for: tv)
+        context.coordinator.applyPendingFocusIfNeeded()
         return tv
     }
 
     func updateNSView(_ nsView: GoalRowNSTextView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.textView = nsView
+        nsView.onDidMoveToWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.applyPendingFocusIfNeeded()
+        }
         if let container = nsView.textContainer, abs(container.containerSize.width - availableWidth) > 0.5 {
             container.containerSize = NSSize(width: availableWidth, height: CGFloat.greatestFiniteMagnitude)
         }
@@ -808,15 +894,7 @@ private struct GoalTodoTextView: NSViewRepresentable {
         }
         nsView.insertionPointColor = caretColor
         updateHeight(for: nsView)
-
-        if isFocused && context.coordinator.lastHandledFocusNonce != focusNonce {
-            context.coordinator.lastHandledFocusNonce = focusNonce
-            if let window = nsView.window, window.canBecomeKey {
-                window.makeFirstResponder(nsView)
-                let len = (nsView.string as NSString).length
-                nsView.setSelectedRange(NSRange(location: len, length: 0))
-            }
-        }
+        context.coordinator.applyPendingFocusIfNeeded()
     }
 
     private func makeAttributes() -> [NSAttributedString.Key: Any] {
@@ -886,6 +964,24 @@ private struct GoalTodoTextView: NSViewRepresentable {
             self.parent = parent
         }
 
+        func applyPendingFocusIfNeeded() {
+            guard parent.isFocused,
+                  lastHandledFocusNonce != parent.focusNonce,
+                  let nsView = textView,
+                  let window = nsView.window,
+                  window.canBecomeKey else {
+                return
+            }
+            nsView.isProgrammaticFocus = true
+            let ok = window.makeFirstResponder(nsView)
+            nsView.isProgrammaticFocus = false
+            if ok {
+                lastHandledFocusNonce = parent.focusNonce
+                let len = (nsView.string as NSString).length
+                nsView.setSelectedRange(NSRange(location: len, length: 0))
+            }
+        }
+
         func textDidChange(_ notification: Notification) {
             guard !isProgrammaticUpdate, let tv = notification.object as? NSTextView else { return }
             guard !tv.hasMarkedText() else {
@@ -943,13 +1039,22 @@ private struct GoalTodoTextView: NSViewRepresentable {
     }
 }
 
-private final class GoalRowNSTextView: NSTextView {
-    var onDidBecomeFirstResponder: (() -> Void)?
+final class GoalRowNSTextView: NSTextView {
+    var onDidBecomeFirstResponder: ((_ isProgrammatic: Bool) -> Void)?
+    var onDidMoveToWindow: (() -> Void)?
+    var isProgrammaticFocus = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            onDidMoveToWindow?()
+        }
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok {
-            onDidBecomeFirstResponder?()
+            onDidBecomeFirstResponder?(isProgrammaticFocus)
         }
         return ok
     }

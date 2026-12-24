@@ -391,9 +391,10 @@ final class FocusOverlayController {
 }
 
 /// Swallows Escape and stray keys so the rest can't be dismissed by accident.
-private final class RestWindow: NSWindow {
+final class RestWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    override var worksWhenModal: Bool { true }
     override func cancelOperation(_ sender: Any?) {}
     override func keyDown(with event: NSEvent) {}
 }

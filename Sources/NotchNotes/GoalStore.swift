@@ -124,6 +124,9 @@ final class GoalStore: ObservableObject {
     private var hasUnsavedLocalChanges = false
     private var pendingSave: DispatchWorkItem?
     private var isDirty = false
+    /// In-memory-only trailing empty todo appended solely to receive default focus when opening
+    /// Goal page; discarded without writing disk if the user closes before typing into it.
+    private(set) var transientTrailingEmptyTodoID: UUID?
     private static let saveDelay: TimeInterval = 0.25
 
     init(
@@ -296,6 +299,13 @@ final class GoalStore: ObservableObject {
         _ = reconcileDiskIfDirectoryReturned()
         guard let index = todos.firstIndex(where: { $0.id == id }) else { return }
         guard todos[index].text != text else { return }
+        if id == transientTrailingEmptyTodoID {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                todos[index].text = text
+                return
+            }
+            transientTrailingEmptyTodoID = nil
+        }
         todos[index].text = text
         hasUnsavedLocalChanges = true
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && todos[index].isDone {
@@ -318,17 +328,50 @@ final class GoalStore: ObservableObject {
     /// Inserts a new unchecked todo right after `id` (or at the end if not found) immediately
     /// so it renders on the same frame with zero delay.
     @discardableResult
-    func insertTodo(after id: UUID?) -> GoalTodoItem {
-        _ = reconcileDiskIfDirectoryReturned()
+    func insertTodo(after id: UUID?, persist: Bool = true) -> GoalTodoItem {
+        if persist {
+            _ = reconcileDiskIfDirectoryReturned()
+        }
+        if persist, let id, id == transientTrailingEmptyTodoID {
+            transientTrailingEmptyTodoID = nil
+        }
         let newItem = GoalTodoItem(text: "", isDone: false)
         if let id, let index = todos.firstIndex(where: { $0.id == id }) {
             todos.insert(newItem, at: index + 1)
         } else {
             todos.append(newItem)
         }
-        hasUnsavedLocalChanges = true
-        persistNow()
+        if persist {
+            hasUnsavedLocalChanges = true
+            persistNow()
+        } else {
+            transientTrailingEmptyTodoID = newItem.id
+        }
         return newItem
+    }
+
+    /// Returns the existing trailing empty todo if present; otherwise appends an in-memory
+    /// transient empty todo (without marking dirty or writing to disk) via `insertTodo`.
+    @discardableResult
+    func prepareTrailingEmptyTodoForFocus() -> GoalTodoItem? {
+        guard hasGoal else { return nil }
+        if let last = todos.last,
+           last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return last
+        }
+        return insertTodo(after: todos.last?.id, persist: false)
+    }
+
+    /// Removes the transient focus-only trailing empty todo if the user never typed into it,
+    /// without marking dirty or touching disk.
+    func discardTransientTrailingEmptyTodoIfUntouched() {
+        guard let id = transientTrailingEmptyTodoID else { return }
+        transientTrailingEmptyTodoID = nil
+        if let index = todos.firstIndex(where: { $0.id == id }),
+           todos[index].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !todos[index].isDone {
+            todos.remove(at: index)
+        }
     }
 
     @discardableResult
@@ -378,6 +421,7 @@ final class GoalStore: ObservableObject {
     }
 
     func flush() {
+        discardTransientTrailingEmptyTodoIfUntouched()
         pendingSave?.cancel()
         pendingSave = nil
         if isDirty || hasUnsavedLocalChanges {
@@ -463,11 +507,20 @@ final class GoalStore: ObservableObject {
         }
     }
 
+    private var persistedTodos: [GoalTodoItem] {
+        guard let transientID = transientTrailingEmptyTodoID else { return todos }
+        return todos.filter { item in
+            !(item.id == transientID
+                && item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !item.isDone)
+        }
+    }
+
     private func currentSnapshot() -> PersistedGoalState {
         PersistedGoalState(
             version: 1,
             goal: goal,
-            todos: todos,
+            todos: persistedTodos,
             lastOpenedDay: lastOpenedDay,
             lastCleanupDay: lastCleanupDay,
             updatedAt: nowProvider()
@@ -477,7 +530,7 @@ final class GoalStore: ObservableObject {
     private func currentDiskContent() -> GoalDiskContent {
         GoalDiskContent(
             goal: goal,
-            todos: todos,
+            todos: persistedTodos,
             lastOpenedDay: lastOpenedDay,
             lastCleanupDay: lastCleanupDay
         )
@@ -651,6 +704,7 @@ final class GoalStore: ObservableObject {
     }
 
     private func applyDiskState(_ state: PersistedGoalState, content: GoalDiskContent) {
+        transientTrailingEmptyTodoID = nil
         goal = state.goal
         todos = state.todos
         lastOpenedDay = state.lastOpenedDay
