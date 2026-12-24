@@ -383,5 +383,100 @@ struct BottomBarSnapshotTests {
                 )
             }
         }
+
+        // 8. 菜单栏右键菜单 & 齿轮设置菜单（基于真实 AppDelegate.makeStatusContextMenu 与 SettingsMenuModel.snapshot 渲染）
+        try renderMenuSnapshots(directory: directory)
+    }
+
+    private func renderMenuSnapshots(directory: URL) throws {
+        let fixture = try makeFixture(text: "# 菜单验收", mode: .dark)
+        defer { fixture.cleanup() }
+        let delegate = AppDelegate()
+        delegate.settingsStoreOverrideForTesting = fixture.settings
+        delegate.noteStoreOverrideForTesting = fixture.store
+
+        let statusMenu = delegate.makeStatusContextMenu(language: .chinese)
+        let statusRows: [(title: String, hasSubmenu: Bool, isSeparator: Bool, isSelected: Bool)] = statusMenu.items.map { item in
+            (item.title, item.hasSubmenu, item.isSeparatorItem, item.state == .on)
+        }
+        let statusView = menuPreviewCard(title: "菜单栏右键菜单（AppDelegate.makeStatusContextMenu）", rows: statusRows)
+        let statusHeight = CGFloat(statusRows.count) * 24 + 56
+        let statusRep = try renderToBitmap(statusView, size: CGSize(width: 340, height: statusHeight), appearance: .darkAqua, wait: 0.12)
+        try saveBitmap(statusRep, scale: 2.0, to: directory.appendingPathComponent("16-status-context-menu-zh.png"))
+
+        let snapshot = SettingsMenuModel.snapshot(settingsStore: fixture.settings, noteStore: fixture.store, language: .chinese)
+        var gearRows: [(title: String, hasSubmenu: Bool, isSeparator: Bool, isSelected: Bool)] = [
+            (snapshot.openTriggerHeader, false, false, false)
+        ]
+        gearRows.append(contentsOf: snapshot.triggerOptions.map { ($0.title, false, false, $0.isSelected) })
+        gearRows.append(("", false, true, false))
+        gearRows.append((snapshot.windowSizeHeader, true, false, false))
+        gearRows.append((snapshot.displayHeader, true, false, false))
+        gearRows.append((snapshot.storageTitle, true, false, false))
+        gearRows.append((snapshot.appearanceHeader, true, false, false))
+        gearRows.append((snapshot.fontHeader, true, false, false))
+        gearRows.append((snapshot.languageHeader, true, false, false))
+        gearRows.append(("", false, true, false))
+        gearRows.append((snapshot.launchAtLoginOption.title, false, false, snapshot.launchAtLoginOption.isSelected))
+        gearRows.append((snapshot.installCLIOption.title, false, false, false))
+        gearRows.append((snapshot.copyAgentSkillOption.title, false, false, false))
+        gearRows.append(("", false, true, false))
+        gearRows.append((snapshot.quitOption.title, false, false, false))
+
+        let gearView = menuPreviewCard(title: "设置菜单（SettingsMenuModel.snapshot）", rows: gearRows)
+        let gearHeight = CGFloat(gearRows.count) * 24 + 56
+        let gearRep = try renderToBitmap(gearView, size: CGSize(width: 360, height: gearHeight), appearance: .darkAqua, wait: 0.12)
+        try saveBitmap(gearRep, scale: 2.0, to: directory.appendingPathComponent("17-settings-menu-zh.png"))
+    }
+
+    private func menuPreviewCard(
+        title: String,
+        rows: [(title: String, hasSubmenu: Bool, isSeparator: Bool, isSelected: Bool)]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.6))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    if row.isSeparator {
+                        Divider()
+                            .background(Color.white.opacity(0.14))
+                            .padding(.vertical, 4)
+                    } else {
+                        HStack(spacing: 6) {
+                            Text(row.isSelected ? "✓" : " ")
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 14, alignment: .leading)
+                            Text(row.title)
+                                .font(.system(size: 13))
+                                .lineLimit(1)
+                            Spacer()
+                            if row.hasSubmenu {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.55))
+                            }
+                        }
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .padding(.horizontal, 10)
+                        .frame(height: 22)
+                    }
+                }
+            }
+            .padding(6)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(white: 0.16))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    )
+            )
+        }
+        .padding(14)
+        .background(Color(white: 0.08))
     }
 }
