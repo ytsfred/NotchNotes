@@ -720,3 +720,115 @@ struct TodayPageRound4RecheckTests {
         #expect(executedCells == 80)
     }
 }
+
+extension TodayPageRound4RecheckTests {
+    @Test
+    func finalConflictKeepsEditorIDAcrossRepeatedSaves() throws {
+        let dir = try Self.makeTempDir("conflict")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = GoalStore(baseDirectoryURL: dir)
+        let item = try #require(store.appendTodo(text: "base"))
+        var disk = try #require(try GoalStore.checkedArchive(in: dir))
+        disk.todos[0].text = "external"
+        try JSONEncoder().encode(disk).write(to: store.fileURL, options: .atomic)
+        store.updateTodoText("local", for: item.id, persistImmediately: true)
+        let external = try #require(store.todos.first { $0.text == "external" })
+        #expect(external.id != item.id)
+        for text in ["local2", "local3"] {
+            store.updateTodoText(text, for: item.id, persistImmediately: true)
+            let saved = GoalStore(baseDirectoryURL: dir).todos
+            #expect(saved.count == 2)
+            #expect(saved.contains(external))
+            #expect(saved.first { $0.id == item.id }?.text == text)
+        }
+    }
+
+    @Test
+    func finalMissingFilePreservesRecoveryAndMigrationButRespectsExplicitDeletion() throws {
+        let dir = try Self.makeTempDir("missing")
+        let stage = try Self.makeTempDir("stage")
+        let (defaults, suite) = Self.makeIsolatedDefaults("missing")
+        let file = dir.appendingPathComponent("goal.json")
+        defer {
+            _ = chflags(file.path, 0)
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: stage)
+        }
+        let store = GoalStore(baseDirectoryURL: dir, defaults: defaults)
+        _ = store.appendTodo(text: "unchanged")
+        let item = try #require(store.appendTodo(text: "done"))
+        try #require(chflags(file.path, UInt32(UF_IMMUTABLE)) == 0)
+        _ = store.completeTodo(id: item.id)
+        _ = store.appendTodo(text: "new")
+        try #require(chflags(file.path, 0) == 0)
+        try FileManager.default.removeItem(at: file)
+        let recovered = GoalStore(baseDirectoryURL: dir, defaults: defaults)
+        #expect(recovered.todos == store.todos)
+        #expect(try GoalStore.checkedArchive(in: dir)?.todos == store.todos)
+        try FileManager.default.removeItem(at: file)
+        #expect(recovered.flush())
+        #expect(try GoalStore.checkedArchive(in: dir)?.todos == store.todos)
+        if FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.removeItem(at: file)
+        }
+        try recovered.prepareMigration(to: stage)
+        #expect(try GoalStore.checkedArchive(in: dir)?.todos == store.todos)
+        #expect(try GoalStore.checkedArchive(in: stage)?.todos == store.todos)
+        for todo in recovered.todos { recovered.removeTodo(id: todo.id) }
+        #expect(GoalStore(baseDirectoryURL: dir, defaults: defaults).todos.isEmpty)
+    }
+
+    @Test
+    func finalReducedMotionDefersPromotionDuringComposition() throws {
+        let (defaults, suite) = Self.makeIsolatedDefaults("reduced")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = GoalStore.ephemeral()
+        let hero = try #require(store.appendTodo(text: "first"))
+        let second = try #require(store.appendTodo(text: "test"))
+        let drawer = DrawerState()
+        drawer.isShowingGoalPage = true
+        let (window, host) = Self.makeHostWindow(
+            goalStore: store, drawerState: drawer, settingsStore: AppSettingsStore(defaults: defaults)
+        )
+        defer { window.orderOut(nil) }
+        let tv = try #require(Self.findAllTextViews(in: host).first { $0.string == second.text })
+        try #require(window.makeFirstResponder(tv))
+        tv.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0),
+                         replacementRange: NSRange(location: 4, length: 0))
+        let animation = drawer.todayAnimationCoordinator
+        let snapshot = TodayHeroTearSnapshot(
+            originInRoot: .zero, contentWidth: 100, contentHeight: 60, underlineWidth: 70,
+            ringSize: 18, ringTopOffset: 4, gap: 10, font: .systemFont(ofSize: 30), lineHeight: 36
+        )
+        animation.completeHero(item: hero, in: store, reduceMotion: true, snapshot: snapshot)
+        Self.pump(0.3)
+        #expect(animation.deferredPromotionTodoID == second.id)
+        #expect(window.firstResponder === tv)
+        try #require(tv.window === window && tv.hasMarkedText())
+        tv.insertText("拼", replacementRange: tv.markedRange())
+        tv.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        Self.pump()
+        #expect(!animation.isHoldingHeroSlot)
+        #expect(animation.activeHeroPromotion == nil)
+        #expect(Self.findAllTextViews(in: host).first { $0.role == .hero }?.string == "test拼")
+    }
+
+    @Test
+    func finalReenteredLegacyGoalSurvivesRollback() throws {
+        let dir = try Self.makeTempDir("rollback")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("goal.json")
+        try Data(#"{"goal":"pay","todos":[]}"#.utf8).write(to: file)
+        let store = GoalStore(baseDirectoryURL: dir)
+        let item = try #require(store.heroTodo)
+        store.updateTodoText("book", for: item.id, persistImmediately: true)
+        var disk = try #require(try GoalStore.checkedArchive(in: dir))
+        disk.goal = "pay"
+        try JSONEncoder().encode(disk).write(to: file, options: .atomic)
+        let upgraded = GoalStore(baseDirectoryURL: dir)
+        #expect(upgraded.todos.map(\.text) == ["pay", "book"])
+        #expect(Set(upgraded.todos.map(\.id)).count == 2)
+        #expect(GoalStore(baseDirectoryURL: dir).todos == upgraded.todos)
+    }
+}

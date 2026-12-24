@@ -339,6 +339,7 @@ final class TodayAnimationCoordinator: ObservableObject {
     var isTodoBeingEdited: ((UUID) -> Bool)?
 
     private weak var deferredPromotionGoalStore: GoalStore?
+    private var deferredPromotionReducesMotion = false
     private var promotionGeneration = 0
     private var scheduledTasks: [Task<Void, Never>] = []
 
@@ -364,8 +365,16 @@ final class TodayAnimationCoordinator: ObservableObject {
         activeHeroPromotion = nil
 
         if reduceMotion {
-            isHoldingHeroSlot = false
-            holdingHeroSlotHeight = 0
+            if let next = goalStore.heroTodo, isTodoBeingEdited?(next.id) == true {
+                isHoldingHeroSlot = true
+                holdingHeroSlotHeight = snapshot.contentHeight
+                deferredPromotionTodoID = next.id
+                deferredPromotionGoalStore = goalStore
+                deferredPromotionReducesMotion = true
+            } else {
+                isHoldingHeroSlot = false
+                holdingHeroSlotHeight = 0
+            }
             let fadeID = UUID()
             reducedMotionFadingHero = ReducedMotionFadingHeroVisual(
                 id: fadeID,
@@ -484,7 +493,8 @@ final class TodayAnimationCoordinator: ObservableObject {
         let store = deferredPromotionGoalStore
         deferredPromotionTodoID = nil
         deferredPromotionGoalStore = nil
-        finishHeroSlotHoldAndPromote(nextHero: store?.heroTodo)
+        finishHeroSlotHoldAndPromote(nextHero: deferredPromotionReducesMotion ? nil : store?.heroTodo)
+        deferredPromotionReducesMotion = false
     }
 
     private func finishHeroSlotHoldAndPromote(nextHero: GoalTodoItem?) {
@@ -520,6 +530,7 @@ final class TodayAnimationCoordinator: ObservableObject {
         reducedMotionFadingHero = nil
         deferredPromotionTodoID = nil
         deferredPromotionGoalStore = nil
+        deferredPromotionReducesMotion = false
         isHoldingHeroSlot = false
         holdingHeroSlotHeight = 0
     }

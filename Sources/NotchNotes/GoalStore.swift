@@ -245,10 +245,14 @@ final class GoalStore: ObservableObject {
         }
         var didMigrate = false
         if !migratedGoal.isEmpty {
-            let legacyID = legacyMigratedTodoID(for: migratedGoal)
-            if !cleaned.contains(where: { $0.id == legacyID }) {
-                cleaned.insert(GoalTodoItem(id: legacyID, text: migratedGoal, isDone: false), at: 0)
+            // An older app can set the goal again after the previous migration succeeded.
+            // Probe deterministically so retrying the same unwritten archive reuses the ID.
+            let occupied = Set(cleaned.map(\.id))
+            var legacyID = legacyMigratedTodoID(for: migratedGoal)
+            while occupied.contains(legacyID) {
+                legacyID = legacyMigratedTodoID(for: legacyID.uuidString + ":" + migratedGoal)
             }
+            cleaned.insert(GoalTodoItem(id: legacyID, text: migratedGoal), at: 0)
             didMigrate = true
         }
         let semantic = GoalSemanticState(
@@ -319,13 +323,11 @@ final class GoalStore: ObservableObject {
 
                 if diskTextChanged && localTextChanged && d.text != l.text {
                     // Both sides edited the same item's text differently -> preserve BOTH copies.
-                    mergedTodos.append(d)
-                    mergedTodos.append(GoalTodoItem(
-                        id: UUID(),
-                        text: l.text,
-                        isDone: l.isDone,
-                        completedDay: l.completedDay
-                    ))
+                    // The active editor continues writing to the local ID.
+                    mergedTodos.append(l)
+                    var external = d
+                    external.id = UUID()
+                    mergedTodos.append(external)
                 } else {
                     let text = localTextChanged ? l.text : d.text
                     let isDone: Bool
@@ -384,13 +386,11 @@ final class GoalStore: ObservableObject {
             case let (nil, d?, l?):
                 // Same UUID added on both sides (e.g. deterministic legacy goal ID).
                 if d.text != l.text {
-                    mergedTodos.append(d)
-                    mergedTodos.append(GoalTodoItem(
-                        id: UUID(),
-                        text: l.text,
-                        isDone: l.isDone,
-                        completedDay: l.completedDay
-                    ))
+                    // The active editor continues writing to the local ID.
+                    mergedTodos.append(l)
+                    var external = d
+                    external.id = UUID()
+                    mergedTodos.append(external)
                 } else {
                     let isDone = d.isDone || l.isDone
                     let completedDay = isDone ? [d.completedDay, l.completedDay].compactMap { $0 }.max() : nil
@@ -665,6 +665,11 @@ final class GoalStore: ObservableObject {
         if isDirty || hasUnsavedLocalChanges {
             return persistNow()
         }
+        // The archive may have disappeared since the last successful save.
+        if !isEphemeral, !todos.isEmpty, !FileManager.default.fileExists(atPath: archiveURL.path),
+           directoryExistsOnDisk() {
+            return persistNow()
+        }
         return true
     }
 
@@ -676,7 +681,7 @@ final class GoalStore: ObservableObject {
         pendingRetrySave?.cancel()
         pendingRetrySave = nil
         if flushPrevious && directoryExistsOnDisk() {
-            _ = flush()
+            guard flush() else { return }
         }
         baseDirectoryURL = resolved
         archiveURL = resolved.appendingPathComponent(Self.archiveFileName)
@@ -885,9 +890,7 @@ final class GoalStore: ObservableObject {
                 saveRecoveryEnvelopeToDefaults()
             }
             return .failed
-        case .readyToWriteMemory:
-            return forWrite ? .readyToWriteLocal : .noWriteNeeded
-        case .none:
+        case .readyToWriteMemory, .none:
             break
         }
 
@@ -953,6 +956,12 @@ final class GoalStore: ObservableObject {
             isWriteBlockedDueToLoadError = false
             diskWasEmptyOrCorrupt = false
             lastBackedUpCorruptBytes = nil
+            // An explicit deletion is a valid archive with an empty list, not a missing file.
+            if !forWrite && !persistedTodos.isEmpty {
+                hasUnsavedLocalChanges = true
+                isDirty = true
+                return .mergedNeedsWrite
+            }
             return forWrite ? .readyToWriteLocal : .noWriteNeeded
 
         case let .valid(_, diskSemantic, didMigrateLegacyGoal):
@@ -1262,10 +1271,9 @@ final class GoalStore: ObservableObject {
             wasDirectoryMissingAtLoad = false
             sawDirectoryMissingSinceLoad = false
             if let recovery {
-                let merged = Self.threeWayMerge(base: recovery.base, disk: .empty, local: recovery.local)
-                todos = merged.todos
-                lastOpenedDay = merged.lastOpenedDay
-                lastCleanupDay = merged.lastCleanupDay
+                todos = recovery.local.todos
+                lastOpenedDay = recovery.local.lastOpenedDay
+                lastCleanupDay = recovery.local.lastCleanupDay
                 baseState = .empty
                 hasUnsavedLocalChanges = true
                 isDirty = true
