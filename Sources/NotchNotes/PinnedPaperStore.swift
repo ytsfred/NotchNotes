@@ -114,110 +114,53 @@ final class PinnedPaperStore: ObservableObject {
         loadFromCurrentArchive()
     }
 
-    /// Transactional pre-commit migration of `pinned-papers.json` and every referenced image snapshot
-    /// into `destinationBaseDirectoryURL`.
-    /// - Never deletes or overwrites pre-existing files in destination.
-    /// - Completes incomplete pre-existing `<paperID>` image directories when missing files can be written.
-    /// - Rolls back ONLY files/directories created by this call on any error, keeping the store bound to the old directory.
-    func prepareMigration(to destinationBaseDirectoryURL: URL) throws {
-        let destBase = destinationBaseDirectoryURL.standardizedFileURL
-        guard destBase != baseDirectoryURL else { return }
-        guard !isWriteBlockedDueToLoadError else {
-            throw PinnedPaperStoreError.archiveUnreadable
-        }
-
-        let fm = FileManager.default
-        let destArchive = destBase.appendingPathComponent("pinned-papers.json")
-        // If destination already contains a pinned-papers archive, leave destination untouched.
-        if fm.fileExists(atPath: destArchive.path) {
-            return
-        }
-        guard !papers.isEmpty || fm.fileExists(atPath: archiveURL.path) else {
-            return
-        }
-
-        let destPinnedRoot = destBase.appendingPathComponent("PinnedPapers", isDirectory: true)
-        let destImagesRoot = destPinnedRoot.appendingPathComponent("Images", isDirectory: true)
-        var createdURLs: [URL] = []
-
-        func rollbackCreatedItems() {
-            for url in createdURLs.reversed() {
-                try? fm.removeItem(at: url)
-            }
-        }
-
-        func ensureDirectory(_ dirURL: URL) throws {
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: dirURL.path, isDirectory: &isDir) {
-                if !isDir.boolValue {
-                    throw PinnedPaperStoreError.migrationFailed("Destination path is not a directory: \(dirURL.path)")
-                }
-                return
-            }
-            // Track every newly created ancestor component within destBase
-            var missingChain: [URL] = []
-            var cursor = dirURL
-            while cursor.path != destBase.path && cursor.path.hasPrefix(destBase.path + "/") {
-                if !fm.fileExists(atPath: cursor.path) {
-                    missingChain.append(cursor)
-                    cursor = cursor.deletingLastPathComponent()
-                } else {
-                    break
-                }
-            }
-            try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
-            for createdDir in missingChain.reversed() {
-                createdURLs.append(createdDir)
-            }
-        }
-
+    /// Validate the complete on-disk archive, even if startup recovered some entries.
+    /// Never carry an incomplete or externally changed snapshot into a new directory.
+    static func checkedArchive(in directory: URL) throws -> [PinnedPaper]? {
+        let url = directory.appendingPathComponent("pinned-papers.json")
+        let data: Data
         do {
-            try ensureDirectory(destBase)
+            data = try Data(contentsOf: url)
+        } catch {
+            if isFileNotFoundError(error) { return nil }
+            throw StorageDirectoryError.migrationFailed("无法读取 " + url.path)
+        }
+        let decoder = JSONDecoder()
+        guard let papers = (try? decoder.decode(PersistedPinnedPapers.self, from: data))?.papers
+                ?? (try? decoder.decode([PinnedPaper].self, from: data)),
+              Set(papers.map(\.id)).count == papers.count else {
+            throw StorageDirectoryError.migrationFailed("钉纸存档损坏 " + url.path)
+        }
+        return papers
+    }
 
-            // Copy & verify every referenced image file per paper before writing destination JSON
-            for paper in papers {
-                let uniqueFilenames = Set(paper.imageFiles.values)
-                guard !uniqueFilenames.isEmpty else { continue }
-                let srcPaperDir = imagesDirectoryURL(for: paper.id)
-                let destPaperDir = destImagesRoot.appendingPathComponent(paper.id.uuidString, isDirectory: true)
-                try ensureDirectory(destPaperDir)
-
-                for filename in uniqueFilenames.sorted() {
-                    let srcFile = srcPaperDir.appendingPathComponent(filename)
-                    let destFile = destPaperDir.appendingPathComponent(filename)
-
-                    // If destination already has a file at this path, verify it is a decodable image; never overwrite/delete it.
-                    if fm.fileExists(atPath: destFile.path) {
-                        guard Self.isDecodableRegularImageFile(at: destFile) else {
-                            throw PinnedPaperStoreError.migrationFailed("Existing destination image is unreadable: \(destFile.lastPathComponent)")
-                        }
-                        continue
-                    }
-
-                    guard let verifiedBytes = Self.readDecodableImageBytes(from: srcFile) else {
-                        throw PinnedPaperStoreError.migrationFailed("Source pinned image missing or unreadable: \(filename)")
-                    }
-                    try verifiedBytes.write(to: destFile, options: .atomic)
-                    createdURLs.append(destFile)
-                    guard Self.isDecodableRegularImageFile(at: destFile) else {
-                        throw PinnedPaperStoreError.migrationFailed("Migrated image failed decode verification: \(filename)")
-                    }
+    /// The caller owns the private staging directory and rolls it back as a unit.
+    func prepareMigration(to staging: URL) throws {
+        let saved = try Self.checkedArchive(in: baseDirectoryURL)
+        guard !isWriteBlockedDueToLoadError, (saved ?? []) == papers else {
+            throw StorageDirectoryError.migrationFailed("钉纸存档已变更或不可读 " + archiveURL.path)
+        }
+        guard saved != nil else { return }
+        for paper in papers {
+            let folder = staging.appendingPathComponent("PinnedPapers/Images/" + paper.id.uuidString, isDirectory: true)
+            for name in Set(paper.imageFiles.values) {
+                let source = imagesDirectoryURL(for: paper.id).appendingPathComponent(name)
+                guard !name.isEmpty, !name.contains("/"), name != ".", name != "..",
+                      let bytes = Self.readDecodableImageBytes(from: source) else {
+                    throw StorageDirectoryError.migrationFailed("钉纸图片缺失或损坏 " + source.path)
+                }
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let copy = folder.appendingPathComponent(name)
+                try bytes.write(to: copy, options: .withoutOverwriting)
+                guard try Data(contentsOf: copy) == bytes else {
+                    throw StorageDirectoryError.migrationFailed("钉纸图片校验失败 " + copy.path)
                 }
             }
-
-            // Atomically write destination pinned-papers.json
-            let payload = PersistedPinnedPapers(papers: papers)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let archiveData = try encoder.encode(payload)
-            try archiveData.write(to: destArchive, options: .atomic)
-            createdURLs.append(destArchive)
-        } catch let err as PinnedPaperStoreError {
-            rollbackCreatedItems()
-            throw err
-        } catch {
-            rollbackCreatedItems()
-            throw PinnedPaperStoreError.migrationFailed(error.localizedDescription)
+        }
+        let data = try Data(contentsOf: archiveURL)
+        try data.write(to: staging.appendingPathComponent("pinned-papers.json"), options: .withoutOverwriting)
+        guard try Self.checkedArchive(in: staging) == papers else {
+            throw StorageDirectoryError.migrationFailed("钉纸存档校验失败 " + archiveURL.path)
         }
     }
 

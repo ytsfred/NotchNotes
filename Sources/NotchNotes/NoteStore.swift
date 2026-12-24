@@ -303,14 +303,16 @@ final class NoteStore: ObservableObject {
 
         // Ensure the current directory has the latest notes persisted on disk
         // so previous data is never lost regardless of switch outcome.
-        flush(waitForDisk: true)
+        try saveBeforeSwitch()
         let previousDirectoryURL = storageDirectoryURL?.standardizedFileURL
         let targetArchiveURL = validatedDirectory.appendingPathComponent("notes.json")
 
         let switchResult: StorageDirectorySwitchResult = try NoteStorage.withExclusiveFileLock(
             for: targetArchiveURL
         ) {
+            try StorageMigration.recover(in: validatedDirectory, defaults: defaults)
             if FileManager.default.fileExists(atPath: targetArchiveURL.path) {
+                _ = try PinnedPaperStore.checkedArchive(in: validatedDirectory)
                 let existingSnapshot = try NoteStorage.readArchiveSnapshot(at: targetArchiveURL)
                 let resolvedActiveID = existingSnapshot.tabs.contains(where: { $0.id == existingSnapshot.activeTabID })
                     ? existingSnapshot.activeTabID
@@ -336,16 +338,11 @@ final class NoteStore: ObservableObject {
                 tabs = normalizedSnapshot.tabs
                 activeTabID = resolvedActiveID
 
-                NoteStorage.writeDefaultsSnapshot(
-                    normalizedSnapshot,
-                    archiveData: archiveData,
-                    defaults: defaults,
-                    synchronize: true
-                )
                 NoteStorage.setCustomDataDirectoryURL(
-                    shouldPersistCustom ? validatedDirectory : nil,
-                    in: defaults,
-                    synchronize: true
+                    shouldPersistCustom ? validatedDirectory : nil, in: defaults
+                )
+                NoteStorage.writeDefaultsSnapshot(
+                    normalizedSnapshot, archiveData: archiveData, defaults: defaults, synchronize: true
                 )
                 isUsingCustomStorageDirectory = shouldPersistCustom
                 return .loadedExistingNotes(
@@ -354,25 +351,24 @@ final class NoteStore: ObservableObject {
                     previousDirectoryURL: previousDirectoryURL
                 )
             } else {
-                // Run pre-commit migration hooks (e.g., pinned papers) BEFORE writing notes.json
-                // or mutating NoteStore state so any failure aborts cleanly while staying on the old directory.
-                if let onWillMigrateStorageDirectory {
-                    do {
-                        try onWillMigrateStorageDirectory(previousDirectoryURL, validatedDirectory)
-                    } catch let storageError as StorageDirectoryError {
-                        throw storageError
-                    } catch {
-                        throw StorageDirectoryError.migrationFailed(error.localizedDescription)
-                    }
-                }
-
                 let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
-                let archiveData: Data
+                let archiveData = try JSONEncoder().encode(snapshot)
+                if FileManager.default.fileExists(atPath: validatedDirectory.appendingPathComponent("pinned-papers.json").path) {
+                    throw StorageDirectoryError.migrationFailed("目标已有独立的 pinned-papers.json，请选择其他目录")
+                }
+                let migration = try StorageMigration(destination: validatedDirectory, defaults: defaults)
                 do {
-                    archiveData = try JSONEncoder().encode(snapshot)
-                    try archiveData.write(to: targetArchiveURL, options: .atomic)
+                    try onWillMigrateStorageDirectory?(previousDirectoryURL, migration.staging)
+                    try migration.stageImages(from: previousDirectoryURL)
+                    let stagedNotes = migration.staging.appendingPathComponent("notes.json")
+                    try archiveData.write(to: stagedNotes, options: .withoutOverwriting)
+                    guard try NoteStorage.readArchiveSnapshot(at: stagedNotes) == snapshot else {
+                        throw StorageDirectoryError.corruptedArchive(stagedNotes.path)
+                    }
+                    try migration.publish()
                 } catch {
-                    throw StorageDirectoryError.migrationFailed(error.localizedDescription)
+                    try StorageMigration.recover(in: validatedDirectory, defaults: defaults)
+                    throw (error as? StorageDirectoryError) ?? StorageDirectoryError.migrationFailed(error.localizedDescription)
                 }
 
                 pendingSave?.cancel()
@@ -381,22 +377,11 @@ final class NoteStore: ObservableObject {
                 archiveURL = targetArchiveURL
                 storageDirectoryURL = validatedDirectory
 
-                Self.migrateImagesDirectoryIfNeeded(
-                    from: previousDirectoryURL,
-                    to: validatedDirectory
-                )
-
-                NoteStorage.writeDefaultsSnapshot(
-                    snapshot,
-                    archiveData: archiveData,
-                    defaults: defaults,
-                    synchronize: true
-                )
                 NoteStorage.setCustomDataDirectoryURL(
-                    shouldPersistCustom ? validatedDirectory : nil,
-                    in: defaults,
-                    synchronize: true
+                    shouldPersistCustom ? validatedDirectory : nil, in: defaults
                 )
+                migration.commit()
+                NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaults, synchronize: true)
                 isUsingCustomStorageDirectory = shouldPersistCustom
                 return .migratedCurrentNotes(
                     directoryURL: validatedDirectory,
@@ -410,51 +395,38 @@ final class NoteStore: ObservableObject {
         return switchResult
     }
 
-    private static func migrateImagesDirectoryIfNeeded(
-        from sourceBaseURL: URL?,
-        to destinationBaseURL: URL
-    ) {
-        guard let sourceBaseURL else { return }
-        let fileManager = FileManager.default
-        let sourceImagesURL = sourceBaseURL
-            .appendingPathComponent("Images", isDirectory: true)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-        let destinationImagesURL = destinationBaseURL
-            .appendingPathComponent("Images", isDirectory: true)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-
-        guard sourceImagesURL != destinationImagesURL else { return }
-        // Guard against recursive nesting if destination lies inside source Images/.
-        guard !destinationImagesURL.path.hasPrefix(sourceImagesURL.path + "/") else { return }
-
-        var sourceIsDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: sourceImagesURL.path, isDirectory: &sourceIsDirectory),
-              sourceIsDirectory.boolValue else {
-            return
-        }
-
-        guard let contents = try? fileManager.contentsOfDirectory(
-            at: sourceImagesURL,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ), !contents.isEmpty else {
-            return
-        }
-
+    /// Drain earlier asynchronous saves, including ones that only reached UserDefaults.
+    /// Keep the original bytes when the current snapshot is already durable.
+    private func saveBeforeSwitch() throws {
+        pendingSave?.cancel()
+        pendingSave = nil
+        persistenceQueue.sync {}
+        guard let archiveURL else { throw StorageDirectoryError.defaultDirectoryUnavailable }
         do {
-            try fileManager.createDirectory(at: destinationImagesURL, withIntermediateDirectories: true)
+            try NoteStorage.withExclusiveFileLock(for: archiveURL) {
+                if FileManager.default.fileExists(atPath: archiveURL.path) {
+                    let saved = try NoteStorage.readArchiveSnapshot(at: archiveURL)
+                    if saved.tabs == tabs, saved.activeTabID == activeTabID { return }
+                    if !isDirty {
+                        // Only retry a failed async write when our recovery copy is newer.
+                        guard let local = NoteStorage.loadLatestSnapshot(defaults: defaults, archiveURL: nil),
+                              local.tabs == tabs, local.activeTabID == activeTabID, local.savedAt > saved.savedAt else {
+                            throw StorageDirectoryError.migrationFailed("原文件已变更，请重新加载 " + archiveURL.path)
+                        }
+                    }
+                }
+                let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
+                let data = try JSONEncoder().encode(snapshot)
+                try data.write(to: archiveURL, options: .atomic)
+                guard try Data(contentsOf: archiveURL) == data else { throw CocoaError(.fileWriteUnknown) }
+                NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: data, defaults: defaults)
+            }
+            isDirty = false
+        } catch let error as StorageDirectoryError {
+            throw error
         } catch {
-            return
-        }
-
-        for itemURL in contents {
-            let values = try? itemURL.resourceValues(forKeys: [.isRegularFileKey])
-            guard values?.isRegularFile == true else { continue }
-            let targetURL = destinationImagesURL.appendingPathComponent(itemURL.lastPathComponent)
-            guard !fileManager.fileExists(atPath: targetURL.path) else { continue }
-            try? fileManager.copyItem(at: itemURL, to: targetURL)
+            isDirty = true
+            throw StorageDirectoryError.migrationFailed("当前笔记未能保存，仍在使用 " + archiveURL.path + " " + error.localizedDescription)
         }
     }
 
