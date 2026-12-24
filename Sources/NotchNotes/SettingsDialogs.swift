@@ -47,7 +47,7 @@ enum SettingsDialogCoordinator {
             }
 
             applyStorageSwitch(
-                action: { try store.switchStorageDirectory(to: selectedURL, persistAsCustom: true) },
+                action: { try store.switchStorageDirectory(to: selectedURL, allowMissingSource: $0) },
                 strings: strings
             )
         }
@@ -61,7 +61,7 @@ enum SettingsDialogCoordinator {
         withModalPresentation(workspaceState: workspaceState) {
             let strings = settingsStore.strings
             applyStorageSwitch(
-                action: { try store.resetStorageDirectoryToDefault() },
+                action: { try store.resetStorageDirectoryToDefault(allowMissingSource: $0) },
                 strings: strings
             )
         }
@@ -131,11 +131,25 @@ enum SettingsDialogCoordinator {
     }
 
     private static func applyStorageSwitch(
-        action: () throws -> StorageDirectorySwitchResult,
+        action: (Bool) throws -> StorageDirectorySwitchResult,
         strings: AppStrings
     ) {
         do {
-            let result = try action()
+            let result: StorageDirectorySwitchResult
+            do {
+                result = try action(false)
+            } catch let missing as MissingStorageDirectory {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = strings.missingStorageTitle
+                alert.informativeText = strings.missingStorageMessage(missing.url.path)
+                alert.addButton(withTitle: strings.cancel)
+                alert.addButton(withTitle: strings.saveCurrentNotes)
+                alert.window.level = modalWindowLevel
+                NSApp.activate(ignoringOtherApps: true)
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                result = try action(true)
+            }
             if case let .loadedExistingNotes(directoryURL, noteCount, previousDirectoryURL) = result {
                 let targetPath = (directoryURL.path as NSString).abbreviatingWithTildeInPath
                 let previousPath = previousDirectoryURL.map { ($0.path as NSString).abbreviatingWithTildeInPath }

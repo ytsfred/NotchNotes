@@ -286,6 +286,22 @@ struct AppStrings: Sendable {
         )
     }
 
+    var missingStorageTitle: String {
+        localized(zh: "找不到原笔记文件夹", en: "Original notes folder unavailable", ko: "기존 노트 폴더를 찾을 수 없습니다")
+    }
+
+    func missingStorageMessage(_ path: String) -> String {
+        localized(
+            zh: "找不到 \(path)\n\n继续将只保存当前打开的笔记。原目录中未复制的图片和钉纸会缺失。如需保留它们，请取消并重新连接原磁盘。",
+            en: "Cannot find \(path)\n\nOnly the notes in memory will be saved. Images and pinned papers that were not copied will be missing. Cancel and reconnect the drive to keep them.",
+            ko: "\(path) 폴더를 찾을 수 없습니다.\n\n현재 열린 노트만 저장됩니다. 복사되지 않은 이미지와 고정 메모는 누락됩니다. 유지하려면 취소하고 기존 드라이브를 다시 연결하세요."
+        )
+    }
+
+    var saveCurrentNotes: String {
+        localized(zh: "仅保存当前笔记", en: "Save Notes Only", ko: "현재 노트만 저장")
+    }
+
     var storageLocationSwitchedTitle: String {
         localized(zh: "已切换文档保存位置", en: "Storage Location Updated", ko: "저장 위치를 변경했습니다")
     }

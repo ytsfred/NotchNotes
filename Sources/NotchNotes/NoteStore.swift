@@ -2,6 +2,8 @@ import Combine
 import Foundation
 @_exported import NotchNotesCore
 
+struct MissingStorageDirectory: Error { let url: URL }
+
 @MainActor
 final class NoteStore: ObservableObject {
     @Published private(set) var tabs: [NoteTab]
@@ -279,7 +281,8 @@ final class NoteStore: ObservableObject {
     @discardableResult
     func switchStorageDirectory(
         to destinationDirectoryURL: URL,
-        persistAsCustom: Bool = true
+        persistAsCustom: Bool = true,
+        allowMissingSource: Bool = false
     ) throws -> StorageDirectorySwitchResult {
         let standardizedDestination = destinationDirectoryURL.standardizedFileURL
         let builtInDefault = NoteStorage.builtInDefaultDataDirectoryURL()?.standardizedFileURL
@@ -298,13 +301,25 @@ final class NoteStore: ObservableObject {
             return .unchanged(directoryURL: standardizedDestination)
         }
 
-        // Validate destination before flushing or mutating any state.
-        let validatedDirectory = try NoteStorage.validateWritableDirectory(standardizedDestination)
-
-        // Ensure the current directory has the latest notes persisted on disk
-        // so previous data is never lost regardless of switch outcome.
-        try saveBeforeSwitch()
         let previousDirectoryURL = storageDirectoryURL?.standardizedFileURL
+        var memoryOnly = false
+        if let current = previousDirectoryURL {
+            StorageMigration.retireActiveDirectory(current, defaults: defaults)
+            var info = stat()
+            if stat(current.path, &info) != 0 {
+                guard errno == ENOENT else { throw StorageDirectoryError.notWritable(current.path) }
+                // Avoid recreating the lost folder via the file lock or a queued autosave.
+                pendingSave?.cancel()
+                pendingSave = nil
+                persistenceQueue.sync {}
+                guard allowMissingSource else { throw MissingStorageDirectory(url: current) }
+                memoryOnly = true
+            } else if !FileManager.default.isWritableFile(atPath: current.path) {
+                throw StorageDirectoryError.notWritable(current.path)
+            }
+        }
+        let validatedDirectory = try NoteStorage.validateWritableDirectory(standardizedDestination)
+        if !memoryOnly { try saveBeforeSwitch() }
         let targetArchiveURL = validatedDirectory.appendingPathComponent("notes.json")
 
         let switchResult: StorageDirectorySwitchResult = try NoteStorage.withExclusiveFileLock(
@@ -312,6 +327,9 @@ final class NoteStore: ObservableObject {
         ) {
             try StorageMigration.recover(in: validatedDirectory, defaults: defaults)
             if FileManager.default.fileExists(atPath: targetArchiveURL.path) {
+                guard !memoryOnly else {
+                    throw StorageDirectoryError.migrationFailed("目标已有笔记。请另选空文件夹保存当前笔记，原文件不会被覆盖。")
+                }
                 _ = try PinnedPaperStore.checkedArchive(in: validatedDirectory)
                 let existingSnapshot = try NoteStorage.readArchiveSnapshot(at: targetArchiveURL)
                 let resolvedActiveID = existingSnapshot.tabs.contains(where: { $0.id == existingSnapshot.activeTabID })
@@ -358,8 +376,10 @@ final class NoteStore: ObservableObject {
                 }
                 let migration = try StorageMigration(destination: validatedDirectory, defaults: defaults)
                 do {
-                    try onWillMigrateStorageDirectory?(previousDirectoryURL, migration.staging)
-                    try migration.stageImages(from: previousDirectoryURL)
+                    if !memoryOnly {
+                        try onWillMigrateStorageDirectory?(previousDirectoryURL, migration.staging)
+                        try migration.stageImages(from: previousDirectoryURL)
+                    }
                     let stagedNotes = migration.staging.appendingPathComponent("notes.json")
                     try archiveData.write(to: stagedNotes, options: .withoutOverwriting)
                     guard try NoteStorage.readArchiveSnapshot(at: stagedNotes) == snapshot else {
@@ -411,7 +431,7 @@ final class NoteStore: ObservableObject {
                         // Only retry a failed async write when our recovery copy is newer.
                         guard let local = NoteStorage.loadLatestSnapshot(defaults: defaults, archiveURL: nil),
                               local.tabs == tabs, local.activeTabID == activeTabID, local.savedAt > saved.savedAt else {
-                            throw StorageDirectoryError.migrationFailed("原文件已变更，请重新加载 " + archiveURL.path)
+                            throw StorageDirectoryError.migrationFailed("原文件已变更，请退出并重新打开刘海笔记后再切换目录。文件位置 " + archiveURL.path)
                         }
                     }
                 }
@@ -432,12 +452,13 @@ final class NoteStore: ObservableObject {
 
     @discardableResult
     func resetStorageDirectoryToDefault(
-        defaultDirectoryURL: URL? = nil
+        defaultDirectoryURL: URL? = nil,
+        allowMissingSource: Bool = false
     ) throws -> StorageDirectorySwitchResult {
         guard let target = defaultDirectoryURL ?? NoteStorage.defaultDataDirectoryURL() else {
             throw StorageDirectoryError.defaultDirectoryUnavailable
         }
-        return try switchStorageDirectory(to: target, persistAsCustom: false)
+        return try switchStorageDirectory(to: target, persistAsCustom: false, allowMissingSource: allowMissingSource)
     }
 
     func reloadFromDiskIfClean() {

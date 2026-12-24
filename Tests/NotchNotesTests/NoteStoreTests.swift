@@ -491,6 +491,7 @@ final class NoteStoreTests: XCTestCase {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env.directory.path) }
         XCTAssertThrowsError(try store.switchStorageDirectory(to: target))
         XCTAssertEqual(store.archiveURL, env.archiveURL)
+        XCTAssertThrowsError(try store.switchStorageDirectory(to: target, allowMissingSource: true))
         XCTAssertEqual(try Data(contentsOf: env.archiveURL), original)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: env.directory.path)
         store.flush()
@@ -622,9 +623,172 @@ final class NoteStoreTests: XCTestCase {
         let external = PersistedNotes(tabs: [note], activeTabID: note.id, savedAt: Date().addingTimeInterval(10))
         let bytes = try JSONEncoder().encode(external)
         try bytes.write(to: env.archiveURL)
-        XCTAssertThrowsError(try store.switchStorageDirectory(to: target))
+        XCTAssertThrowsError(try store.switchStorageDirectory(to: target)) {
+            XCTAssertFalse($0.localizedDescription.contains("重新加载"))
+        }
         store.flush()
         XCTAssertEqual(try Data(contentsOf: env.archiveURL), bytes)
+    }
+
+    func testActiveMigrationNeverRollsBackOnReturn() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        let source = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        source.flush()
+        let target = env.directory.appendingPathExtension("B")
+        defer { try? FileManager.default.removeItem(at: target) }
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let migration = try StorageMigration(destination: target, defaults: env.defaults)
+        let stage = migration.staging
+        try FileManager.default.copyItem(at: env.archiveURL, to: stage.appendingPathComponent("notes.json"))
+        let pins = PinnedPaperStore(baseDirectoryURL: stage)
+        try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "keep", style: .warm), origin: .zero, rotationDegrees: 0)
+        try FileManager.default.createDirectory(at: stage.appendingPathComponent("Images"), withIntermediateDirectories: true)
+        try Data([42]).write(to: stage.appendingPathComponent("Images/a.png"))
+        try migration.publish()
+        NoteStorage.setCustomDataDirectoryURL(target, in: env.defaults, synchronize: true)
+        // Relaunch after remembering B but before clearing the migration marker.
+        let restarted = NoteStore(defaults: env.defaults)
+        restarted.updateText("edited in B")
+        restarted.flush()
+        try restarted.switchStorageDirectory(to: env.directory)
+        try restarted.switchStorageDirectory(to: target)
+        XCTAssertEqual(restarted.text, "edited in B")
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Images/a.png")), Data([42]))
+        XCTAssertEqual(PinnedPaperStore(baseDirectoryURL: target).papers.first?.markdown, "keep")
+    }
+
+    func testRecoveryCannotUnpublishSelectedDirectory() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        try FileManager.default.createDirectory(at: env.directory, withIntermediateDirectories: true)
+        let migration = try StorageMigration(destination: env.directory, defaults: env.defaults)
+        let bytes = Data("selected".utf8)
+        try bytes.write(to: migration.staging.appendingPathComponent("notes.json"))
+        try migration.publish()
+        NoteStorage.setCustomDataDirectoryURL(env.directory, in: env.defaults, synchronize: true)
+        try StorageMigration.recover(in: env.directory, defaults: env.defaults)
+        XCTAssertEqual(try Data(contentsOf: env.archiveURL), bytes)
+    }
+
+    func testExFATPublishRollbackAndRetry() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        let fm = FileManager.default
+        let root = ProcessInfo.processInfo.environment["NOTCH_MIGRATION_TEST_VOLUME"].map { URL(fileURLWithPath: $0) } ?? fm.temporaryDirectory
+        let target = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: target) }
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.updateText("portable")
+        store.flush()
+        let pins = PinnedPaperStore(baseDirectoryURL: env.directory)
+        try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "slip", style: .warm), origin: .zero, rotationDegrees: 0)
+        store.onWillMigrateStorageDirectory = { _, stage in try pins.prepareMigration(to: stage) }
+        for dir in [env.directory, target] {
+            try fm.createDirectory(at: dir.appendingPathComponent("Images"), withIntermediateDirectories: true)
+        }
+        for name in ["a.png", "b.png"] {
+            try Data([1]).write(to: env.directory.appendingPathComponent("Images/" + name))
+        }
+        let existing = target.appendingPathComponent("Images/b.png")
+        try Data([2]).write(to: existing)
+        XCTAssertThrowsError(try store.switchStorageDirectory(to: target))
+        XCTAssertEqual(try Data(contentsOf: existing), Data([2]))
+        XCTAssertFalse(fm.fileExists(atPath: target.appendingPathComponent("Images/a.png").path))
+        try fm.removeItem(at: existing)
+        XCTAssertNoThrow(try store.switchStorageDirectory(to: target))
+        XCTAssertEqual(try NoteStorage.readArchiveSnapshot(at: target.appendingPathComponent("notes.json")).tabs.first?.text, "portable")
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Images/a.png")), Data([1]))
+        XCTAssertEqual(PinnedPaperStore(baseDirectoryURL: target).papers.first?.markdown, "slip")
+    }
+
+    func testHiddenImageMetadataIsIgnored() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.flush()
+        let target = env.directory.appendingPathExtension("new")
+        defer { try? FileManager.default.removeItem(at: target) }
+        for dir in [env.directory, target] {
+            try FileManager.default.createDirectory(at: dir.appendingPathComponent("Images"), withIntermediateDirectories: true)
+            try Data(dir.path.utf8).write(to: dir.appendingPathComponent("Images/.DS_Store"))
+        }
+        XCTAssertNoThrow(try store.switchStorageDirectory(to: target))
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Images/.DS_Store")), Data(target.path.utf8))
+    }
+
+    func testSymlinkedImageDirectoryMigrates() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.flush()
+        let target = env.directory.appendingPathExtension("new")
+        defer { try? FileManager.default.removeItem(at: target) }
+        let actual = env.directory.appendingPathComponent("actual")
+        try FileManager.default.createDirectory(at: actual, withIntermediateDirectories: true)
+        try Data([1]).write(to: actual.appendingPathComponent("a.png"))
+        try FileManager.default.createSymbolicLink(at: env.directory.appendingPathComponent("Images"), withDestinationURL: actual)
+        XCTAssertNoThrow(try store.switchStorageDirectory(to: target))
+        XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Images/a.png")), Data([1]))
+    }
+
+    func testMissingSourceRequiresConfirmation() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.flush()
+        let target = env.directory.appendingPathExtension("new")
+        defer { try? FileManager.default.removeItem(at: target) }
+        try FileManager.default.removeItem(at: env.directory)
+        store.updateText("memory")
+        XCTAssertThrowsError(try store.switchStorageDirectory(to: target)) {
+            XCTAssertTrue($0 is MissingStorageDirectory)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: env.directory.path))
+        XCTAssertEqual(store.archiveURL, env.archiveURL)
+    }
+
+    func testOfflineDestinationRetainsPendingRecovery() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        let fm = FileManager.default
+        try fm.createDirectory(at: env.directory, withIntermediateDirectories: true)
+        let migration = try StorageMigration(destination: env.directory, defaults: env.defaults)
+        let path = "pinned-papers.json"
+        try Data("stale".utf8).write(to: migration.staging.appendingPathComponent(path))
+        try fm.linkItem(at: migration.staging.appendingPathComponent(path), to: env.directory.appendingPathComponent(path))
+        let offline = env.directory.appendingPathExtension("offline")
+        defer { try? fm.removeItem(at: offline) }
+        try fm.moveItem(at: env.directory, to: offline)
+        try? StorageMigration.recover(in: env.directory, defaults: env.defaults)
+        try fm.moveItem(at: offline, to: env.directory)
+        try StorageMigration.recover(in: env.directory, defaults: env.defaults)
+        XCTAssertFalse(fm.fileExists(atPath: env.directory.appendingPathComponent(path).path))
+        XCTAssertFalse(fm.fileExists(atPath: migration.staging.path))
+    }
+
+    func testMissingSourceConfirmationSavesMemoryOnlyAndProtectsExistingNotes() throws {
+        let env = try makeEnvironment()
+        defer { env.cleanUp() }
+        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        store.flush()
+        let target = env.directory.appendingPathExtension("new")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: target) }
+        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        let existing = target.appendingPathComponent("notes.json")
+        try fm.copyItem(at: env.archiveURL, to: existing)
+        let original = try Data(contentsOf: existing)
+        try fm.removeItem(at: env.directory)
+        store.updateText("recover this")
+        store.onWillMigrateStorageDirectory = { _, _ in XCTFail("Do not read offline pinned papers") }
+        XCTAssertThrowsError(try store.switchStorageDirectory(to: target, allowMissingSource: true))
+        XCTAssertEqual(try Data(contentsOf: existing), original)
+        XCTAssertEqual(store.text, "recover this")
+        try fm.removeItem(at: existing)
+        try store.resetStorageDirectoryToDefault(defaultDirectoryURL: target, allowMissingSource: true)
+        XCTAssertEqual(try NoteStorage.readArchiveSnapshot(at: existing).tabs.first?.text, "recover this")
+        XCTAssertFalse(fm.fileExists(atPath: env.directory.path))
     }
 
     private func makeEnvironment() throws -> TestEnvironment {
