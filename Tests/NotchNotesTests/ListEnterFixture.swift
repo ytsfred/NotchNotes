@@ -81,6 +81,7 @@ struct ListEnterFixture {
     static func make(
         text: String,
         theme: AppearanceMode = .dark,
+        fontStyle: EditorFontStyle = .system,
         size: NSSize? = nil,
         usePanel: Bool = false
     ) throws -> ListEnterFixture {
@@ -99,6 +100,7 @@ struct ListEnterFixture {
             systemAppearanceIsDark: true
         )
         settings.appearanceMode = theme
+        settings.editorFontStyle = fontStyle
         let drawer = DrawerState()
         drawer.isExpanded = true
         drawer.revealProgress = 1

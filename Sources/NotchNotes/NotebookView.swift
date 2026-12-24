@@ -152,18 +152,89 @@ struct NotebookContentLayoutMetrics: Equatable {
 @MainActor
 final class DrawerState: ObservableObject {
     @Published var highlightedNoteID: UUID?
+    @Published var isShowingGoalPage = false
+    @Published var goalWriteAnimationPhase: GoalWriteAnimationPhase = .idle
+    @Published var isEditingGoalTitle = false
+    private weak var goalTitleEditOwner: AnyObject?
+    var onCommitPendingGoalTitleEdit: (() -> Void)?
+    var onCancelGoalTitleEdit: (() -> Bool)?
+    private var goalWriteAnimationGeneration = 0
+
+    func registerGoalTitleEditHandlers(
+        owner: AnyObject,
+        commit: @escaping () -> Void,
+        cancel: @escaping () -> Bool
+    ) {
+        goalTitleEditOwner = owner
+        onCommitPendingGoalTitleEdit = commit
+        onCancelGoalTitleEdit = cancel
+    }
+
+    func unregisterGoalTitleEditHandlers(owner: AnyObject) {
+        guard goalTitleEditOwner === owner else { return }
+        goalTitleEditOwner = nil
+        onCommitPendingGoalTitleEdit = nil
+        onCancelGoalTitleEdit = nil
+    }
+
+    func commitPendingGoalTitleEditIfNeeded() {
+        onCommitPendingGoalTitleEdit?()
+    }
+
+    func cancelPendingGoalTitleEditIfEditing() -> Bool {
+        if let cancel = onCancelGoalTitleEdit, cancel() {
+            return true
+        }
+        return false
+    }
 
     func showNotes(_ store: NoteStore) {
+        commitPendingGoalTitleEditIfNeeded()
         highlightedNoteID = store.activeTabID
     }
 
-    func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
+    func showGoalPage(store: NoteStore, editor: EditorInteractionState) {
         highlightedNoteID = nil
-        guard store.activeTabID != id, !editor.hasMarkedText() else { return }
-        if let range = editor.currentSelectionRange() {
+        guard !isShowingGoalPage else { return }
+        if !editor.hasMarkedText(), let range = editor.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
+        finishGoalWriteAnimationImmediately()
+        isShowingGoalPage = true
+    }
+
+    func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
+        commitPendingGoalTitleEditIfNeeded()
+        highlightedNoteID = nil
+        let wasShowingGoal = isShowingGoalPage
+        if !wasShowingGoal && (store.activeTabID == id || editor.hasMarkedText()) {
+            return
+        }
+        if !wasShowingGoal, let range = editor.currentSelectionRange() {
+            store.updateSelection(for: store.activeTabID, range: range)
+        }
+        finishGoalWriteAnimationImmediately()
+        isShowingGoalPage = false
         store.selectTab(id)
+    }
+
+    @discardableResult
+    func prepareGoalWriteAnimation() -> Int {
+        goalWriteAnimationGeneration += 1
+        goalWriteAnimationPhase = .pending(generation: goalWriteAnimationGeneration)
+        return goalWriteAnimationGeneration
+    }
+
+    func startGoalWriteAnimation(generation: Int) {
+        guard goalWriteAnimationGeneration == generation, isShowingGoalPage else { return }
+        goalWriteAnimationPhase = .writing(generation: generation)
+    }
+
+    func finishGoalWriteAnimationImmediately() {
+        goalWriteAnimationGeneration += 1
+        if goalWriteAnimationPhase != .idle {
+            goalWriteAnimationPhase = .idle
+        }
     }
 
     let focusTimer = FocusTimer()
@@ -183,6 +254,7 @@ final class DrawerState: ObservableObject {
 
 struct NotebookView: View {
     @ObservedObject var store: NoteStore
+    @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
     let imageStore: LocalImageStore
     @ObservedObject var fileShelfStore: FileShelfStore
@@ -196,6 +268,40 @@ struct NotebookView: View {
     var onWindowDragBegin: ((NSEvent) -> Void)? = nil
     var onWindowDragChange: ((NSEvent) -> Void)? = nil
     var onWindowDragEnd: ((NSEvent) -> Void)? = nil
+
+    init(
+        store: NoteStore,
+        goalStore: GoalStore = GoalStore.ephemeral(),
+        settingsStore: AppSettingsStore,
+        imageStore: LocalImageStore,
+        fileShelfStore: FileShelfStore,
+        workspaceState: NotebookWorkspaceState,
+        drawerState: DrawerState,
+        editorInteractionState: EditorInteractionState,
+        slashSession: SlashCommandSession,
+        layout: NotchLayout,
+        onResetFloatingHeight: (() -> Void)? = nil,
+        onShareNote: (() -> Void)? = nil,
+        onWindowDragBegin: ((NSEvent) -> Void)? = nil,
+        onWindowDragChange: ((NSEvent) -> Void)? = nil,
+        onWindowDragEnd: ((NSEvent) -> Void)? = nil
+    ) {
+        self.store = store
+        self.goalStore = goalStore
+        self.settingsStore = settingsStore
+        self.imageStore = imageStore
+        self.fileShelfStore = fileShelfStore
+        self.workspaceState = workspaceState
+        self.drawerState = drawerState
+        self.editorInteractionState = editorInteractionState
+        self.slashSession = slashSession
+        self.layout = layout
+        self.onResetFloatingHeight = onResetFloatingHeight
+        self.onShareNote = onShareNote
+        self.onWindowDragBegin = onWindowDragBegin
+        self.onWindowDragChange = onWindowDragChange
+        self.onWindowDragEnd = onWindowDragEnd
+    }
 
     private var activeSize: CGSize {
         if drawerState.isPinned {
@@ -353,10 +459,18 @@ struct NotebookView: View {
         let tabs = store.tabs
         let language = settingsStore.language
         let strings = settingsStore.strings
+        let goalTitle = goalStore.hasGoal ? goalStore.trimmedGoal : strings.goalPageTitle
+        let dotTitles = [goalTitle] + tabs.map { store.title(for: $0.id, language: language) }
+        let dotIDs = [GoalPageConstants.dotID] + tabs.map(\.id)
+        let currentIndex: Int = {
+            if drawerState.isShowingGoalPage { return 0 }
+            return (tabs.firstIndex { $0.id == store.activeTabID } ?? 0) + 1
+        }()
         return NoteDotsTopBar(
-            titles: tabs.map { store.title(for: $0.id, language: language) },
-            ids: tabs.map(\.id),
-            currentIndex: tabs.firstIndex { $0.id == store.activeTabID } ?? 0,
+            titles: dotTitles,
+            ids: dotIDs,
+            currentIndex: currentIndex,
+            hasGoalFirstDot: true,
             width: width,
             topInset: isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset,
             isListOpen: isListOpen,
@@ -366,18 +480,28 @@ struct NotebookView: View {
             helpText: isPinned ? strings.dragToMoveWindow : strings.dragToDetachWindow,
             actions: NoteDotsTopBar.Actions(
                 select: { index in
-                    guard store.tabs.indices.contains(index) else { return }
-                    drawerState.selectNote(store.tabs[index].id, store: store, editor: editorInteractionState)
+                    if index == 0 {
+                        drawerState.showGoalPage(store: store, editor: editorInteractionState)
+                    } else {
+                        let tabIndex = index - 1
+                        guard store.tabs.indices.contains(tabIndex) else { return }
+                        drawerState.selectNote(store.tabs[tabIndex].id, store: store, editor: editorInteractionState)
+                    }
                 },
                 toggleList: toggleNoteList,
                 closeList: { drawerState.highlightedNoteID = nil },
                 addNote: {
+                    drawerState.commitPendingGoalTitleEditIfNeeded()
                     rememberSelection()
                     drawerState.highlightedNoteID = nil
+                    drawerState.finishGoalWriteAnimationImmediately()
+                    drawerState.isShowingGoalPage = false
                     store.addTab()
                 },
                 menu: { index in
-                    store.tabs.indices.contains(index) ? noteActionsMenu(store.tabs[index].id) : nil
+                    guard index > 0 else { return nil }
+                    let tabIndex = index - 1
+                    return store.tabs.indices.contains(tabIndex) ? noteActionsMenu(store.tabs[tabIndex].id) : nil
                 },
                 dragBegin: onWindowDragBegin,
                 dragChange: onWindowDragChange,
@@ -404,6 +528,7 @@ struct NotebookView: View {
                 VStack(spacing: shelfSpacing) {
                     MarkdownEditorPanel(
                         store: store,
+                        goalStore: goalStore,
                         settingsStore: settingsStore,
                         imageStore: imageStore,
                         workspaceState: workspaceState,
@@ -718,6 +843,26 @@ private struct SettingsMenu: View {
                 Label(
                     strings.appearanceHeader(strings.appearanceModeTitle(settingsStore.appearanceMode)),
                     systemImage: "circle.lefthalf.filled"
+                )
+            }
+
+            Menu {
+                ForEach(EditorFontStyle.allCases) { fontOption in
+                    Button {
+                        settingsStore.editorFontStyle = fontOption
+                    } label: {
+                        Label(
+                            strings.editorFontStyleTitle(fontOption),
+                            systemImage: settingsStore.editorFontStyle == fontOption
+                                ? "checkmark"
+                                : fontOption.systemImage
+                        )
+                    }
+                }
+            } label: {
+                Label(
+                    strings.fontHeader(strings.editorFontStyleTitle(settingsStore.editorFontStyle)),
+                    systemImage: settingsStore.editorFontStyle.systemImage
                 )
             }
 
@@ -1039,6 +1184,7 @@ private struct CoffeeSteamCurve: Shape {
 
 struct MarkdownEditorPanel: View {
     @ObservedObject var store: NoteStore
+    @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
     let imageStore: LocalImageStore
     @ObservedObject var workspaceState: NotebookWorkspaceState
@@ -1057,17 +1203,28 @@ struct MarkdownEditorPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            MarkdownNoteEditor(
-                store: store,
-                imageStore: imageStore,
-                editorInteractionState: editorInteractionState,
-                slashSession: slashSession,
-                language: settingsStore.language,
-                theme: settingsStore.theme,
-                focusTimer: drawerState.focusTimer,
-                editorSize: CGSize(width: size.width, height: editorHeight)
-            )
-            .frame(width: size.width, height: editorHeight)
+            if drawerState.isShowingGoalPage {
+                GoalPageView(
+                    goalStore: goalStore,
+                    settingsStore: settingsStore,
+                    drawerState: drawerState,
+                    size: CGSize(width: size.width, height: editorHeight)
+                )
+                .frame(width: size.width, height: editorHeight)
+            } else {
+                MarkdownNoteEditor(
+                    store: store,
+                    imageStore: imageStore,
+                    editorInteractionState: editorInteractionState,
+                    slashSession: slashSession,
+                    language: settingsStore.language,
+                    theme: settingsStore.theme,
+                    fontStyle: settingsStore.editorFontStyle,
+                    focusTimer: drawerState.focusTimer,
+                    editorSize: CGSize(width: size.width, height: editorHeight)
+                )
+                .frame(width: size.width, height: editorHeight)
+            }
 
             Rectangle()
                 .fill(palette.dividerColor)
@@ -1106,14 +1263,19 @@ struct MarkdownShortcutToolbar: View {
     var onResetFloatingHeight: (() -> Void)? = nil
     var onShareNote: (() -> Void)? = nil
 
+    private var isGoalPage: Bool {
+        drawerState.isShowingGoalPage
+    }
+
     private var characterCountLabel: String? {
+        guard !isGoalPage else { return nil }
         let count = store.text.count
         guard count > 0 else { return nil }
         return settingsStore.language == .chinese ? "\(count) 字" : "\(count)"
     }
 
-    private var isShareEnabled: Bool {
-        !store.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var isShareEnabled: Bool {
+        !isGoalPage && !store.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @Environment(\.notchPalette) private var palette
@@ -1132,6 +1294,7 @@ struct MarkdownShortcutToolbar: View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(MarkdownCommand.allCases) { command in
                 Button {
+                    guard !isGoalPage else { return }
                     editorInteractionState.applyMarkdownCommand(command)
                 } label: {
                     MarkdownCommandLabel(command: command)
@@ -1140,6 +1303,7 @@ struct MarkdownShortcutToolbar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(MarkdownToolbarButtonStyle())
+                .disabled(isGoalPage)
                 .help(command.help(for: settingsStore.language))
             }
 
@@ -1181,6 +1345,7 @@ struct MarkdownShortcutToolbar: View {
             }
 
             Button {
+                guard isShareEnabled else { return }
                 onShareNote?()
             } label: {
                 Image(systemName: "square.and.arrow.up")
@@ -1191,7 +1356,11 @@ struct MarkdownShortcutToolbar: View {
             .buttonStyle(KeepAwakeButtonStyle(isActive: false))
             .disabled(!isShareEnabled)
             .fixedSize()
-            .help(isShareEnabled ? settingsStore.strings.shareNote : settingsStore.strings.shareNoteEmptyHelp)
+            .help(
+                isGoalPage
+                    ? settingsStore.strings.goalShareDisabledHelp
+                    : (isShareEnabled ? settingsStore.strings.shareNote : settingsStore.strings.shareNoteEmptyHelp)
+            )
             .accessibilityLabel(settingsStore.strings.shareNote)
 
             FocusMenu(timer: drawerState.focusTimer, settings: settingsStore,
@@ -1312,9 +1481,8 @@ private extension NotebookView {
     func noteList(size: CGSize) -> some View {
         let top = (drawerState.isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset) + toolbarHeight
         let tabs = store.tabs
-        let grouped = tabs.contains(where: \.isPinned) && tabs.contains { !$0.isPinned }
         let (rowHeight, height) = NotebookContentLayoutMetrics.noteListLayout(
-            space: size.height - top, count: tabs.count, grouped: grouped
+            space: size.height - top, count: tabs.count + 1, grouped: true
         )
         return ZStack(alignment: .top) {
             Color.black.opacity(0.001)
@@ -1324,6 +1492,12 @@ private extension NotebookView {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
+                        goalListRow(height: rowHeight)
+                            .id(GoalPageConstants.dotID)
+
+                        Rectangle().fill(palette.dividerColor).frame(height: 1)
+                            .padding(.vertical, 4).padding(.horizontal, 8)
+
                         ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                             if index > 0 && tabs[index - 1].isPinned && !tab.isPinned {
                                 Rectangle().fill(palette.dividerColor).frame(height: 1)
@@ -1335,7 +1509,7 @@ private extension NotebookView {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .onAppear { proxy.scrollTo(store.activeTabID) }
+                .onAppear { proxy.scrollTo(drawerState.isShowingGoalPage ? GoalPageConstants.dotID : store.activeTabID) }
                 .onChange(of: drawerState.highlightedNoteID) { _, id in
                     if let id { proxy.scrollTo(id) }
                 }
@@ -1352,8 +1526,38 @@ private extension NotebookView {
         .padding(.top, top)
     }
 
+    func goalListRow(height: CGFloat) -> some View {
+        let selected = drawerState.isShowingGoalPage
+        let title = goalStore.hasGoal ? goalStore.trimmedGoal : settingsStore.strings.goalPageTitle
+        return Button {
+            drawerState.showGoalPage(store: store, editor: editorInteractionState)
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(palette.goalDotFill)
+                    .frame(width: 7, height: 7)
+                    .frame(width: 16)
+                Text(title).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
+                }
+            }
+            .font(.system(size: 13, weight: selected ? .medium : .regular))
+            .padding(.horizontal, 10)
+            .frame(height: height)
+            .foregroundStyle(selected ? palette.accentText : palette.listText)
+            .background(selected ? palette.listSelectedBackground : .clear,
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
     func noteRow(index: Int, id: UUID, pinned: Bool, height: CGFloat) -> some View {
-        let selected = store.activeTabID == id
+        let selected = !drawerState.isShowingGoalPage && store.activeTabID == id
         let title = store.title(for: id, language: settingsStore.language)
         let highlighted = drawerState.highlightedNoteID == id
         return Button {
@@ -1625,17 +1829,24 @@ struct MarkdownNoteEditor: View {
     @ObservedObject var slashSession: SlashCommandSession
     var language: AppLanguage = .english
     var theme: NotchTheme = .dark
+    var fontStyle: EditorFontStyle = .handwritten
     @State private var hoveredTask: (title: String, y: CGFloat)?
     let focusTimer: FocusTimer
     let editorSize: CGSize
     @Environment(\.notchPalette) private var palette
-    /// The theme the text view is drawn with. It trails `theme` while an input
+    /// The theme and font the text view is drawn with. They trail live settings while an input
     /// method is composing, because restyling would cancel the composition.
     @State private var editorTheme: NotchTheme?
+    @State private var editorFontStyle: EditorFontStyle?
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
 
+    private var activeFont: ResolvedEditorFont {
+        EditorFontResolver.resolve(style: editorFontStyle ?? fontStyle)
+    }
+
     var body: some View {
+        let resolvedFont = activeFont
         ZStack(alignment: .topLeading) {
             NativeTextViewWrapper(
                 text: Binding(
@@ -1645,8 +1856,8 @@ struct MarkdownNoteEditor: View {
                 isWikiLinkActive: $isWikiLinkActive,
                 pendingInlineReplacement: $pendingInlineReplacement,
                 configuration: configuration,
-                fontName: NSFont.systemFont(ofSize: NoteMetrics.body).fontName,
-                fontSize: NoteMetrics.body,
+                fontName: resolvedFont.fontName,
+                fontSize: resolvedFont.fontSize,
                 documentId: store.activeTabID.uuidString,
                 isEditable: true,
                 onPasteImage: savePastedImage,
@@ -1661,7 +1872,7 @@ struct MarkdownNoteEditor: View {
 
             if store.text.isEmpty {
                 Text(AppStrings(language: language).startTypingPlaceholder)
-                    .font(.system(size: 14.5))
+                    .font(resolvedFont.swiftUIFont(size: resolvedFont.isHandwrittenActive ? resolvedFont.fontSize : 14.5))
                     .foregroundStyle(palette.placeholderText)
                     .padding(.horizontal, 19)
                     .padding(.vertical, 14)
@@ -1699,23 +1910,25 @@ struct MarkdownNoteEditor: View {
         }
         .onChange(of: store.text) { _, _ in
             hoveredTask = nil
-            if editorTheme != theme { syncEditorTheme() }
+            if editorTheme != theme || editorFontStyle != fontStyle { syncEditorAppearance() }
         }
-        .onAppear { syncEditorTheme() }
-        .onChange(of: theme) { _, _ in syncEditorTheme() }
+        .onAppear { syncEditorAppearance() }
+        .onChange(of: theme) { _, _ in syncEditorAppearance() }
+        .onChange(of: fontStyle) { _, _ in syncEditorAppearance() }
         .onChange(of: slashSession.isComposingMarkedText) { _, _ in
             // A cancelled composition leaves the text unchanged; check once the editor settles.
-            DispatchQueue.main.async { syncEditorTheme() }
+            DispatchQueue.main.async { syncEditorAppearance() }
         }
     }
 
     /// Restyling rebuilds the text view from `store.text`, so only do it when the
     /// two agree: not while an input method is composing, and not while a typed
     /// change is still on its way to the store.
-    private func syncEditorTheme() {
-        guard editorTheme != theme,
+    private func syncEditorAppearance() {
+        guard (editorTheme != theme || editorFontStyle != fontStyle),
               editorInteractionState.isSettled(withStorageText: store.text) else { return }
         editorTheme = theme
+        editorFontStyle = fontStyle
         editorInteractionState.setSelectionBackground(theme.editorSelectionBackground)
     }
 

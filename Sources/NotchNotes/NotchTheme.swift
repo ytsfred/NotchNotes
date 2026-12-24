@@ -101,11 +101,21 @@ struct NotchVisualPalette: Sendable {
 
     let dotFill: Color
     let dotHoverFill: Color
+    let goalDotFill: Color
+    let goalDotHoverFill: Color
     let capsuleFill: Color
     let dotTrackFill: Color
     let tooltipText: Color
     let tooltipFill: Color
     let tooltipStroke: Color
+
+    let goalTitleText: Color
+    let goalUnderlineStroke: Color
+    let goalPlaceholderText: Color
+    let goalTodoText: Color
+    let goalCheckboxBorder: Color
+    let goalCheckboxFill: Color
+    let goalCheckboxCheckmark: Color
 
     let handleShadow: Color
     private let focusTint: Color
@@ -177,11 +187,20 @@ struct NotchVisualPalette: Sendable {
             menuStroke: .white.opacity(0.10),
             dotFill: dotInk.opacity(0.28),
             dotHoverFill: dotInk.opacity(0.69),
+            goalDotFill: Color(hex: 0xC4924A),
+            goalDotHoverFill: Color(hex: 0xDDA95B),
             capsuleFill: Color(red: 0.937, green: 0.890, blue: 0.804),  // #EFE3CD
             dotTrackFill: dotInk.opacity(0.07),
             tooltipText: dotInk,
             tooltipFill: Color(red: 0.184, green: 0.165, blue: 0.133),  // #2F2A22
             tooltipStroke: Color(red: 0.271, green: 0.247, blue: 0.204),// #453F34
+            goalTitleText: Color(hex: 0xF3ECDF),
+            goalUnderlineStroke: Color(hex: 0xC4924A),
+            goalPlaceholderText: Color(hex: 0x8D877B),
+            goalTodoText: Color(red: 0.914, green: 0.890, blue: 0.847),
+            goalCheckboxBorder: Color(hex: 0x6B665C),
+            goalCheckboxFill: Color(hex: 0xC9964A),
+            goalCheckboxCheckmark: Color(red: 0.102, green: 0.086, blue: 0.071),
             handleShadow: .black.opacity(0.32),
             focusTint: FocusTimer.focusColor,
             restTint: FocusTimer.restColor,
@@ -222,11 +241,20 @@ struct NotchVisualPalette: Sendable {
             menuStroke: p.rim,
             dotFill: p.ink.opacity(0.22),
             dotHoverFill: p.dim,
+            goalDotFill: Color(hex: 0xC4924A),
+            goalDotHoverFill: Color(hex: 0xB37E35),
             capsuleFill: p.cap,
             dotTrackFill: p.ink.opacity(0.06),
             tooltipText: p.ink,
             tooltipFill: p.pop,
             tooltipStroke: p.rim,
+            goalTitleText: Color(hex: 0x3A3128),
+            goalUnderlineStroke: Color(hex: 0xC4924A),
+            goalPlaceholderText: Color(hex: 0x8B7F6C),
+            goalTodoText: p.ink,
+            goalCheckboxBorder: Color(hex: 0xB3A996),
+            goalCheckboxFill: Color(hex: 0xBD8B41),
+            goalCheckboxCheckmark: .white,
             handleShadow: p.shadow.opacity(0.22),
             focusTint: p.focus,
             restTint: p.rest,

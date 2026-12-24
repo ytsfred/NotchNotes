@@ -41,6 +41,7 @@ final class MarkdownScrollingTests: XCTestCase {
             pointerLocationProvider: { defaultPointer },
             pressedMouseButtonsProvider: { 0 }
         )
+        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.collapse(animated: false); controller.flush() }
         controller.expand(animated: false, activate: false)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))

@@ -114,6 +114,7 @@ struct NoNotchTopLayoutTests {
             pointerLocationProvider: pointer,
             displaysProvider: { displays }
         )
+        controller.goalStore.markOpenedTodayForTesting()
 
         return Env(
             controller: controller,

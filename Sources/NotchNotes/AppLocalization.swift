@@ -393,6 +393,57 @@ struct AppStrings: Sendable {
         }
     }
 
+    func fontHeader(_ title: String) -> String {
+        localized(zh: "字体 · \(title)", en: "Font · \(title)", ko: "서체 · \(title)")
+    }
+
+    func editorFontStyleTitle(_ style: EditorFontStyle) -> String {
+        switch style {
+        case .handwritten:
+            return localized(zh: "手札体", en: "Handwritten", ko: "손글씨")
+        case .system:
+            return localized(zh: "系统", en: "System", ko: "시스템")
+        }
+    }
+
+    // MARK: - Goal Page
+
+    var goalPageTitle: String {
+        localized(zh: "目标", en: "Goal", ko: "목표")
+    }
+
+    var goalPlaceholder: String {
+        localized(zh: "写下一个目标", en: "Write a goal", ko: "목표를 적어보세요")
+    }
+
+    var goalTodoPlaceholder: String {
+        localized(zh: "今天先做哪一步？", en: "What’s the first step today?", ko: "오늘 첫 단계는 무엇인가요?")
+    }
+
+    var goalAccessibilityLabel: String {
+        localized(zh: "目标", en: "Goal", ko: "목표")
+    }
+
+    var goalTodoToggleAccessibility: String {
+        localized(zh: "勾选待办", en: "Toggle to-do", ko: "할 일 완료 전환")
+    }
+
+    func goalDotAccessibility(_ title: String, count: Int) -> String {
+        localized(
+            zh: "第 1 页，共 \(count) 页：\(title)",
+            en: "Page 1 of \(count): \(title)",
+            ko: "\(count)개 중 1번째 페이지: \(title)"
+        )
+    }
+
+    var switchToGoalHint: String {
+        localized(zh: "切换到目标页", en: "Switches to the Goal page", ko: "목표 페이지로 전환합니다")
+    }
+
+    var goalShareDisabledHelp: String {
+        localized(zh: "目标页不支持分享", en: "Goal page cannot be shared", ko: "목표 페이지는 공유할 수 없습니다")
+    }
+
     var languageHeader: String {
         localized(
             zh: "语言 · \(language.nativeDisplayName)",
