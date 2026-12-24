@@ -136,7 +136,9 @@ struct NotchIdlePowerV2Tests {
 
         var currentPointer = NSPoint(x: builtIn.frame.midX, y: builtIn.frame.midY)
         var currentButtons = 0
-        var simulatedUptime: TimeInterval = 1000.0
+        // Offset above real systemUptime so real host mouse clicks during parallel test runs
+        // cannot satisfy `recoverTriggerPress`'s `timestamp > lastTriggerEvent` guard.
+        var simulatedUptime: TimeInterval = ProcessInfo.processInfo.systemUptime + 100_000
         var currentDisplays = includeExternal ? [builtIn, external] : [builtIn]
         let pb = NSPasteboard.withUniqueName()
 
