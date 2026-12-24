@@ -381,6 +381,24 @@ final class GoalStore: ObservableObject {
         return todos.indices.contains(focusIndex) ? todos[focusIndex].id : nil
     }
 
+    /// Reorders an undone todo to `destinationIndex` within `undoneTodos` (0 = Hero),
+    /// preserving all completed todos in their relative order, and persists immediately.
+    @discardableResult
+    func moveUndoneTodo(id: UUID, toUndoneIndex destinationIndex: Int) -> Bool {
+        _ = reconcileDiskIfDirectoryReturned()
+        var undone = undoneTodos
+        guard let sourceIndex = undone.firstIndex(where: { $0.id == id }) else { return false }
+        let targetIndex = min(max(destinationIndex, 0), undone.count - 1)
+        guard sourceIndex != targetIndex else { return false }
+        let moved = undone.remove(at: sourceIndex)
+        undone.insert(moved, at: targetIndex)
+        let done = doneTodos
+        todos = undone + done
+        hasUnsavedLocalChanges = true
+        persistNow()
+        return true
+    }
+
     func flush() {
         pendingSave?.cancel()
         pendingSave = nil

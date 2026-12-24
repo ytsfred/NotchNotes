@@ -94,6 +94,33 @@ struct TodayLayoutMetrics: Equatable {
     }
 }
 
+struct TodayDragReorderCalculator {
+    static func targetIndex(
+        sourceIndex: Int,
+        translationY: CGFloat,
+        rowFrames: [CGRect]
+    ) -> Int {
+        guard rowFrames.indices.contains(sourceIndex), rowFrames.count > 1 else {
+            return sourceIndex
+        }
+        let draggedMidY = rowFrames[sourceIndex].midY + translationY
+        var target = 0
+        for (idx, frame) in rowFrames.enumerated() where idx != sourceIndex {
+            if draggedMidY > frame.midY {
+                target += 1
+            }
+        }
+        return min(max(target, 0), rowFrames.count - 1)
+    }
+}
+
+private struct TodayRowFramesPreferenceKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct GoalPageView: View {
     @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
@@ -101,12 +128,19 @@ struct GoalPageView: View {
     let size: CGSize
 
     @Environment(\.notchPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var editController = TodayPageEditController()
     @State private var addRowDraft: String = ""
     @State private var showingCompletedList = false
     @State private var lastHandledFocusRequestID = 0
     @State private var isFooterHovered = false
     @State private var heroMeasuredWidth: CGFloat = 0
+
+    // Drag-to-reorder state
+    @State private var rowFrames: [UUID: CGRect] = [:]
+    @State private var draggingTodoID: UUID?
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var dragTargetIndex: Int?
 
     private var strings: AppStrings { settingsStore.strings }
 
@@ -188,63 +222,105 @@ struct GoalPageView: View {
         let secondary = Array(undone.dropFirst())
         let heroAvailWidth = metrics.heroTextWidth(for: size.width)
         let restAvailWidth = metrics.restTextWidth(for: size.width)
+        let canReorder = undone.count > 1
 
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
                 if let hero {
-                    TodayHeroRowView(
-                        item: hero,
-                        font: heroFont,
-                        lineHeight: metrics.heroLineHeight,
-                        ringSize: metrics.heroRingSize,
-                        ringTopOffset: metrics.heroRingTopOffset,
-                        gap: metrics.heroGap,
-                        availableWidth: heroAvailWidth,
-                        strings: strings,
-                        editController: editController,
-                        onTextChange: { next in
-                            goalStore.updateTodoText(next, for: hero.id, persistImmediately: false)
-                        },
-                        onCommitText: { committed in
-                            goalStore.updateTodoText(committed, for: hero.id, persistImmediately: true)
-                        },
-                        onEnter: {
-                            editController.focusAddRow(stealthCaret: false)
-                        },
-                        onComplete: {
-                            editController.commitPendingEdits(excludingTodoID: hero.id)
-                            goalStore.completeTodo(id: hero.id)
-                        },
-                        measuredTextWidth: $heroMeasuredWidth
-                    )
-                    .id(hero.id)
-                }
+                    VStack(alignment: .leading, spacing: 0) {
+                        dropIndicatorBar(visible: draggingTodoID != nil && draggingTodoID != hero.id && dragTargetIndex == 0)
+                            .padding(.bottom, 6)
 
-                VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
-                    ForEach(secondary) { item in
-                        TodaySecondaryRowView(
-                            item: item,
-                            font: secondaryFont,
-                            lineHeight: metrics.restLineHeight,
-                            ringSize: metrics.restRingSize,
-                            gap: metrics.restGap,
-                            availableWidth: restAvailWidth,
+                        TodayHeroRowView(
+                            item: hero,
+                            font: heroFont,
+                            lineHeight: metrics.heroLineHeight,
+                            ringSize: metrics.heroRingSize,
+                            ringTopOffset: metrics.heroRingTopOffset,
+                            gap: metrics.heroGap,
+                            availableWidth: heroAvailWidth,
+                            canReorder: canReorder,
+                            isDragging: draggingTodoID == hero.id,
                             strings: strings,
                             editController: editController,
                             onTextChange: { next in
-                                goalStore.updateTodoText(next, for: item.id, persistImmediately: false)
+                                goalStore.updateTodoText(next, for: hero.id, persistImmediately: false)
                             },
                             onCommitText: { committed in
-                                goalStore.updateTodoText(committed, for: item.id, persistImmediately: true)
+                                goalStore.updateTodoText(committed, for: hero.id, persistImmediately: true)
                             },
                             onEnter: {
                                 editController.focusAddRow(stealthCaret: false)
                             },
                             onComplete: {
-                                editController.commitPendingEdits(excludingTodoID: item.id)
-                                goalStore.completeTodo(id: item.id)
-                            }
+                                editController.commitPendingEdits(excludingTodoID: hero.id)
+                                goalStore.completeTodo(id: hero.id)
+                            },
+                            onDragChanged: { dy in
+                                updateReorderDrag(todoID: hero.id, translationY: dy, undone: undone)
+                            },
+                            onDragEnded: {
+                                finishReorderDrag(undone: undone)
+                            },
+                            measuredTextWidth: $heroMeasuredWidth
                         )
+                    }
+                    .background(rowFrameReader(id: hero.id))
+                    .offset(y: draggingTodoID == hero.id ? dragTranslationY : 0)
+                    .scaleEffect(draggingTodoID == hero.id ? 1.015 : 1.0, anchor: .leading)
+                    .opacity(draggingTodoID == hero.id ? 0.92 : 1.0)
+                    .zIndex(draggingTodoID == hero.id ? 20 : 1)
+                    .id(hero.id)
+                }
+
+                VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
+                    ForEach(Array(secondary.enumerated()), id: \.element.id) { offset, item in
+                        let undoneIndex = offset + 1
+                        let isDraggingThis = draggingTodoID == item.id
+                        VStack(alignment: .leading, spacing: 4) {
+                            dropIndicatorBar(visible: shouldShowDropBefore(undoneIndex: undoneIndex, undone: undone))
+
+                            TodaySecondaryRowView(
+                                item: item,
+                                font: secondaryFont,
+                                lineHeight: metrics.restLineHeight,
+                                ringSize: metrics.restRingSize,
+                                gap: metrics.restGap,
+                                availableWidth: restAvailWidth,
+                                canReorder: canReorder,
+                                isDragging: isDraggingThis,
+                                strings: strings,
+                                editController: editController,
+                                onTextChange: { next in
+                                    goalStore.updateTodoText(next, for: item.id, persistImmediately: false)
+                                },
+                                onCommitText: { committed in
+                                    goalStore.updateTodoText(committed, for: item.id, persistImmediately: true)
+                                },
+                                onEnter: {
+                                    editController.focusAddRow(stealthCaret: false)
+                                },
+                                onComplete: {
+                                    editController.commitPendingEdits(excludingTodoID: item.id)
+                                    goalStore.completeTodo(id: item.id)
+                                },
+                                onDragChanged: { dy in
+                                    updateReorderDrag(todoID: item.id, translationY: dy, undone: undone)
+                                },
+                                onDragEnded: {
+                                    finishReorderDrag(undone: undone)
+                                }
+                            )
+
+                            if undoneIndex == undone.count - 1 {
+                                dropIndicatorBar(visible: shouldShowDropAtEnd(undone: undone))
+                            }
+                        }
+                        .background(rowFrameReader(id: item.id))
+                        .offset(y: isDraggingThis ? dragTranslationY : 0)
+                        .scaleEffect(isDraggingThis ? 1.015 : 1.0, anchor: .leading)
+                        .opacity(isDraggingThis ? 0.92 : 1.0)
+                        .zIndex(isDraggingThis ? 20 : 1)
                         .id(item.id)
                     }
 
@@ -283,8 +359,100 @@ struct GoalPageView: View {
             .padding(.top, metrics.topPadding)
             .padding(.bottom, metrics.footerReservedHeight)
             .frame(width: size.width, alignment: .leading)
+            .coordinateSpace(name: "todayListSpace")
+            .onPreferenceChange(TodayRowFramesPreferenceKey.self) { next in
+                rowFrames = next
+            }
         }
         .scrollIndicators(.automatic)
+    }
+
+    private func rowFrameReader(id: UUID) -> some View {
+        GeometryReader { proxy in
+            Color.clear.preference(
+                key: TodayRowFramesPreferenceKey.self,
+                value: [id: proxy.frame(in: .named("todayListSpace"))]
+            )
+        }
+    }
+
+    private func dropIndicatorBar(visible: Bool) -> some View {
+        Capsule()
+            .fill(palette.todayGold)
+            .frame(height: visible ? 2 : 0)
+            .opacity(visible ? 0.9 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: visible)
+    }
+
+    private func shouldShowDropBefore(undoneIndex: Int, undone: [GoalTodoItem]) -> Bool {
+        guard let draggingTodoID,
+              let sourceIndex = undone.firstIndex(where: { $0.id == draggingTodoID }),
+              let targetIndex = dragTargetIndex,
+              targetIndex != sourceIndex else {
+            return false
+        }
+        if targetIndex < sourceIndex {
+            return targetIndex == undoneIndex
+        } else {
+            return targetIndex + 1 == undoneIndex
+        }
+    }
+
+    private func shouldShowDropAtEnd(undone: [GoalTodoItem]) -> Bool {
+        guard let draggingTodoID,
+              let sourceIndex = undone.firstIndex(where: { $0.id == draggingTodoID }),
+              let targetIndex = dragTargetIndex,
+              targetIndex != sourceIndex else {
+            return false
+        }
+        return targetIndex > sourceIndex && targetIndex == undone.count - 1
+    }
+
+    private func updateReorderDrag(todoID: UUID, translationY: CGFloat, undone: [GoalTodoItem]) {
+        guard undone.count > 1,
+              let sourceIndex = undone.firstIndex(where: { $0.id == todoID }) else {
+            return
+        }
+        if draggingTodoID != todoID {
+            editController.commitPendingEdits()
+            draggingTodoID = todoID
+        }
+        dragTranslationY = translationY
+
+        // Build ordered frames matching `undone`, falling back to synthetic row rects if needed.
+        var orderedFrames: [CGRect] = []
+        var cursorY: CGFloat = 0
+        for (idx, item) in undone.enumerated() {
+            if let frame = rowFrames[item.id] {
+                orderedFrames.append(frame)
+                cursorY = frame.maxY + 11
+            } else {
+                let h: CGFloat = idx == 0 ? 60 : 28
+                orderedFrames.append(CGRect(x: 0, y: cursorY, width: size.width, height: h))
+                cursorY += h + (idx == 0 ? 22 : 11)
+            }
+        }
+        dragTargetIndex = TodayDragReorderCalculator.targetIndex(
+            sourceIndex: sourceIndex,
+            translationY: translationY,
+            rowFrames: orderedFrames
+        )
+    }
+
+    private func finishReorderDrag(undone: [GoalTodoItem]) {
+        defer {
+            draggingTodoID = nil
+            dragTranslationY = 0
+            dragTargetIndex = nil
+        }
+        guard let draggingTodoID, let targetIndex = dragTargetIndex else { return }
+        if reduceMotion {
+            _ = goalStore.moveUndoneTodo(id: draggingTodoID, toUndoneIndex: targetIndex)
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                _ = goalStore.moveUndoneTodo(id: draggingTodoID, toUndoneIndex: targetIndex)
+            }
+        }
     }
 
     // MARK: - All-Done Center State (Req 7)
@@ -422,6 +590,31 @@ private struct TodayPlusGlyph: View {
     }
 }
 
+private struct TodayDragHandleView: View {
+    let visible: Bool
+    let color: Color
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: () -> Void
+
+    var body: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(color)
+            .frame(width: 20, height: 22)
+            .contentShape(Rectangle())
+            .opacity(visible ? 0.55 : 0)
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .named("todayListSpace"))
+                    .onChanged { value in
+                        onDragChanged(value.translation.height)
+                    }
+                    .onEnded { _ in
+                        onDragEnded()
+                    }
+            )
+    }
+}
+
 // MARK: - Hero Row View
 
 private struct TodayHeroRowView: View {
@@ -432,17 +625,22 @@ private struct TodayHeroRowView: View {
     let ringTopOffset: CGFloat
     let gap: CGFloat
     let availableWidth: CGFloat
+    let canReorder: Bool
+    let isDragging: Bool
     let strings: AppStrings
     let editController: TodayPageEditController
     let onTextChange: (String) -> Void
     let onCommitText: (String) -> Void
     let onEnter: () -> Void
     let onComplete: () -> Void
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: () -> Void
     @Binding var measuredTextWidth: CGFloat
 
     @Environment(\.notchPalette) private var palette
     @State private var measuredHeight: CGFloat = 48
     @State private var isRingHovered = false
+    @State private var isRowHovered = false
 
     private var effectiveUnderlineWidth: CGFloat {
         let fallback = ceil(
@@ -485,13 +683,16 @@ private struct TodayHeroRowView: View {
                     textColor: NSColor(palette.todayHeroText),
                     caretColor: NSColor(palette.todayGold),
                     availableWidth: availableWidth,
+                    canReorder: canReorder,
                     accessibilityLabel: strings.todayTodoAccessibility,
                     editController: editController,
                     measuredHeight: $measuredHeight,
                     measuredWidth: $measuredTextWidth,
                     onLiveTextChange: onTextChange,
                     onCommit: onCommitText,
-                    onSubmitEnter: onEnter
+                    onSubmitEnter: onEnter,
+                    onRowDragChanged: onDragChanged,
+                    onRowDragEnded: onDragEnded
                 )
                 .frame(
                     width: availableWidth + TodayEditableTextView.horizontalPaddingTotal,
@@ -508,6 +709,20 @@ private struct TodayHeroRowView: View {
             }
             .frame(width: availableWidth, alignment: .leading)
         }
+        .overlay(alignment: .topTrailing) {
+            if canReorder {
+                TodayDragHandleView(
+                    visible: isRowHovered || isDragging,
+                    color: palette.todayFaintText,
+                    onDragChanged: onDragChanged,
+                    onDragEnded: onDragEnded
+                )
+                .padding(.top, ringTopOffset + 2)
+            }
+        }
+        .onHover { hovering in
+            isRowHovered = hovering
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -521,17 +736,22 @@ private struct TodaySecondaryRowView: View {
     let ringSize: CGFloat
     let gap: CGFloat
     let availableWidth: CGFloat
+    let canReorder: Bool
+    let isDragging: Bool
     let strings: AppStrings
     let editController: TodayPageEditController
     let onTextChange: (String) -> Void
     let onCommitText: (String) -> Void
     let onEnter: () -> Void
     let onComplete: () -> Void
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: () -> Void
 
     @Environment(\.notchPalette) private var palette
     @State private var measuredHeight: CGFloat = 28
     @State private var measuredWidth: CGFloat = 0
     @State private var isRingHovered = false
+    @State private var isRowHovered = false
 
     var body: some View {
         HStack(alignment: .top, spacing: gap) {
@@ -557,19 +777,36 @@ private struct TodaySecondaryRowView: View {
                 textColor: NSColor(palette.todaySecondaryText),
                 caretColor: NSColor(palette.todayGold),
                 availableWidth: availableWidth,
+                canReorder: canReorder,
                 accessibilityLabel: strings.todayTodoAccessibility,
                 editController: editController,
                 measuredHeight: $measuredHeight,
                 measuredWidth: $measuredWidth,
                 onLiveTextChange: onTextChange,
                 onCommit: onCommitText,
-                onSubmitEnter: onEnter
+                onSubmitEnter: onEnter,
+                onRowDragChanged: onDragChanged,
+                onRowDragEnded: onDragEnded
             )
             .frame(
                 width: availableWidth + TodayEditableTextView.horizontalPaddingTotal,
                 alignment: .topLeading
             )
             .padding(.leading, -TodayEditableTextView.leadingCompensation)
+        }
+        .overlay(alignment: .topTrailing) {
+            if canReorder {
+                TodayDragHandleView(
+                    visible: isRowHovered || isDragging,
+                    color: palette.todayFaintText,
+                    onDragChanged: onDragChanged,
+                    onDragEnded: onDragEnded
+                )
+                .padding(.top, 3)
+            }
+        }
+        .onHover { hovering in
+            isRowHovered = hovering
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -734,6 +971,7 @@ struct TodayEditableTextView: NSViewRepresentable {
     let textColor: NSColor
     let caretColor: NSColor
     let availableWidth: CGFloat
+    var canReorder: Bool = false
     let accessibilityLabel: String
     let editController: TodayPageEditController
     @Binding var measuredHeight: CGFloat
@@ -742,6 +980,8 @@ struct TodayEditableTextView: NSViewRepresentable {
     let onCommit: (String) -> Void
     let onSubmitEnter: () -> Void
     var onComposingChanged: ((Bool) -> Void)? = nil
+    var onRowDragChanged: ((CGFloat) -> Void)? = nil
+    var onRowDragEnded: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -760,7 +1000,14 @@ struct TodayEditableTextView: NSViewRepresentable {
             lineFragmentPadding: Self.lineFragmentPadding
         )
         tv.role = role
+        tv.canReorderRow = canReorder && role != .addRow
         tv.activeCaretColor = caretColor
+        tv.onRowDragChanged = { [weak coordinator = context.coordinator] dy in
+            coordinator?.parent.onRowDragChanged?(dy)
+        }
+        tv.onRowDragEnded = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onRowDragEnded?()
+        }
         tv.drawsBackground = false
         tv.backgroundColor = .clear
         tv.isEditable = true
@@ -817,7 +1064,14 @@ struct TodayEditableTextView: NSViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.textView = nsView
         nsView.role = role
+        nsView.canReorderRow = canReorder && role != .addRow
         nsView.activeCaretColor = caretColor
+        nsView.onRowDragChanged = { [weak coordinator = context.coordinator] dy in
+            coordinator?.parent.onRowDragChanged?(dy)
+        }
+        nsView.onRowDragEnded = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onRowDragEnded?()
+        }
         nsView.setAccessibilityLabel(accessibilityLabel)
 
         if role == .addRow {
@@ -1146,12 +1400,21 @@ struct TodayEditableTextView: NSViewRepresentable {
 
 final class GoalRowNSTextView: NSTextView {
     var role: TodayTextRole = .secondary
+    var canReorderRow = false
     var onDidBecomeFirstResponder: ((_ isProgrammatic: Bool) -> Void)?
     var onDidMoveToWindow: (() -> Void)?
     var onMarkedTextStateChanged: ((_ hasMarkedText: Bool) -> Void)?
+    var onRowDragChanged: ((CGFloat) -> Void)?
+    var onRowDragEnded: (() -> Void)?
     var isProgrammaticFocus = false
     var activeCaretColor: NSColor = NSColor(hex: 0xD9A24F)
     var measuredTextWidth: CGFloat = 0
+
+    // Non-blocking drag-vs-click state when pressing on an unfocused todo row.
+    private var pendingPressStartInWindow: NSPoint?
+    private var pendingPressLocalPoint: NSPoint?
+    private var isDraggingRow = false
+    private static let rowDragThreshold: CGFloat = 6.0
 
     static func makeTextKit1(
         frame: NSRect,
@@ -1209,11 +1472,57 @@ final class GoalRowNSTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let isAlreadyFocused = window?.firstResponder === self
+        if canReorderRow && role != .addRow && !isAlreadyFocused && event.clickCount == 1 {
+            pendingPressStartInWindow = event.locationInWindow
+            pendingPressLocalPoint = convert(event.locationInWindow, from: nil)
+            isDraggingRow = false
+            return
+        }
         if isCaretHidden {
             isCaretHidden = false
             updateInsertionPointStateAndRestartTimer(true)
         }
         super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if let start = pendingPressStartInWindow {
+            let dx = event.locationInWindow.x - start.x
+            // AppKit window Y increases upward; SwiftUI translationY increases downward.
+            let dy = start.y - event.locationInWindow.y
+            if !isDraggingRow && hypot(dx, dy) >= Self.rowDragThreshold {
+                isDraggingRow = true
+            }
+            if isDraggingRow {
+                onRowDragChanged?(dy)
+            }
+            return
+        }
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if let localPoint = pendingPressLocalPoint {
+            let wasDragging = isDraggingRow
+            pendingPressStartInWindow = nil
+            pendingPressLocalPoint = nil
+            isDraggingRow = false
+            if wasDragging {
+                onRowDragEnded?()
+                return
+            }
+            // Plain click on unfocused row: focus inline editing at the clicked character index.
+            isCaretHidden = false
+            if let window, window.makeFirstResponder(self) {
+                let charIndex = characterIndexForInsertion(at: localPoint)
+                let clamped = min(max(charIndex, 0), (string as NSString).length)
+                setSelectedRange(NSRange(location: clamped, length: 0))
+                updateInsertionPointStateAndRestartTimer(true)
+            }
+            return
+        }
+        super.mouseUp(with: event)
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
