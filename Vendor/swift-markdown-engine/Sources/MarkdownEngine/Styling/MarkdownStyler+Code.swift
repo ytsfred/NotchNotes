@@ -23,7 +23,8 @@ extension MarkdownStyler {
             attrs.append((token.range, [
                 .font: ctx.codeFont,
                 .backgroundColor: ctx.codeBackgroundColor,
-                .paragraphStyle: ctx.codeParagraphStyle
+                .paragraphStyle: ctx.codeParagraphStyle,
+                .codeBlockRange: NSValue(range: token.range)
             ]))
 
             if !codeContent.isEmpty,

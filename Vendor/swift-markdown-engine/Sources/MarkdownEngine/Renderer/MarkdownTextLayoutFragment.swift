@@ -17,6 +17,7 @@ extension NSAttributedString.Key {
     static let latexBounds = NSAttributedString.Key("LatexImageBounds")
     static let latexIsBlock = NSAttributedString.Key("LatexIsBlock")
     static let latexBlockOffsetY = NSAttributedString.Key("LatexBlockOffsetY")
+    static let codeBlockRange = NSAttributedString.Key("MarkdownCodeBlockRange")
 }
 
 final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
@@ -160,44 +161,190 @@ final class MarkdownTextLayoutFragment: NSTextLayoutFragment {
             ?? NSScreen.main?.backingScaleFactor ?? 2.0
         let rawY = point.y
         let rawMaxY = point.y + effectiveHeight
-        let snappedY = floor(rawY * scale) / scale
-        let snappedMaxY = ceil(rawMaxY * scale) / scale
+        let snappedY = (rawY * scale).rounded() / scale
+        let snappedMaxY = (rawMaxY * scale).rounded() / scale
 
-        // Draw full-width background, clipping out any active selection rects
-        // so the system's blue selection highlight remains visible inside code blocks.
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        let nsContext = NSGraphicsContext(cgContext: context, flipped: true)
-        NSGraphicsContext.current = nsContext
+        let (isFirst, isLast) = codeBlockBoundaryFlags(for: range, in: ts)
 
         let bgRect = CGRect(
             x: point.x - layoutFragmentFrame.origin.x,
             y: snappedY,
             width: containerWidth,
-            height: snappedMaxY - snappedY
+            height: max(0, snappedMaxY - snappedY)
         )
+        guard bgRect.width > 0, bgRect.height > 0 else { return }
+
+        let cornerRadius = min(6.0, bgRect.width / 2, bgRect.height / 2)
+        let topRadius: CGFloat = isFirst ? cornerRadius : 0
+        let bottomRadius: CGFloat = isLast ? cornerRadius : 0
+
+        // Draw full-width background, clipping out any active selection rects
+        // so the system's blue selection highlight remains visible inside code blocks.
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
 
         let selectionRects = selectionRectsInDrawCoordinates(drawPoint: point, snappedY: snappedY, snappedMaxY: snappedMaxY)
-        let roundedBg = NSBezierPath(roundedRect: bgRect, xRadius: 6, yRadius: 6)
+        let fillPath = Self.codeBlockFillPath(in: bgRect, topRadius: topRadius, bottomRadius: bottomRadius)
         color.setFill()
         if selectionRects.isEmpty {
-            roundedBg.fill()
+            context.addPath(fillPath)
+            context.fillPath()
         } else {
-            let path = NSBezierPath()
-            path.windingRule = .evenOdd
-            path.append(roundedBg)
+            let combined = CGMutablePath()
+            combined.addPath(fillPath)
             for r in selectionRects {
-                path.appendRect(r.intersection(bgRect))
+                let clipped = r.intersection(bgRect)
+                if !clipped.isNull && !clipped.isEmpty {
+                    combined.addRect(clipped)
+                }
             }
-            path.fill()
+            context.addPath(combined)
+            context.fillPath(using: .evenOdd)
         }
 
-        let theme = currentTheme
-        theme.codeBlockBorder.setStroke()
-        let borderRect = bgRect.insetBy(dx: 0.5, dy: 0.5)
-        let borderPath = NSBezierPath(roundedRect: borderRect, xRadius: 6, yRadius: 6)
-        borderPath.lineWidth = 1
-        borderPath.stroke()
+        let borderPath = Self.codeBlockBorderPath(
+            in: bgRect,
+            topRadius: topRadius,
+            bottomRadius: bottomRadius,
+            isFirst: isFirst,
+            isLast: isLast
+        )
+        currentTheme.codeBlockBorder.setStroke()
+        context.setLineWidth(1.0)
+        context.addPath(borderPath)
+        context.strokePath()
+    }
+
+    private func codeBlockBoundaryFlags(for range: NSRange, in ts: NSTextStorage) -> (isFirst: Bool, isLast: Bool) {
+        if let blockRangeValue = ts.attribute(.codeBlockRange, at: range.location, effectiveRange: nil) as? NSValue {
+            let blockRange = blockRangeValue.rangeValue
+            let isFirst = range.location <= blockRange.location
+            let isLast = NSMaxRange(range) >= NSMaxRange(blockRange)
+            return (isFirst, isLast)
+        }
+        let hasPrev: Bool = {
+            guard range.location > 0,
+                  let prevColor = ts.attribute(.backgroundColor, at: range.location - 1, effectiveRange: nil) as? NSColor else {
+                return false
+            }
+            return isCodeBlockBackgroundColor(prevColor)
+        }()
+        let hasNext: Bool = {
+            let nextLoc = NSMaxRange(range)
+            guard nextLoc < ts.length,
+                  let nextColor = ts.attribute(.backgroundColor, at: nextLoc, effectiveRange: nil) as? NSColor else {
+                return false
+            }
+            return isCodeBlockBackgroundColor(nextColor)
+        }()
+        return (!hasPrev, !hasNext)
+    }
+
+    private static func codeBlockFillPath(in rect: CGRect, topRadius: CGFloat, bottomRadius: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: rect.minX + topRadius, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - topRadius, y: rect.minY))
+        if topRadius > 0 {
+            path.addArc(
+                tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
+                tangent2End: CGPoint(x: rect.maxX, y: rect.minY + topRadius),
+                radius: topRadius
+            )
+        }
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - bottomRadius))
+        if bottomRadius > 0 {
+            path.addArc(
+                tangent1End: CGPoint(x: rect.maxX, y: rect.maxY),
+                tangent2End: CGPoint(x: rect.maxX - bottomRadius, y: rect.maxY),
+                radius: bottomRadius
+            )
+        }
+        path.addLine(to: CGPoint(x: rect.minX + bottomRadius, y: rect.maxY))
+        if bottomRadius > 0 {
+            path.addArc(
+                tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
+                tangent2End: CGPoint(x: rect.minX, y: rect.maxY - bottomRadius),
+                radius: bottomRadius
+            )
+        }
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + topRadius))
+        if topRadius > 0 {
+            path.addArc(
+                tangent1End: CGPoint(x: rect.minX, y: rect.minY),
+                tangent2End: CGPoint(x: rect.minX + topRadius, y: rect.minY),
+                radius: topRadius
+            )
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    private static func codeBlockBorderPath(
+        in rect: CGRect,
+        topRadius: CGFloat,
+        bottomRadius: CGFloat,
+        isFirst: Bool,
+        isLast: Bool
+    ) -> CGPath {
+        let leftX = rect.minX + 0.5
+        let rightX = rect.maxX - 0.5
+        let topY = isFirst ? (rect.minY + 0.5) : rect.minY
+        let bottomY = isLast ? (rect.maxY - 0.5) : rect.maxY
+        let bTopR = isFirst ? max(0, topRadius - 0.5) : 0
+        let bBotR = isLast ? max(0, bottomRadius - 0.5) : 0
+
+        if isFirst && isLast {
+            let insetRect = CGRect(x: leftX, y: topY, width: max(0, rightX - leftX), height: max(0, bottomY - topY))
+            return codeBlockFillPath(in: insetRect, topRadius: bTopR, bottomRadius: bBotR)
+        }
+
+        let path = CGMutablePath()
+        if isFirst {
+            path.move(to: CGPoint(x: leftX, y: bottomY))
+            path.addLine(to: CGPoint(x: leftX, y: topY + bTopR))
+            if bTopR > 0 {
+                path.addArc(
+                    tangent1End: CGPoint(x: leftX, y: topY),
+                    tangent2End: CGPoint(x: leftX + bTopR, y: topY),
+                    radius: bTopR
+                )
+            }
+            path.addLine(to: CGPoint(x: rightX - bTopR, y: topY))
+            if bTopR > 0 {
+                path.addArc(
+                    tangent1End: CGPoint(x: rightX, y: topY),
+                    tangent2End: CGPoint(x: rightX, y: topY + bTopR),
+                    radius: bTopR
+                )
+            }
+            path.addLine(to: CGPoint(x: rightX, y: bottomY))
+        } else if isLast {
+            path.move(to: CGPoint(x: leftX, y: topY))
+            path.addLine(to: CGPoint(x: leftX, y: bottomY - bBotR))
+            if bBotR > 0 {
+                path.addArc(
+                    tangent1End: CGPoint(x: leftX, y: bottomY),
+                    tangent2End: CGPoint(x: leftX + bBotR, y: bottomY),
+                    radius: bBotR
+                )
+            }
+            path.addLine(to: CGPoint(x: rightX - bBotR, y: bottomY))
+            if bBotR > 0 {
+                path.addArc(
+                    tangent1End: CGPoint(x: rightX, y: bottomY),
+                    tangent2End: CGPoint(x: rightX, y: bottomY - bBotR),
+                    radius: bBotR
+                )
+            }
+            path.addLine(to: CGPoint(x: rightX, y: topY))
+        } else {
+            path.move(to: CGPoint(x: leftX, y: topY))
+            path.addLine(to: CGPoint(x: leftX, y: bottomY))
+            path.move(to: CGPoint(x: rightX, y: topY))
+            path.addLine(to: CGPoint(x: rightX, y: bottomY))
+        }
+        return path
     }
 
     private var currentTheme: MarkdownEditorTheme {
