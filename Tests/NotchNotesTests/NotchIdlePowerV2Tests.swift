@@ -597,9 +597,15 @@ struct NotchIdlePowerV2Tests {
 
         hc.expand(animated: false, activate: true)
         #expect(hc.drawerPanel.allowsKeyActivation)
+        #expect(hc.isNotchGlobalMouseMovedMonitorActive)
+        #expect(hc.isNotchLocalMouseMovedMonitorActive)
+        #expect(!hc.isMousePollingTimerActive)
+
+        hc.setPinned(true, animated: false)
         #expect(!hc.isNotchGlobalMouseMovedMonitorActive)
         #expect(!hc.isNotchLocalMouseMovedMonitorActive)
         #expect(!hc.isMousePollingTimerActive)
+        hc.setPinned(false, animated: false)
 
         hc.collapse(animated: false)
         #expect(hc.isNotchGlobalMouseMovedMonitorActive)
@@ -715,5 +721,163 @@ struct NotchIdlePowerV2Tests {
         env.advanceUptime(0.15)
         c.mousePollingTick(dummyTimer)
         #expect(!c.isMousePollingTimerActive, "Confirmed opening click must stop polling")
+    }
+
+    // Fix A (review-v3 A): Click mode opening click during full-screen exit transition
+    // must survive temporary drawer orderOut and count 0.90s from (lastDisplacedAt ?? time),
+    // while still stopping the polling timer if the window stays invisible past 0.90s.
+    @Test func clickModeOpeningClickSurvivesFullScreenOrderOutAndStopsTimerWhenInvisiblePastGrace() throws {
+        let env = try makeEnv(triggerMode: .click)
+        defer { env.cleanup() }
+        let c = env.controller
+        let hot = env.hotCenter(on: env.builtIn)
+        let dummyTimer = Timer(timeInterval: 1, repeats: false) { _ in }
+
+        // 1. Mid-transition full-screen exit: click at t=1000.0, displaced at 1000.5,
+        //    checkFullScreenSource orders out the old snapshot window, and landing arrives at 1001.0
+        //    (>0.90s after click.time, but only 0.50s after lastDisplacedAt).
+        env.setPointer(hot)
+        env.setPressedButtons(0)
+        let t0 = env.currentUptime()
+        #expect(c.handleTriggerClick(at: hot, timestamp: t0))
+        #expect(c.isExpanded)
+        #expect(c.isMousePollingTimerActive)
+
+        c.recordOpeningPresentation(atNotch: false, timestamp: t0, sampledAt: t0 + 0.50)
+        c.drawerPanel.orderOut(nil)
+        #expect(!c.drawerPanel.isVisible)
+
+        env.advanceUptime(0.60)
+        c.mousePollingTick(dummyTimer)
+        env.advanceUptime(0.40) // now = t0 + 1.00 (> 0.90s from t0, 0.50s from lastDisplacedAt)
+        c.mousePollingTick(dummyTimer)
+        #expect(c.isMousePollingTimerActive, "Pending opening click must remain alive while within 0.90s of lastDisplacedAt")
+
+        c.activeSpaceChanged(leftButtonDown: false, now: env.currentUptime())
+        #expect(c.isExpanded, "Landing after temporary full-screen orderOut must reopen drawer on destination Space")
+
+        // 2. If drawer stays invisible forever with no landing, timer must still stop after 0.90s.
+        c.collapse(animated: false)
+        env.advanceUptime(1.0)
+        let t1 = env.currentUptime()
+        #expect(c.handleTriggerClick(at: hot, timestamp: t1))
+        #expect(c.isMousePollingTimerActive)
+        c.recordOpeningPresentation(atNotch: false, timestamp: t1, sampledAt: t1 + 0.25)
+        c.drawerPanel.orderOut(nil)
+        #expect(!c.drawerPanel.isVisible)
+
+        env.advanceUptime(1.20) // 0.95s after lastDisplacedAt (t1 + 0.25)
+        c.mousePollingTick(dummyTimer)
+        #expect(!c.isMousePollingTimerActive, "Polling timer must stop when window stays invisible past 0.90s from lastDisplacedAt")
+    }
+
+    // Fix B (review-v3 B): Hover mode activated drawer (typing) must keep mouseMoved monitors
+    // so Show Desktop displacement still recovers when moving to the notch, without auto-collapsing
+    // while typing when pointer moves away.
+    @Test func hoverActivatedDrawerRecoversAfterShowDesktopAndNeverAutoCollapsesWhileTyping() async throws {
+        let screen = try #require(NotchGeometry.targetScreen())
+        let realDisplay = try #require(screen.displayMetrics)
+        var currentPointer = NSPoint(x: realDisplay.frame.midX, y: realDisplay.frame.midY)
+        let currentButtons = 0
+        var simulatedUptime: TimeInterval = 2000.0
+        let pb = NSPasteboard.withUniqueName()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotchIdlePowerShowDesktop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let suiteName = "NotchIdlePowerShowDesktop.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+
+        let store = NoteStore(defaults: defaults, archiveURL: tempDir.appendingPathComponent("notes.json"))
+        store.updateText("# Show Desktop 恢复测试")
+        let shelfStore = FileShelfStore(defaults: defaults)
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            systemSleepGuard: StubSleepGuard(),
+            sleepDisabledState: { false },
+            launchAtLoginController: StubLaunchAtLogin(),
+            systemAppearanceIsDark: true
+        )
+        settings.triggerMode = .hover
+        settings.appearanceMode = .dark
+        settings.displaySelection = .followPointer
+
+        let c = NotchPanelController(
+            store: store,
+            settingsStore: settings,
+            fileShelfStore: shelfStore,
+            startsIPCServer: false,
+            startsEventMonitoring: true,
+            pointerLocationProvider: { currentPointer },
+            pressedMouseButtonsProvider: { currentButtons },
+            uptimeProvider: { simulatedUptime },
+            dragPasteboardProvider: { pb },
+            displaysProvider: { [realDisplay] },
+            fullScreenChecker: { _ in false }
+        )
+        defer {
+            c.flush()
+            pb.releaseGlobally()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        c.showDocked()
+
+        // Activate drawer in hover mode (simulating user clicked inside to type).
+        c.expand(animated: false, activate: true)
+        c.drawerPanel.alphaValue = 0 // keep invisible on host screen
+        #expect(c.isExpanded)
+        #expect(c.drawerPanel.allowsKeyActivation)
+        #expect(!c.isPinned)
+        #expect(!c.isMousePollingTimerActive)
+        #expect(c.isNotchGlobalMouseMovedMonitorActive, "Hover activated unpinned drawer must keep global mouseMoved monitor")
+        #expect(c.isNotchLocalMouseMovedMonitorActive, "Hover activated unpinned drawer must keep local mouseMoved monitor")
+
+        // Moving pointer far away while typing must NOT auto-collapse the activated drawer.
+        let awayPt = NSPoint(x: realDisplay.frame.minX + 40, y: realDisplay.frame.minY + 40)
+        currentPointer = awayPt
+        simulatedUptime += 0.2
+        c.handleNotchMouseMovedCallback()
+        try await Task.sleep(for: .milliseconds(320))
+        #expect(c.isExpanded, "Activated drawer in hover mode must NEVER auto-collapse when pointer moves away")
+
+        // Pinning into floating mode must turn off mouseMoved monitors; unpinning restores them.
+        c.setPinned(true, animated: false)
+        c.drawerPanel.alphaValue = 0
+        #expect(!c.isNotchGlobalMouseMovedMonitorActive)
+        #expect(!c.isNotchLocalMouseMovedMonitorActive)
+        c.setPinned(false, animated: false)
+        c.drawerPanel.alphaValue = 0
+        #expect(c.isNotchGlobalMouseMovedMonitorActive)
+        #expect(c.isNotchLocalMouseMovedMonitorActive)
+
+        // Simulate Show Desktop translating the live window off-notch while drawerPanel.isVisible stays true.
+        let displacedPanel = c.drawerPanel
+        let displacedOrigin = NSPoint(x: displacedPanel.frame.minX, y: realDisplay.frame.minY)
+        displacedPanel.isPinnedFloating = true
+        displacedPanel.isDraggingFloatingWindow = true
+        displacedPanel.setFrameOrigin(displacedOrigin)
+        displacedPanel.isDraggingFloatingWindow = false
+        displacedPanel.isPinnedFloating = false
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(displacedPanel.isVisible)
+        let bounds = try #require(c.presentedDrawerBounds())
+        #expect(abs(bounds.minY - CGDisplayBounds(realDisplay.displayID).minY) > 20, "Panel must be displaced for Show Desktop simulation")
+
+        // Moving pointer into the notch via mouseMoved must retire the displaced panel and reopen a fresh one.
+        let layout = NotchGeometry.layout(
+            screenFrame: realDisplay.frame,
+            visibleFrame: realDisplay.visibleFrame,
+            measuredNotchSize: realDisplay.measuredNotchSize,
+            sizePreference: settings.drawerSizePreference
+        )
+        let hotFrame = NotchGeometry.activationFrame(for: layout, in: realDisplay.frame)
+        currentPointer = NSPoint(x: hotFrame.midX, y: hotFrame.midY)
+        simulatedUptime += 0.2
+        c.handleNotchMouseMovedCallback()
+        c.drawerPanel.alphaValue = 0
+
+        #expect(c.isExpanded, "Hovering notch after Show Desktop must reopen drawer")
+        #expect(c.drawerPanel !== displacedPanel, "Show Desktop recovery must replace the displaced physical window")
     }
 }

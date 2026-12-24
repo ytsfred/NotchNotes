@@ -3906,7 +3906,7 @@ final class NotchPanelController: NSObject {
         if !isExpanded {
             return triggerMode != .menuBar
         }
-        return !isPinned && !isDrawerActivated && triggerMode == .hover
+        return !isPinned && triggerMode == .hover
     }
 
     private func syncNotchMouseMovedMonitoring(triggerMode: TriggerMode? = nil) {
@@ -4849,12 +4849,12 @@ final class NotchPanelController: NSObject {
 
     private func confirmOpeningPresentation(at now: TimeInterval) {
         guard let click = pendingOpeningClick, !click.confirmedAtNotch else { return }
-        if !drawerPanel.isVisible || now - click.time > 0.90 {
+        if now - (click.lastDisplacedAt ?? click.time) > 0.90 {
             pendingOpeningClick = nil
             syncMousePollingState()
             return
         }
-        guard let rect = presentedDrawerBounds() else { return }
+        guard drawerPanel.isVisible, let rect = presentedDrawerBounds() else { return }
         // A normal click that was already presented at the notch belongs to
         // the source page, even if the user immediately starts switching.
         let arrived = abs(rect.midX - drawerPanel.frame.midX) <= 1 && drawerPanel.isOnActiveSpace
