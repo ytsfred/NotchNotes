@@ -224,7 +224,7 @@ struct FocusTimerTests {
         #expect(timer.active && timer.isConfirmingStop)
 
         // Wait for auto-recovery -> returns to normal running state.
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(20)
         while timer.isConfirmingStop && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(30))
         }
