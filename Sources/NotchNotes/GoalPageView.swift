@@ -320,6 +320,7 @@ struct GoalPageView: View {
             handlePendingFocusRequestIfNeeded()
         }
         .onDisappear {
+            drawerState.isReorderingTodayTodo = false
             editController.commitPendingEdits()
             animationCoordinator.isTodoBeingEdited = nil
             editController.onTodoDidEndEditing = nil
@@ -652,6 +653,7 @@ struct GoalPageView: View {
         if draggingTodoID != todoID {
             editController.commitPendingEdits()
             draggingTodoID = todoID
+            drawerState.isReorderingTodayTodo = true
         }
         dragTranslationY = translationY
 
@@ -764,6 +766,7 @@ struct GoalPageView: View {
     private func finishReorderDrag(undone: [GoalTodoItem]) {
         defer {
             draggingTodoID = nil
+            drawerState.isReorderingTodayTodo = false
             dragTranslationY = 0
             dragTargetIndex = nil
         }

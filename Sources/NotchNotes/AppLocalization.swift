@@ -824,6 +824,22 @@ struct AppStrings: Sendable {
         localized(zh: "新建笔记", en: "New Note", ko: "새 노트")
     }
 
+    var previousNoteMenu: String {
+        localized(zh: "上一篇笔记", en: "Previous Note", ko: "이전 노트")
+    }
+
+    var nextNoteMenu: String {
+        localized(zh: "下一篇笔记", en: "Next Note", ko: "다음 노트")
+    }
+
+    var noteSwitchShortcutHint: String {
+        localized(
+            zh: "双指左右滑或 ⌥⌘← / ⌥⌘→ 切换",
+            en: "Two-finger swipe or ⌥⌘← / ⌥⌘→ to switch",
+            ko: "두 손가락 좌우 스와이프 또는 ⌥⌘← / ⌥⌘→ 전환"
+        )
+    }
+
     var showNotes: String {
         localized(zh: "显示笔记", en: "Show Notes", ko: "노트 보기")
     }

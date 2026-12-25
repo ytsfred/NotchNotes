@@ -96,7 +96,9 @@ extension NativeTextViewCoordinator {
             )
             self.wikiLinkMetadata = storageState.metadata
             if storageState.storage != self.lastSyncedText {
+                let sourceDocumentId = self.documentId
                 DispatchQueue.main.async {
+                    guard self.documentId == sourceDocumentId else { return }
                     self.lastSyncedText = storageState.storage
                     self.text = storageState.storage
                 }

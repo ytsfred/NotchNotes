@@ -124,6 +124,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         newItem.target = self
         appMenu.addItem(newItem)
 
+        let prevItem = NSMenuItem(
+            title: strings.previousNoteMenu,
+            action: #selector(previousNote),
+            keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        )
+        prevItem.keyEquivalentModifierMask = [.command, .option]
+        prevItem.target = self
+        appMenu.addItem(prevItem)
+
+        let nextItem = NSMenuItem(
+            title: strings.nextNoteMenu,
+            action: #selector(nextNote),
+            keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        )
+        nextItem.keyEquivalentModifierMask = [.command, .option]
+        nextItem.target = self
+        appMenu.addItem(nextItem)
+
         let showItem = NSMenuItem(title: strings.showNotes, action: #selector(showNotes), keyEquivalent: "")
         showItem.target = self
         appMenu.addItem(showItem)
@@ -606,6 +624,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func newNote() {
         panelController?.createNote()
+    }
+
+    @objc private func previousNote() {
+        panelController?.selectPreviousNotePage()
+    }
+
+    @objc private func nextNote() {
+        panelController?.selectNextNotePage()
     }
 
     @objc private func showNotes() {

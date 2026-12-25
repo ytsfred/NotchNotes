@@ -74,6 +74,24 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     // Skip spellcheck property setters when the state wouldn't change.
     var cachedSpellingDisabled: Bool?
 
+    /// Synchronously flushes any committed editor text that is still awaiting the async
+    /// `textDidChange` binding sync, so switching documents right after a keystroke never
+    /// drops the latest edit or leaks it onto the destination document.
+    @MainActor
+    public func flushPendingTextToBindingIfNeeded() {
+        guard let tv = textView, !tv.hasMarkedText(), !isWritingToolsActive else { return }
+        let storageState = WikiLinkService.makeStorageState(
+            from: tv.string,
+            existingMetadata: wikiLinkMetadata,
+            textStorage: tv.textStorage
+        )
+        wikiLinkMetadata = storageState.metadata
+        if storageState.storage != lastSyncedText {
+            lastSyncedText = storageState.storage
+            text = storageState.storage
+        }
+    }
+
     struct ParsedDocument {
         let tokens: [MarkdownToken]
         let codeTokens: [MarkdownToken]

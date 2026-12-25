@@ -327,6 +327,11 @@ final class EditorInteractionState: ObservableObject {
         textView?.hasMarkedText() == true
     }
 
+    func flushPendingTextIfNeeded() {
+        guard let textView, !textView.hasMarkedText() else { return }
+        (textView.delegate as? NativeTextViewCoordinator)?.flushPendingTextToBindingIfNeeded()
+    }
+
     @discardableResult
     func dismissFindBarIfVisible() -> Bool {
         guard let textView,
@@ -508,21 +513,25 @@ final class EditorInteractionState: ObservableObject {
     }
 
     private func focusEditor() {
-        guard let textView else {
+        guard let textView, let window = textView.window else {
             return
         }
 
-        pendingFocus = false
-        focusAttemptsRemaining = 0
-        if let window = textView.window {
-            if window.isVisible {
-                guard window.canBecomeKey else { return }
-                if !window.styleMask.contains(.nonactivatingPanel) { NSApp.activate(ignoringOtherApps: true) }
-                window.makeKeyAndOrderFront(nil)
+        if window.isVisible {
+            guard window.canBecomeKey else {
+                pendingFocus = false
+                focusAttemptsRemaining = 0
+                return
             }
-            if window.firstResponder !== textView {
-                window.makeFirstResponder(textView)
-            }
+            if !window.styleMask.contains(.nonactivatingPanel) { NSApp.activate(ignoringOtherApps: true) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        if window.firstResponder !== textView {
+            window.makeFirstResponder(textView)
+        }
+        if window.firstResponder === textView {
+            pendingFocus = false
+            focusAttemptsRemaining = 0
         }
     }
 
@@ -1200,23 +1209,28 @@ final class EditorInteractionState: ObservableObject {
     }
 
     private func retryFocus(searchingIn rootView: NSView?) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak rootView] in
-            guard let self, self.pendingFocus else { return }
-            self.refreshTextView(searchingIn: rootView)
+        let timer = Timer(timeInterval: 0.05, repeats: false) { [weak self, weak rootView] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.pendingFocus else { return }
+                self.refreshTextView(searchingIn: rootView)
 
-            if self.textView != nil {
-                self.focusEditor()
-                return
+                if self.textView != nil {
+                    self.focusEditor()
+                    if !self.pendingFocus {
+                        return
+                    }
+                }
+
+                self.focusAttemptsRemaining -= 1
+                guard self.focusAttemptsRemaining > 0 else {
+                    self.pendingFocus = false
+                    return
+                }
+
+                self.retryFocus(searchingIn: rootView)
             }
-
-            self.focusAttemptsRemaining -= 1
-            guard self.focusAttemptsRemaining > 0 else {
-                self.pendingFocus = false
-                return
-            }
-
-            self.retryFocus(searchingIn: rootView)
         }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func refreshTextView(searchingIn rootView: NSView?) {
@@ -1264,11 +1278,18 @@ struct EditorFocusBinder: NSViewRepresentable {
     }
 
     private func bind(from view: NSView) {
-        DispatchQueue.main.async {
-            let container = view.superview
-            let textView = container?.firstDescendant(ofType: NSTextView.self)
-                ?? view.firstAncestorDescendant(ofType: NSTextView.self)
-            state.bind(containerView: container, textView: textView)
+        let state = self.state
+        RunLoop.main.perform(inModes: [.common]) { [weak view] in
+            MainActor.assumeIsolated {
+                guard let view else { return }
+                let container = view.superview
+                let isMarkdownTextView: (NSTextView) -> Bool = {
+                    !($0 is GoalRowNSTextView) && !($0.delegate is NSTextField)
+                }
+                let textView = container?.firstDescendant(ofType: NSTextView.self, where: isMarkdownTextView)
+                    ?? view.firstAncestorDescendant(ofType: NSTextView.self, where: isMarkdownTextView)
+                state.bind(containerView: container, textView: textView)
+            }
         }
     }
 }
@@ -1291,11 +1312,14 @@ private extension NSView {
         return nil
     }
 
-    func firstAncestorDescendant<T: NSView>(ofType type: T.Type) -> T? {
+    func firstAncestorDescendant<T: NSView>(
+        ofType type: T.Type,
+        where predicate: (T) -> Bool = { _ in true }
+    ) -> T? {
         var current: NSView? = self
 
         while let view = current {
-            if let match = view.firstDescendant(ofType: type) {
+            if let match = view.firstDescendant(ofType: type, where: predicate) {
                 return match
             }
             current = view.superview

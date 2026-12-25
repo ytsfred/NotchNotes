@@ -295,6 +295,7 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
 
     var onInterceptMouseDown: ((NSEvent) -> Bool)?
     var onMouseEvent: ((NSEvent) -> Void)?
+    var onScrollWheel: ((NSEvent) -> Bool)?
     var onEscape: (() -> Bool)?
     var onNoteKey: ((NSEvent) -> Bool)?
     var allowsKeyActivation = false
@@ -308,6 +309,7 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
             return
         }
         if event.type == .leftMouseDown, onTriggerClick?(event) == true { return }
+        if event.type == .scrollWheel, onScrollWheel?(event) == true { return }
         if event.type == .keyDown, onNoteKey?(event) == true { return }
         if event.type == .keyDown, event.keyCode == 53 {
             let isComposingText = (firstResponder as? NSTextView)?.hasMarkedText() == true
@@ -848,6 +850,7 @@ final class NotchPanelController: NSObject {
     private var activationRetry: DispatchWorkItem?
     private var settingsCancellables = Set<AnyCancellable>()
     private var floatingAutoFitPending = false
+    private var autoGrowGeneration = 0
     private var pendingAutoGrowAllowShrink = true
     private var pendingAutoGrowEnsureCaret = false
     private var lastAutoGrowTimestamp: TimeInterval = 0
@@ -873,6 +876,7 @@ final class NotchPanelController: NSObject {
             if drawerState.isWindowDragging != isDragging { drawerState.isWindowDragging = isDragging }
         }
     }
+    private var noteSwipeStateMachine = NoteSwipeStateMachine()
     private var isTrackingBackgroundMove = false
     private(set) var notchSnapTargetDisplayID: CGDirectDisplayID?
     private(set) var rightEdgeDockTargetDisplayID: CGDirectDisplayID?
@@ -1615,6 +1619,7 @@ final class NotchPanelController: NSObject {
         pendingNotchToggle: (point: NSPoint, timestamp: TimeInterval)? = nil
     ) {
         guard isExpanded, !isModalPanelActive else { return }
+        resetNoteSwipeState()
         drawerState.highlightedNoteID = nil
         slashSession.dismiss()
         slashPopupController.hide()
@@ -2040,6 +2045,7 @@ final class NotchPanelController: NSObject {
         clearNotchSnapHint()
         clearRightEdgeDockHint()
         dragSession = nil
+        resetNoteSwipeState()
         isTrackingBackgroundMove = false
         cancelPendingDrawerWindowAnimations()
 
@@ -2299,6 +2305,7 @@ final class NotchPanelController: NSObject {
         drawerState.cancelTodayAnimationsIfNeeded()
         drawerState.isShowingCompletedTodayList = false
         goalStore.flush()
+        resetNoteSwipeState()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
@@ -2802,6 +2809,8 @@ final class NotchPanelController: NSObject {
         activeMenuTrackingCount > 0
             || isModalPanelActive
             || dragSession != nil
+            || noteSwipeStateMachine.isHorizontallyLocked
+            || drawerState.noteSwipe.isInteracting
             || isDrawerActivated
             || editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: startsEventMonitoring)
             || editorInteractionState.isDraggingSelection
@@ -3064,6 +3073,7 @@ final class NotchPanelController: NSObject {
         notchSnapTargetDisplayID = nil
         drawerState.isNotchSnapTargeted = false
         dragSession = nil
+        resetNoteSwipeState()
         isTrackingBackgroundMove = false
         drawerPanel.isDraggingFloatingWindow = false
         activeExpandedDisplayID = resolvedDisplayID
@@ -3105,6 +3115,7 @@ final class NotchPanelController: NSObject {
         targetFrame: NSRect,
         targetLayout: NotchLayout
     ) {
+        resetNoteSwipeState()
         drawerState.highlightedNoteID = nil
         pendingOpeningClick = nil
         fullScreenSource = nil
@@ -3260,7 +3271,8 @@ final class NotchPanelController: NSObject {
         ensureCaretVisible: Bool,
         shrinkOnly: Bool = false
     ) {
-        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil,
+              !noteSwipeStateMachine.isHorizontallyLocked, !drawerState.noteSwipe.isInteracting else { return }
 
         let current = currentDrawerFrame
         let display = resolvedDisplayMetricsForPanel()
@@ -3538,7 +3550,8 @@ final class NotchPanelController: NSObject {
     }
 
     private func scheduleAutoGrow(allowShrink: Bool, ensureCaretVisible: Bool) {
-        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil,
+              !noteSwipeStateMachine.isHorizontallyLocked, !drawerState.noteSwipe.isInteracting else { return }
         if ensureCaretVisible {
             pendingAutoGrowEnsureCaret = true
         }
@@ -3547,6 +3560,7 @@ final class NotchPanelController: NSObject {
         }
         guard !floatingAutoFitPending else { return }
         floatingAutoFitPending = true
+        let generation = autoGrowGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.floatingAutoFitPending = false
@@ -3554,6 +3568,7 @@ final class NotchPanelController: NSObject {
             let shouldEnsureCaret = self.pendingAutoGrowEnsureCaret
             self.pendingAutoGrowAllowShrink = true
             self.pendingAutoGrowEnsureCaret = false
+            guard self.autoGrowGeneration == generation else { return }
             self.updateAutoGrowHeight(
                 allowShrink: shouldAllowShrink,
                 animated: shouldAllowShrink,
@@ -3654,6 +3669,7 @@ final class NotchPanelController: NSObject {
             floatingWidth = clampedWidth
         }
         if heightChanged {
+            autoGrowGeneration &+= 1
             manualFloatingBaselineHeight = clampedHeight
             hasManualFloatingHeight = true
             drawerState.hasManualFloatingHeight = true
@@ -3722,6 +3738,7 @@ final class NotchPanelController: NSObject {
             return
         }
         dragSession = nil
+        resetNoteSwipeState()
         isTrackingBackgroundMove = false
         clearNotchSnapHint()
         clearRightEdgeDockHint()
@@ -3829,11 +3846,168 @@ final class NotchPanelController: NSObject {
         return isExpanded
     }
 
+    var isPanelVisibleForNoteSwitching: Bool {
+        isExpanded && !isModalPanelActive && (!isRightEdgeDocked || isRightEdgeRevealed)
+    }
+
+    var hasActiveIMEComposition: Bool {
+        if editorInteractionState.hasMarkedText() {
+            return true
+        }
+        if let responderTextView = drawerPanel.firstResponder as? NSTextView,
+           responderTextView.hasMarkedText() {
+            return true
+        }
+        return false
+    }
+
+    var currentNotebookPageIndex: Int {
+        NotebookPage.currentIndex(
+            isShowingGoalPage: drawerState.isShowingGoalPage,
+            activeTabID: store.activeTabID,
+            tabs: store.tabs
+        )
+    }
+
+    var currentNotebookPage: NotebookPage {
+        if drawerState.isShowingGoalPage {
+            return .goal
+        }
+        return .note(store.activeTabID)
+    }
+
+    private func resetNoteSwipeState() {
+        noteSwipeStateMachine.reset()
+        drawerState.noteSwipe.resetImmediately()
+    }
+
+    @discardableResult
+    func selectPreviousNotePage() -> Bool {
+        guard isPanelVisibleForNoteSwitching, !hasActiveIMEComposition else { return false }
+        resetNoteSwipeState()
+        return switchNotePage(by: -1, focusAfterSwitch: true)
+    }
+
+    @discardableResult
+    func selectNextNotePage() -> Bool {
+        guard isPanelVisibleForNoteSwitching, !hasActiveIMEComposition else { return false }
+        resetNoteSwipeState()
+        return switchNotePage(by: 1, focusAfterSwitch: true)
+    }
+
+    @discardableResult
+    func switchNotePage(by delta: Int, focusAfterSwitch: Bool) -> Bool {
+        guard isPanelVisibleForNoteSwitching, !hasActiveIMEComposition, delta != 0 else { return false }
+        let currentIndex = currentNotebookPageIndex
+        guard let target = NotebookPage.neighbor(from: currentIndex, delta: delta, tabs: store.tabs) else {
+            return false
+        }
+        slashSession.reset()
+        slashPopupController.hide()
+        switch target {
+        case .goal:
+            drawerState.showGoalPage(store: store, editor: editorInteractionState)
+        case .note(let id):
+            drawerState.selectNote(id, store: store, editor: editorInteractionState)
+            if focusAfterSwitch {
+                editorInteractionState.requestFocus(searchingIn: hostingView)
+            }
+        }
+        return true
+    }
+
+    func handleDrawerScrollWheel(_ event: NSEvent) -> Bool {
+        guard isPanelVisibleForNoteSwitching else {
+            resetNoteSwipeState()
+            return false
+        }
+        if isRightEdgeDocked && rightEdgeMotion.phase != .revealed {
+            resetNoteSwipeState()
+            return false
+        }
+
+        let canStartNewGesture = !isModalPanelActive
+            && dragSession == nil
+            && !drawerPanel.isUserLiveResizing
+            && (pressedMouseButtonsProvider() & 1 == 0)
+            && !drawerState.isReorderingTodayTodo
+            && drawerState.highlightedNoteID == nil
+            && !slashSession.isPresented
+            && !hasActiveIMEComposition
+
+        let currentIndex = currentNotebookPageIndex
+        let pageCount = 1 + store.tabs.count
+        let hasPrevious = currentIndex > 0
+        let hasNext = currentIndex < pageCount - 1
+        let pageWidth = max(currentDrawerFrame.width, 240)
+        let reduceMotion = reduceMotionProvider()
+        let location = event.locationInWindow
+
+        let action = noteSwipeStateMachine.handle(
+            NoteScrollEventInput(event: event),
+            pageWidth: pageWidth,
+            hasPrevious: hasPrevious,
+            hasNext: hasNext,
+            reduceMotion: reduceMotion,
+            canStartNewGesture: canStartNewGesture
+        ) { [weak self] deltaX in
+            guard let self else { return false }
+            return HorizontalScrollProbe.canScrollHorizontally(
+                at: location,
+                in: self.drawerPanel.contentView,
+                deltaX: deltaX
+            )
+        }
+
+        switch action {
+        case .passThrough:
+            return false
+        case .consumeNoOp:
+            return true
+        case .updateOffset(let offset):
+            cancelCollapse()
+            cancelEdgeCollapse()
+            drawerState.noteSwipe.updateInteractiveOffset(offset)
+            return true
+        case .cancelToZero:
+            drawerState.noteSwipe.animateCancelToZero(reduceMotion: reduceMotion)
+            return true
+        case let .commit(direction, releaseOffset):
+            let outgoing = currentNotebookPage
+            let shouldFocus = drawerPanel.isKeyWindow
+            if switchNotePage(by: direction, focusAfterSwitch: shouldFocus) {
+                drawerState.noteSwipe.animateCommitTransition(
+                    outgoingPage: outgoing,
+                    direction: direction,
+                    releaseOffset: releaseOffset,
+                    pageWidth: pageWidth,
+                    reduceMotion: reduceMotion
+                )
+            } else {
+                drawerState.noteSwipe.animateCancelToZero(reduceMotion: reduceMotion)
+            }
+            return true
+        }
+    }
+
     func handleNoteKey(code: UInt16, characters: String, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard isExpanded, !isModalPanelActive, !editorInteractionState.hasMarkedText() else { return false }
+        guard isPanelVisibleForNoteSwitching else { return false }
         let flags = modifiers.intersection([.option, .control, .command, .shift])
+
+        // ⌥⌘← / ⌥⌘→: flip to previous / next page (including Today page at index 0).
+        // Keep ⌘← / ⌘→ untouched for line-start/line-end navigation. While composing with an IME,
+        // consume the shortcut without switching so marked text is never lost or mis-committed.
+        if flags == [.option, .command], (code == 123 || code == 124) {
+            guard !hasActiveIMEComposition else { return true }
+            resetNoteSwipeState()
+            _ = switchNotePage(by: code == 123 ? -1 : 1, focusAfterSwitch: true)
+            return true
+        }
+
+        guard !hasActiveIMEComposition else { return false }
         if flags == .command, let number = Int(characters), (1...9).contains(number),
            store.tabs.indices.contains(number - 1) {
+            resetNoteSwipeState()
             drawerState.selectNote(store.tabs[number - 1].id, store: store, editor: editorInteractionState)
             return true
         }
@@ -4406,6 +4580,7 @@ final class NotchPanelController: NSObject {
         drawerPanel.contentView = editor
         slashPopupController.attach(to: drawerPanel)
         old.onMouseEvent = nil
+        old.onScrollWheel = nil
         old.onEscape = nil
         old.onNoteKey = nil
         old.onUserResize = nil
@@ -4576,6 +4751,9 @@ final class NotchPanelController: NSObject {
         hotPanel.onEscape = { [weak self] in
             self?.collapse(animated: true, returnFocus: true)
             return true
+        }
+        drawerPanel.onScrollWheel = { [weak self] event in
+            self?.handleDrawerScrollWheel(event) ?? false
         }
         drawerPanel.onNoteKey = { [weak self] event in
             self?.handleNoteKey(code: event.keyCode, characters: event.charactersIgnoringModifiers ?? "",
@@ -5345,6 +5523,7 @@ final class NotchPanelController: NSObject {
             self.collapseTask = nil
             guard self.activeMenuTrackingCount == 0, !self.isModalPanelActive, !self.isPinned else { return }
             guard !self.isDrawerActivated else { return }
+            guard !self.noteSwipeStateMachine.isHorizontallyLocked, !self.drawerState.noteSwipe.isInteracting else { return }
             guard !self.editorInteractionState.isDraggingSelection else { return }
             guard !self.workspaceState.isDraggingShelfItem else { return }
             guard !self.isPointInExpandedStayRegion(self.pointerLocationProvider()) else { return }

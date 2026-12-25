@@ -238,7 +238,9 @@ final class DrawerState: ObservableObject {
         highlightedNoteID = nil
         isShowingCompletedTodayList = false
         guard !isShowingGoalPage else { return }
-        if !editor.hasMarkedText(), let range = editor.currentSelectionRange() {
+        guard !editor.hasMarkedText() else { return }
+        editor.flushPendingTextIfNeeded()
+        if let range = editor.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
         isShowingGoalPage = true
@@ -253,8 +255,11 @@ final class DrawerState: ObservableObject {
         if !wasShowingGoal && (store.activeTabID == id || editor.hasMarkedText()) {
             return
         }
-        if !wasShowingGoal, let range = editor.currentSelectionRange() {
-            store.updateSelection(for: store.activeTabID, range: range)
+        if !wasShowingGoal {
+            editor.flushPendingTextIfNeeded()
+            if let range = editor.currentSelectionRange() {
+                store.updateSelection(for: store.activeTabID, range: range)
+            }
         }
         isShowingGoalPage = false
         todayAnimationCoordinator.cancelAllAnimations()
@@ -278,7 +283,9 @@ final class DrawerState: ObservableObject {
     @Published var isRightEdgeRevealed = false
     @Published var isRightEdgeDockTargeted = false
     @Published var isWindowDragging = false
+    var isReorderingTodayTodo = false
     let dotsHover = NoteDotsHoverState()
+    let noteSwipe = NoteSwipePresentationState()
 }
 
 struct NotebookView: View {
@@ -977,30 +984,19 @@ struct MarkdownEditorPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if drawerState.isShowingGoalPage {
-                GoalPageView(
-                    goalStore: goalStore,
-                    settingsStore: settingsStore,
-                    drawerState: drawerState,
-                    size: CGSize(width: size.width, height: editorHeight)
-                )
-                .frame(width: size.width, height: editorHeight)
-                .zIndex(1)
-            } else {
-                MarkdownNoteEditor(
-                    store: store,
-                    imageStore: imageStore,
-                    editorInteractionState: editorInteractionState,
-                    slashSession: slashSession,
-                    language: settingsStore.language,
-                    theme: settingsStore.theme,
-                    fontStyle: settingsStore.editorFontStyle,
-                    editorSize: CGSize(width: size.width, height: editorHeight),
-                    verticalInset: NoteTextInsets.vertical(isPinned: drawerState.isPinned)
-                )
-                .frame(width: size.width, height: editorHeight)
-                .zIndex(1)
-            }
+            NoteSwipePageStage(
+                store: store,
+                goalStore: goalStore,
+                settingsStore: settingsStore,
+                imageStore: imageStore,
+                drawerState: drawerState,
+                swipeState: drawerState.noteSwipe,
+                editorInteractionState: editorInteractionState,
+                slashSession: slashSession,
+                size: CGSize(width: size.width, height: editorHeight)
+            )
+            .frame(width: size.width, height: editorHeight)
+            .zIndex(1)
 
             Rectangle()
                 .fill(palette.dividerColor)
@@ -1028,6 +1024,210 @@ struct MarkdownEditorPanel: View {
             size.height - toolbarHeight - separatorHeight,
             NotebookContentLayoutMetrics.minimumTextEditorHeight
         )
+    }
+}
+
+private struct NoteSwipePageStage: View {
+    @ObservedObject var store: NoteStore
+    @ObservedObject var goalStore: GoalStore
+    @ObservedObject var settingsStore: AppSettingsStore
+    let imageStore: LocalImageStore
+    @ObservedObject var drawerState: DrawerState
+    @ObservedObject var swipeState: NoteSwipePresentationState
+    let editorInteractionState: EditorInteractionState
+    @ObservedObject var slashSession: SlashCommandSession
+    let size: CGSize
+
+    @Environment(\.notchPalette) private var palette
+
+    private var stride: CGFloat {
+        size.width + NoteSwipePresentationState.pageGap
+    }
+
+    private var currentIndex: Int {
+        NotebookPage.currentIndex(
+            isShowingGoalPage: drawerState.isShowingGoalPage,
+            activeTabID: store.activeTabID,
+            tabs: store.tabs
+        )
+    }
+
+    private var adjacentPreview: (page: NotebookPage, xOffset: CGFloat)? {
+        let offset = swipeState.visualOffset
+        guard abs(offset) > 0.5 else { return nil }
+        if let outgoing = swipeState.outgoingPageForSettle, swipeState.settleDirection != 0 {
+            let x = swipeState.settleDirection > 0 ? (offset - stride) : (offset + stride)
+            return (outgoing, x)
+        }
+        if offset < -0.5,
+           let next = NotebookPage.neighbor(from: currentIndex, delta: 1, tabs: store.tabs) {
+            return (next, offset + stride)
+        }
+        if offset > 0.5,
+           let previous = NotebookPage.neighbor(from: currentIndex, delta: -1, tabs: store.tabs) {
+            return (previous, offset - stride)
+        }
+        return nil
+    }
+
+    var body: some View {
+        let offset = swipeState.visualOffset
+        ZStack(alignment: .topLeading) {
+            if let preview = adjacentPreview {
+                NoteSwipeAdjacentPreview(
+                    page: preview.page,
+                    store: store,
+                    goalStore: goalStore,
+                    settingsStore: settingsStore,
+                    size: size,
+                    isPinned: drawerState.isPinned
+                )
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                .clipped()
+                .overlay(alignment: preview.xOffset > offset ? .leading : .trailing) {
+                    Rectangle()
+                        .fill(palette.dividerColor)
+                        .frame(width: 1)
+                }
+                .offset(x: preview.xOffset)
+                .animation(nil, value: preview.xOffset)
+                .allowsHitTesting(false)
+            }
+
+            Group {
+                if drawerState.isShowingGoalPage {
+                    GoalPageView(
+                        goalStore: goalStore,
+                        settingsStore: settingsStore,
+                        drawerState: drawerState,
+                        size: size
+                    )
+                } else {
+                    MarkdownNoteEditor(
+                        store: store,
+                        imageStore: imageStore,
+                        editorInteractionState: editorInteractionState,
+                        slashSession: slashSession,
+                        language: settingsStore.language,
+                        theme: settingsStore.theme,
+                        fontStyle: settingsStore.editorFontStyle,
+                        editorSize: size,
+                        verticalInset: NoteTextInsets.vertical(isPinned: drawerState.isPinned)
+                    )
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .offset(x: offset)
+            .animation(nil, value: offset)
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+}
+
+private struct NoteSwipeAdjacentPreview: View {
+    let page: NotebookPage
+    @ObservedObject var store: NoteStore
+    @ObservedObject var goalStore: GoalStore
+    @ObservedObject var settingsStore: AppSettingsStore
+    let size: CGSize
+    let isPinned: Bool
+
+    @Environment(\.notchPalette) private var palette
+
+    var body: some View {
+        switch page {
+        case .goal:
+            goalPreview
+        case .note(let id):
+            notePreview(id: id)
+        }
+    }
+
+    private var goalPreview: some View {
+        let metrics = TodayLayoutMetrics(size: size, hasDoneItems: goalStore.hasDoneTodos)
+        let undone = goalStore.undoneTodos
+        let heroFont = Font(EditorFontResolver.resolveGoalTitleNSFont(size: metrics.heroFontSize))
+        let restFont: Font = settingsStore.editorFontStyle == .handwritten
+            ? Font(EditorFontResolver.resolveGoalTitleNSFont(size: metrics.restFontSize))
+            : .system(size: max(14.5, metrics.restFontSize - 1.5))
+
+        return VStack(alignment: .leading, spacing: 0) {
+            if let hero = undone.first {
+                HStack(alignment: .top, spacing: metrics.heroGap) {
+                    Circle()
+                        .strokeBorder(palette.todayGold, lineWidth: 1.8)
+                        .frame(width: metrics.heroRingSize, height: metrics.heroRingSize)
+                        .padding(.top, metrics.heroRingTopOffset)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(hero.text)
+                            .font(heroFont)
+                            .foregroundStyle(palette.todayHeroText)
+                            .lineLimit(3)
+                        GoalUnderlineShape()
+                            .stroke(palette.todayGold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                            .frame(width: min(160, metrics.heroTextWidth(for: size.width)), height: 10)
+                    }
+                }
+                VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
+                    ForEach(undone.dropFirst().prefix(5)) { item in
+                        HStack(alignment: .top, spacing: metrics.restGap) {
+                            Circle()
+                                .strokeBorder(palette.todayRingMuted, lineWidth: 1.5)
+                                .frame(width: metrics.restRingSize, height: metrics.restRingSize)
+                                .padding(.top, 2)
+                            Text(item.text)
+                                .font(restFont)
+                                .foregroundStyle(palette.todaySecondaryText)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .padding(.top, metrics.restTopMargin)
+                .padding(.leading, metrics.restLeadingOffset)
+            } else if !goalStore.doneTodos.isEmpty {
+                VStack(spacing: 4) {
+                    Text(settingsStore.strings.todayAllDoneTitle)
+                        .font(EditorFontResolver.resolveGoalTitleSwiftUIFont(size: 25))
+                        .foregroundStyle(palette.todaySecondaryText)
+                    TodayAllDoneUnderlineShape()
+                        .stroke(palette.todayGold, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                        .frame(width: 120, height: 12)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else {
+                Text(settingsStore.strings.todayAddFirstPlaceholder)
+                    .font(restFont)
+                    .foregroundStyle(palette.todayFaintText)
+                    .padding(.leading, metrics.restLeadingOffset + metrics.restRingSize + metrics.restGap)
+            }
+        }
+        .padding(.horizontal, metrics.horizontalPadding)
+        .padding(.top, metrics.topPadding)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func notePreview(id: UUID) -> some View {
+        let rawText = store.tabs.first(where: { $0.id == id })?.text ?? ""
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedFont = EditorFontResolver.resolve(style: settingsStore.editorFontStyle)
+        let verticalInset = NoteTextInsets.vertical(isPinned: isPinned)
+
+        return Group {
+            if trimmed.isEmpty {
+                Text(settingsStore.strings.startTypingPlaceholder)
+                    .font(resolvedFont.swiftUIFont(size: resolvedFont.isHandwrittenActive ? resolvedFont.fontSize : 14.5))
+                    .foregroundStyle(palette.placeholderText)
+            } else {
+                Text(String(rawText.prefix(600)))
+                    .font(resolvedFont.swiftUIFont(size: resolvedFont.fontSize))
+                    .foregroundStyle(Color(nsColor: settingsStore.theme.editorTheme.bodyText))
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, NoteTextInsets.horizontal)
+        .padding(.vertical, verticalInset)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
 }
 
@@ -1257,33 +1457,54 @@ private extension NotebookView {
                 .contentShape(Rectangle())
                 .onTapGesture { drawerState.highlightedNoteID = nil }
 
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-                    VStack(spacing: 0) {
-                        goalListRow(height: rowHeight)
-                            .id(GoalPageConstants.dotID)
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        VStack(spacing: 0) {
+                            goalListRow(height: rowHeight)
+                                .id(GoalPageConstants.dotID)
 
-                        Rectangle().fill(palette.dividerColor).frame(height: 1)
-                            .padding(.vertical, 4).padding(.horizontal, 8)
+                            Rectangle().fill(palette.dividerColor).frame(height: 1)
+                                .padding(.vertical, 4).padding(.horizontal, 8)
 
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-                            if index > 0 && tabs[index - 1].isPinned && !tab.isPinned {
-                                Rectangle().fill(palette.dividerColor).frame(height: 1)
-                                    .padding(.vertical, 4).padding(.horizontal, 8)
+                            ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                                if index > 0 && tabs[index - 1].isPinned && !tab.isPinned {
+                                    Rectangle().fill(palette.dividerColor).frame(height: 1)
+                                        .padding(.vertical, 4).padding(.horizontal, 8)
+                                }
+                                noteRow(index: index, id: tab.id, pinned: tab.isPinned, height: rowHeight)
+                                    .id(tab.id)
                             }
-                            noteRow(index: index, id: tab.id, pinned: tab.isPinned, height: rowHeight)
-                                .id(tab.id)
                         }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onAppear { proxy.scrollTo(drawerState.isShowingGoalPage ? GoalPageConstants.dotID : store.activeTabID) }
+                    .onChange(of: drawerState.highlightedNoteID) { _, id in
+                        if let id { proxy.scrollTo(id) }
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .onAppear { proxy.scrollTo(drawerState.isShowingGoalPage ? GoalPageConstants.dotID : store.activeTabID) }
-                .onChange(of: drawerState.highlightedNoteID) { _, id in
-                    if let id { proxy.scrollTo(id) }
-                }
+                .frame(height: height)
+
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(height: 1)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 2)
+
+                Text(settingsStore.strings.noteSwitchShortcutHint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.listSecondaryText)
+                    .opacity(palette.listSecondaryOpacity)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 5)
+                    .padding(.bottom, 2)
             }
             .padding(6)
-            .frame(height: height)
+            .frame(maxHeight: max(height, size.height - top - 8))
+            .fixedSize(horizontal: false, vertical: true)
             .background(palette.popoverFill)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.popoverStroke))
