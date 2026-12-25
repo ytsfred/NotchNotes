@@ -30,7 +30,9 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
     var onUserResize: ((NSSize) -> Void)?
     var onWindowDidMove: (() -> Void)?
     var onWindowWillClose: (() -> Void)?
+    #if DEBUG
     var onSetFrameForTesting: ((NSRect) -> Void)?
+    #endif
 
     override var minSize: NSSize {
         get {
@@ -128,7 +130,7 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = duration
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                animator().setFrame(frame, display: true)
+                (self as NSWindow).animator().setFrame(frame, display: true)
             } completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.isProgrammaticResize = false
@@ -153,17 +155,25 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
         return notchFrame ?? super.constrainFrameRect(frameRect, to: screen)
     }
 
-    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+    // Must use Objective-C dynamic dispatch (`dynamic`): AppKit's `animator()` returns an
+    // `_NSObjectAnimator` proxy (`NSProxy`), not a `NotchPanel`, even though Swift types it as `Self`.
+    // Without `dynamic`, Release whole-module optimization on this `final` class devirtualizes and
+    // inlines `setFrame`, reading `NotchPanel` ivars directly from the proxy's memory and crashing.
+    override dynamic func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        #if DEBUG
         onSetFrameForTesting?(frameRect)
+        #endif
         super.setFrame(clampedFrameIfPinned(frameRect), display: flag)
     }
 
-    override func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
+    override dynamic func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
+        #if DEBUG
         onSetFrameForTesting?(frameRect)
+        #endif
         super.setFrame(clampedFrameIfPinned(frameRect), display: displayFlag, animate: animateFlag)
     }
 
-    override func setContentSize(_ size: NSSize) {
+    override dynamic func setContentSize(_ size: NSSize) {
         if isPinnedFloating {
             super.setContentSize(Self.clampedFloatingSize(size, minSize: effectivePinnedMinSize, maxSize: effectivePinnedMaxSize))
         } else {
@@ -1581,7 +1591,7 @@ final class NotchPanelController: NSObject {
                     NSAnimationContext.runAnimationGroup { context in
                         context.duration = 0.20
                         context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                        drawerPanel.animator().setFrame(notchTarget, display: true)
+                        (drawerPanel as NSWindow).animator().setFrame(notchTarget, display: true)
                     } completionHandler: { [weak self] in
                         Task { @MainActor [weak self] in
                             guard let self, self.isExpanded, !self.isPinned else { return }
@@ -2148,7 +2158,7 @@ final class NotchPanelController: NSObject {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0
             context.allowsImplicitAnimation = false
-            drawerPanel.animator().alphaValue = 1
+            (drawerPanel as NSWindow).animator().alphaValue = 1
         }
         drawerPanel.alphaValue = 1
     }
@@ -3223,8 +3233,9 @@ final class NotchPanelController: NSObject {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                drawerPanel.animator().setFrame(notchRect, display: true)
-                drawerPanel.animator().alphaValue = 0
+                let windowAnimator = (drawerPanel as NSWindow).animator()
+                windowAnimator.setFrame(notchRect, display: true)
+                windowAnimator.alphaValue = 0
             } completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.presentationGeneration == generation else { return }
@@ -3573,7 +3584,7 @@ final class NotchPanelController: NSObject {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = duration
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                drawerPanel.animator().setFrame(frame, display: true)
+                (drawerPanel as NSWindow).animator().setFrame(frame, display: true)
             } completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.drawerPanel.isProgrammaticResize = false
