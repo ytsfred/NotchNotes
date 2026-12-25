@@ -1474,12 +1474,13 @@ private final class PinnedPaperCanvasView: NSView {
     private var noticeHostingView: NSHostingView<AnyView>?
     private var noticeHideTask: DispatchWorkItem?
     private var trackingArea: NSTrackingArea?
-    private var isDraggingPaper = false
-    private var dragStartScreenPoint: NSPoint = .zero
-    private var dragStartWindowOrigin: NSPoint = .zero
+    private(set) var isDraggingPaper = false
 
     var onCloseRequested: (() -> Void)?
     var onDragFinished: ((NSPoint) -> Void)?
+    var performDragHandler: (NSWindow, NSEvent) -> Void = { window, event in
+        window.performDrag(with: event)
+    }
 
     init(
         paper: PinnedPaper,
@@ -1494,6 +1495,7 @@ private final class PinnedPaperCanvasView: NSView {
         )
         super.init(frame: NSRect(origin: .zero, size: totalSize))
         wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.masksToBounds = false
 
@@ -1504,12 +1506,22 @@ private final class PinnedPaperCanvasView: NSView {
             height: paperSize.height
         )
         paperContainer.wantsLayer = true
+        paperContainer.layerContentsRedrawPolicy = .onSetNeedsDisplay
         paperContainer.layer?.backgroundColor = NSColor.clear.cgColor
         paperContainer.layer?.masksToBounds = false
         paperContainer.layer?.shadowColor = NSColor(hex: 0x281E0F).cgColor
         paperContainer.layer?.shadowOpacity = 0.24
         paperContainer.layer?.shadowRadius = 12
         paperContainer.layer?.shadowOffset = CGSize(width: 0, height: 8)
+        let paperBounds = CGRect(origin: .zero, size: paperSize)
+        if paper.style.hasZigzagEdges && fullPaperHeight <= paperSize.height + 1 {
+            paperContainer.layer?.shadowPath = ReceiptZigzagShape().path(in: paperBounds).cgPath
+        } else if paper.style.cornerRadius > 0 {
+            let r = min(paper.style.cornerRadius, min(paperSize.width, paperSize.height) / 2)
+            paperContainer.layer?.shadowPath = CGPath(roundedRect: paperBounds, cornerWidth: r, cornerHeight: r, transform: nil)
+        } else {
+            paperContainer.layer?.shadowPath = CGPath(rect: paperBounds, transform: nil)
+        }
 
         let contentView = AnyView(
             PaperSheetView(snapshot: paper.snapshot, width: paperSize.width, imageResolver: imageResolver)
@@ -1564,6 +1576,10 @@ private final class PinnedPaperCanvasView: NSView {
         closeButton.layer?.shadowOpacity = 0.25
         closeButton.layer?.shadowRadius = 4
         closeButton.layer?.shadowOffset = CGSize(width: 0, height: 2)
+        closeButton.layer?.shadowPath = CGPath(
+            ellipseIn: CGRect(origin: .zero, size: CGSize(width: Self.closeButtonSize, height: Self.closeButtonSize)),
+            transform: nil
+        )
         closeButton.toolTip = closeTooltip
         closeButton.setAccessibilityLabel(closeTooltip)
         closeButton.target = self
@@ -1643,34 +1659,41 @@ private final class PinnedPaperCanvasView: NSView {
         }
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard let scale = window?.backingScaleFactor, scale > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = scale
+        paperContainer.layer?.contentsScale = scale
+        closeButton.layer?.contentsScale = scale
+        CATransaction.commit()
+    }
+
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         guard !closeButton.frame.contains(local) || closeButton.isHidden else { return }
         guard let window else { return }
         isDraggingPaper = true
-        dragStartScreenPoint = NSEvent.mouseLocation
-        dragStartWindowOrigin = window.frame.origin
+        let startOrigin = window.frame.origin
         window.orderFrontRegardless()
         NSCursor.closedHand.push()
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard isDraggingPaper, let window else { return }
-        let current = NSEvent.mouseLocation
-        let dx = current.x - dragStartScreenPoint.x
-        let dy = current.y - dragStartScreenPoint.y
-        window.setFrameOrigin(NSPoint(
-            x: round(dragStartWindowOrigin.x + dx),
-            y: round(dragStartWindowOrigin.y + dy)
-        ))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard isDraggingPaper else { return }
-        isDraggingPaper = false
-        NSCursor.pop()
-        if let origin = window?.frame.origin {
-            onDragFinished?(origin)
+        defer {
+            isDraggingPaper = false
+            NSCursor.pop()
+            if let trackingRect = trackingArea?.rect {
+                let mouseLocal = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                if !trackingRect.contains(mouseLocal) {
+                    setCloseButtonVisible(false)
+                }
+            }
+        }
+        // System WindowServer drag renders seamlessly across dual displays (even with
+        // separate Spaces enabled) and runs at native display refresh rate.
+        performDragHandler(window, event)
+        let finalOrigin = window.frame.origin
+        if abs(finalOrigin.x - startOrigin.x) > 0.5 || abs(finalOrigin.y - startOrigin.y) > 0.5 {
+            onDragFinished?(finalOrigin)
         }
     }
 
@@ -1765,6 +1788,16 @@ final class PinnedPaperManager {
     func setHoverCloseVisibleForTesting(id: UUID, visible: Bool) {
         guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return }
         canvas.setCloseButtonVisible(visible)
+    }
+
+    func setPerformDragHandlerForTesting(id: UUID, handler: @escaping (NSWindow, NSEvent) -> Void) {
+        guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return }
+        canvas.performDragHandler = handler
+    }
+
+    func hasShadowPathForTesting(id: UUID) -> Bool {
+        guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return false }
+        return canvas.paperContainer.layer?.shadowPath != nil
     }
 
     func restoreAll(in displays: [DisplayMetrics]) {
@@ -1910,6 +1943,9 @@ final class PinnedPaperManager {
         )
         for paper in store.papers {
             let panel = windows[paper.id]
+            if let canvas = panel?.contentView as? PinnedPaperCanvasView, canvas.isDraggingPaper {
+                continue
+            }
             let size = panel?.frame.size ?? defaultWindowSize
             let currentOrigin = panel?.frame.origin ?? paper.origin
             let clamped = PinnedPaperStore.clampedOrigin(currentOrigin, windowSize: size, in: displays)
@@ -1975,7 +2011,8 @@ final class PinnedPaperManager {
         panel.hidesOnDeactivate = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .ignoresCycle]
-        panel.isMovable = false
+        panel.isMovable = true
+        panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
         panel.contentView = canvas

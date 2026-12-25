@@ -164,7 +164,7 @@ struct NoteDotsTopBar: View {
         var closeList: () -> Void
         var addNote: () -> Void
         var menu: (Int) -> NSMenu?
-        var dragBegin: ((NSEvent) -> Void)?
+        var dragBegin: ((NSEvent) -> Bool)?
         var dragChange: ((NSEvent) -> Void)?
         var dragEnd: ((NSEvent) -> Void)?
         var doubleClickBlank: (() -> Void)?
@@ -200,7 +200,7 @@ struct NoteDotsTopBar: View {
         ZStack(alignment: .topLeading) {
             NoteTopBarRegion(
                 onDragBegin: { event in
-                    actions.dragBegin?(event)
+                    actions.dragBegin?(event) ?? false
                 },
                 onDragChange: { event in actions.dragChange?(event) },
                 onDragEnd: { event in actions.dragEnd?(event) },
@@ -346,7 +346,7 @@ struct NoteDotsTopBar: View {
 
 /// One AppKit region for the whole top bar: hover, click, drag and right-click.
 private struct NoteTopBarRegion: NSViewRepresentable {
-    var onDragBegin: (NSEvent) -> Void
+    var onDragBegin: (NSEvent) -> Bool
     var onDragChange: (NSEvent) -> Void
     var onDragEnd: (NSEvent) -> Void
     var onClick: (CGPoint) -> Void
@@ -425,7 +425,13 @@ private struct NoteTopBarRegion: NSViewRepresentable {
         override func mouseDragged(with event: NSEvent) {
             guard var tracker = press else { return }
             if tracker.move(to: screenPoint(event)), let downEvent {
-                region?.onDragBegin(downEvent)
+                if region?.onDragBegin(downEvent) == true {
+                    // System performDrag(with:) ran to completion and consumed mouseUp.
+                    press = nil
+                    self.downEvent = nil
+                    region?.onPressChange(false)
+                    return
+                }
             }
             press = tracker
             if tracker.isDragging { region?.onDragChange(event) }

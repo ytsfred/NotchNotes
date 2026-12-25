@@ -319,7 +319,7 @@ struct NotebookView: View {
     let layout: NotchLayout
     var onResetFloatingHeight: (() -> Void)? = nil
     var onShareNote: (() -> Void)? = nil
-    var onWindowDragBegin: ((NSEvent) -> Void)? = nil
+    var onWindowDragBegin: ((NSEvent) -> Bool)? = nil
     var onWindowDragChange: ((NSEvent) -> Void)? = nil
     var onWindowDragEnd: ((NSEvent) -> Void)? = nil
 
@@ -336,7 +336,7 @@ struct NotebookView: View {
         layout: NotchLayout,
         onResetFloatingHeight: (() -> Void)? = nil,
         onShareNote: (() -> Void)? = nil,
-        onWindowDragBegin: ((NSEvent) -> Void)? = nil,
+        onWindowDragBegin: ((NSEvent) -> Bool)? = nil,
         onWindowDragChange: ((NSEvent) -> Void)? = nil,
         onWindowDragEnd: ((NSEvent) -> Void)? = nil
     ) {

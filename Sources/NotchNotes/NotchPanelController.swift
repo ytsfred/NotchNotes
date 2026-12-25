@@ -388,12 +388,24 @@ final class EdgeSlideContainerView: NSView {
         slideContentView.layer?.animation(forKey: Self.peelSnapBackAnimationKey) != nil
     }
 
-    func configureEdgeInsets(leading: CGFloat, vertical: CGFloat) {
+    func configureEdgeInsets(leading: CGFloat, vertical: CGFloat, layoutImmediately: Bool = true) {
         guard leadingShadowInset != leading || verticalShadowInset != vertical else { return }
         leadingShadowInset = leading
         verticalShadowInset = vertical
         needsLayout = true
-        layoutSubtreeIfNeeded()
+        if layoutImmediately {
+            layoutSubtreeIfNeeded()
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard let scale = window?.backingScaleFactor, scale > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsScale = scale
+        slideContentView.layer?.contentsScale = scale
+        CATransaction.commit()
     }
 
     func applyEdgeShadow(enabled: Bool, isDark: Bool) {
@@ -869,13 +881,15 @@ final class NotchPanelController: NSObject {
         var isDetached: Bool
         var hasClearedNotchAfterDetach: Bool
         var maxDownwardPull: CGFloat
+        var drivenByTopBar: Bool = false
     }
     private var dragSession: WindowDragSession? {
         didSet {
-            let isDragging = dragSession != nil
-            if drawerState.isWindowDragging != isDragging { drawerState.isWindowDragging = isDragging }
+            syncWindowDraggingVisualState()
         }
     }
+    private var isNativeWindowDragging = false
+    var nativeWindowDragHandlerForTesting: ((NSWindow, NSEvent) -> Void)?
     private var noteSwipeStateMachine = NoteSwipeStateMachine()
     let notePageSnapshotCache = NotePageSnapshotCache()
     private var swipeDisplayLink: CADisplayLink?
@@ -891,7 +905,11 @@ final class NotchPanelController: NSObject {
     private var pendingAutoGrowAfterSwipe = false
     var usesManualSwipeClockForTesting = false
     var simulatesLiveHeightAnimationForTesting = false
-    private var isTrackingBackgroundMove = false
+    private var isTrackingBackgroundMove = false {
+        didSet {
+            syncWindowDraggingVisualState()
+        }
+    }
     private(set) var notchSnapTargetDisplayID: CGDirectDisplayID?
     private(set) var rightEdgeDockTargetDisplayID: CGDirectDisplayID?
     private(set) var dockedEdgeDisplayID: CGDirectDisplayID?
@@ -1633,9 +1651,69 @@ final class NotchPanelController: NSObject {
 
     // MARK: - Drag to Float & Snap Back to Notch
 
+    private func syncWindowDraggingVisualState() {
+        let isDragging = dragSession != nil || isNativeWindowDragging || isTrackingBackgroundMove
+        if drawerState.isWindowDragging != isDragging {
+            drawerState.isWindowDragging = isDragging
+        }
+    }
+
+    private func performNativeFloatingDrag(with event: NSEvent) -> Bool {
+        guard isExpanded, isPinned, !isRightEdgeDocked, !isModalPanelActive else { return false }
+        let handler: ((NSWindow, NSEvent) -> Void)?
+        if let testHandler = nativeWindowDragHandlerForTesting {
+            handler = testHandler
+        } else if startsEventMonitoring {
+            handler = { window, dragEvent in
+                window.performDrag(with: dragEvent)
+            }
+        } else {
+            handler = nil
+        }
+        guard let handler else { return false }
+
+        resetNoteSwipeState()
+        drawerState.highlightedNoteID = nil
+        slashSession.dismiss()
+        slashPopupController.hide()
+        isTrackingBackgroundMove = false
+        drawerPanel.allowsKeyActivation = true
+        if startsEventMonitoring {
+            drawerPanel.makeKeyAndOrderFront(nil)
+        }
+        isNativeWindowDragging = true
+        drawerPanel.isDraggingFloatingWindow = true
+        syncWindowDraggingVisualState()
+        syncNotchIdleMonitoring()
+        let startOrigin = drawerPanel.frame.origin
+
+        defer {
+            isNativeWindowDragging = false
+            drawerPanel.isDraggingFloatingWindow = false
+            syncWindowDraggingVisualState()
+            syncNotchIdleMonitoring()
+        }
+
+        // System WindowServer drag renders seamlessly across dual displays even with
+        // separate Spaces enabled and runs at native display refresh rate.
+        handler(drawerPanel, event)
+
+        // Safety fallback: if AppKit declined performDrag while the mouse button is still held,
+        // fall through to the single-source manual drag path instead of dropping the gesture.
+        if startsEventMonitoring && nativeWindowDragHandlerForTesting == nil
+            && (pressedMouseButtonsProvider() & 1 == 1)
+            && drawerPanel.frame.origin == startOrigin {
+            return false
+        }
+
+        finishFloatingDragSession(at: pointerLocationProvider(), animated: true)
+        return true
+    }
+
     func beginWindowDrag(
         at pointer: NSPoint,
-        pendingNotchToggle: (point: NSPoint, timestamp: TimeInterval)? = nil
+        pendingNotchToggle: (point: NSPoint, timestamp: TimeInterval)? = nil,
+        drivenByTopBar: Bool = false
     ) {
         guard isExpanded, !isModalPanelActive else { return }
         resetNoteSwipeState()
@@ -1662,7 +1740,8 @@ final class NotchPanelController: NSObject {
                 dragAnchorOffset: NSPoint(x: pointer.x - frame.origin.x, y: pointer.y - frame.origin.y),
                 isDetached: false,
                 hasClearedNotchAfterDetach: true,
-                maxDownwardPull: 0
+                maxDownwardPull: 0,
+                drivenByTopBar: drivenByTopBar
             )
             syncNotchIdleMonitoring()
             return
@@ -1681,7 +1760,8 @@ final class NotchPanelController: NSObject {
                 dragAnchorOffset: NSPoint(x: pointer.x - frame.origin.x, y: pointer.y - frame.origin.y),
                 isDetached: true,
                 hasClearedNotchAfterDetach: true,
-                maxDownwardPull: 0
+                maxDownwardPull: 0,
+                drivenByTopBar: drivenByTopBar
             )
         } else {
             dragSession = WindowDragSession(
@@ -1690,7 +1770,8 @@ final class NotchPanelController: NSObject {
                 dragAnchorOffset: .zero,
                 isDetached: false,
                 hasClearedNotchAfterDetach: false,
-                maxDownwardPull: 0
+                maxDownwardPull: 0,
+                drivenByTopBar: drivenByTopBar
             )
         }
         syncNotchIdleMonitoring()
@@ -1730,7 +1811,10 @@ final class NotchPanelController: NSObject {
                     panelSize: contentSize,
                     in: dockedDisplay
                 )
-                drawerPanel.setFrameOrigin(hostFrame.origin)
+                if abs(drawerPanel.frame.origin.x - hostFrame.origin.x) >= 0.25
+                    || abs(drawerPanel.frame.origin.y - hostFrame.origin.y) >= 0.25 {
+                    drawerPanel.setFrameOrigin(hostFrame.origin)
+                }
                 // Smooth leftward peel inside the 32pt left shadow inset up to the 24pt undock threshold
                 // so crossing 23pt -> 24pt transitions seamlessly with zero horizontal snap.
                 let pulledLeft = max(0, min(session.startPointer.x - pointer.x, NotchGeometry.edgeUndockPullThreshold))
@@ -1791,10 +1875,13 @@ final class NotchPanelController: NSObject {
         }
 
         let nextOrigin = NSPoint(
-            x: pointer.x - session.dragAnchorOffset.x,
-            y: pointer.y - session.dragAnchorOffset.y
+            x: round(pointer.x - session.dragAnchorOffset.x),
+            y: round(pointer.y - session.dragAnchorOffset.y)
         )
-        drawerPanel.setFrameOrigin(nextOrigin)
+        if abs(drawerPanel.frame.origin.x - nextOrigin.x) >= 0.25
+            || abs(drawerPanel.frame.origin.y - nextOrigin.y) >= 0.25 {
+            drawerPanel.setFrameOrigin(nextOrigin)
+        }
 
         let displays = currentDisplays()
         if let display = NotchGeometry.screenContaining(point: pointer, in: displays) {
@@ -1836,6 +1923,10 @@ final class NotchPanelController: NSObject {
             return
         }
 
+        finishFloatingDragSession(at: pointer, animated: animated)
+    }
+
+    private func finishFloatingDragSession(at pointer: NSPoint, animated: Bool) {
         if let snapDisplayID = notchSnapTargetDisplayID {
             clearRightEdgeDockHint()
             snapFloatingWindowBackToNotch(displayID: snapDisplayID, animated: animated)
@@ -1881,8 +1972,12 @@ final class NotchPanelController: NSObject {
         if let display = NotchGeometry.screenContaining(point: pointer, in: currentDisplays()) {
             activeExpandedDisplayID = display.displayID
         }
-        if startsEventMonitoring && (pressedMouseButtonsProvider() & 1 == 1) {
+        if isNativeWindowDragging {
+            updateDragDockHints(pointer: pointer, floatingFrame: drawerPanel.frame)
+        } else if startsEventMonitoring && (pressedMouseButtonsProvider() & 1 == 1) {
             isTrackingBackgroundMove = true
+            drawerPanel.isDraggingFloatingWindow = true
+            syncWindowDraggingVisualState()
             syncMousePollingState()
             updateDragDockHints(pointer: pointer, floatingFrame: drawerPanel.frame)
         }
@@ -1892,24 +1987,10 @@ final class NotchPanelController: NSObject {
     private func finishBackgroundMoveIfNeeded(animated: Bool = true) {
         guard isTrackingBackgroundMove else { return }
         isTrackingBackgroundMove = false
+        drawerPanel.isDraggingFloatingWindow = false
+        syncWindowDraggingVisualState()
         syncMousePollingState()
-        if let snapDisplayID = notchSnapTargetDisplayID {
-            clearRightEdgeDockHint()
-            snapFloatingWindowBackToNotch(displayID: snapDisplayID, animated: animated)
-        } else if let edgeDisplayID = rightEdgeDockTargetDisplayID {
-            clearNotchSnapHint()
-            let displays = currentDisplays()
-            let ratio = displays.first(where: { $0.displayID == edgeDisplayID })
-                .map { NotchGeometry.edgeDockedVerticalCenterRatio(for: drawerPanel.frame, in: $0) } ?? 0.5
-            dockFloatingWindowToRightEdge(
-                displayID: edgeDisplayID,
-                verticalCenterRatio: ratio,
-                animated: animated
-            )
-        } else {
-            clearNotchSnapHint()
-            clearRightEdgeDockHint()
-        }
+        finishFloatingDragSession(at: pointerLocationProvider(), animated: animated)
     }
 
     // MARK: - Right-Edge Docking & Full-Screen Auto-Hide
@@ -1942,8 +2023,10 @@ final class NotchPanelController: NSObject {
         )
         edgeHandlePanel.alphaValue = 1
         edgeHandleContainerView?.setHorizontalShift(0)
-        edgeHandlePanel.placeAtNotch(previewFrame)
-        if startsEventMonitoring {
+        if edgeHandlePanel.frame != previewFrame {
+            edgeHandlePanel.placeAtNotch(previewFrame)
+        }
+        if startsEventMonitoring && !edgeHandlePanel.isVisible {
             edgeHandlePanel.orderFrontRegardless()
         }
     }
@@ -2000,7 +2083,7 @@ final class NotchPanelController: NSObject {
         )
     }
 
-    private func restoreFreeFloatingPanelAttributes() {
+    private func restoreFreeFloatingPanelAttributes(layoutImmediately: Bool = true) {
         let minFloating = NSSize(width: Self.floatingMinWidth, height: Self.floatingMinHeight)
         let maxFloating = NSSize(width: Self.floatingMaxWidth, height: Self.floatingMaxManualHeight)
         drawerPanel.pinnedMinSize = minFloating
@@ -2023,7 +2106,7 @@ final class NotchPanelController: NSObject {
             .ignoresCycle,
             .canJoinAllSpaces
         ]
-        edgeSlideContainerView?.configureEdgeInsets(leading: 0, vertical: 0)
+        edgeSlideContainerView?.configureEdgeInsets(leading: 0, vertical: 0, layoutImmediately: layoutImmediately)
         edgeSlideContainerView?.applyEdgeShadow(enabled: false, isDark: settingsStore.theme == .dark)
         edgeSlideContainerView?.setTranslationX(0)
     }
@@ -2508,8 +2591,12 @@ final class NotchPanelController: NSObject {
         syncFullScreenRecoveryTimer()
         rightEdgeMotion.snapCollapsed()
         edgeHandlePanel.orderOut(nil)
-        restoreFreeFloatingPanelAttributes()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        restoreFreeFloatingPanelAttributes(layoutImmediately: false)
         applyProgrammaticFloatingFrame(resolvedContentFrame, animated: false)
+        edgeSlideContainerView?.layoutSubtreeIfNeeded()
+        CATransaction.commit()
         drawerState.isRightEdgeDocked = false
         drawerState.isRightEdgeRevealed = false
         drawerState.isExpanded = true
@@ -3058,8 +3145,10 @@ final class NotchPanelController: NSObject {
             drawerState.isNotchSnapTargeted = true
         }
         rebuildHotContent(layout: targetLayout, force: changedDisplay)
-        hotPanel.placeAtNotch(hintFrame)
-        if startsEventMonitoring {
+        if hotPanel.frame != hintFrame {
+            hotPanel.placeAtNotch(hintFrame)
+        }
+        if startsEventMonitoring && (!hotPanel.isVisible || changedDisplay) {
             hotPanel.orderFrontRegardless()
         }
     }
@@ -3291,7 +3380,8 @@ final class NotchPanelController: NSObject {
         shrinkOnly: Bool = false,
         bypassRapidSuppression: Bool = false
     ) {
-        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil,
+              !isNativeWindowDragging, !isTrackingBackgroundMove else { return }
         if isNoteSwipeActive {
             pendingAutoGrowAfterSwipe = true
             return
@@ -3572,7 +3662,8 @@ final class NotchPanelController: NSObject {
     }
 
     private func scheduleAutoGrow(allowShrink: Bool, ensureCaretVisible: Bool) {
-        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil,
+              !isNativeWindowDragging, !isTrackingBackgroundMove else { return }
         if isNoteSwipeActive {
             pendingAutoGrowAfterSwipe = true
             return
@@ -4319,6 +4410,8 @@ final class NotchPanelController: NSObject {
 
         let canStartNewGesture = !isModalPanelActive
             && dragSession == nil
+            && !isNativeWindowDragging
+            && !isTrackingBackgroundMove
             && !drawerPanel.isUserLiveResizing
             && (pressedMouseButtonsProvider() & 1 == 0)
             && !drawerState.isReorderingTodayTodo
@@ -4669,16 +4762,29 @@ final class NotchPanelController: NSObject {
                 self?.shareCurrentNote()
             },
             onWindowDragBegin: { [weak self] event in
-                guard let self else { return }
-                self.beginWindowDrag(at: self.screenLocation(for: event))
+                guard let self else { return false }
+                if self.performNativeFloatingDrag(with: event) {
+                    return true
+                }
+                let location = self.startsEventMonitoring
+                    ? self.pointerLocationProvider()
+                    : self.screenLocation(for: event)
+                self.beginWindowDrag(at: location, drivenByTopBar: true)
+                return false
             },
             onWindowDragChange: { [weak self] event in
                 guard let self else { return }
-                self.updateWindowDrag(to: self.screenLocation(for: event))
+                let location = self.startsEventMonitoring
+                    ? self.pointerLocationProvider()
+                    : self.screenLocation(for: event)
+                self.updateWindowDrag(to: location)
             },
             onWindowDragEnd: { [weak self] event in
                 guard let self else { return }
-                self.endWindowDrag(at: self.screenLocation(for: event))
+                let location = self.startsEventMonitoring
+                    ? self.pointerLocationProvider()
+                    : self.screenLocation(for: event)
+                self.endWindowDrag(at: location)
             }
         )
 
@@ -4778,7 +4884,7 @@ final class NotchPanelController: NSObject {
 
     // SwiftUI drop highlighting is presentation state, not a drag lifetime.
     private func shouldRunMousePollingTimer(triggerMode: TriggerMode? = nil) -> Bool {
-        guard startsEventMonitoring, !isRightEdgeDocked else { return false }
+        guard startsEventMonitoring, !isRightEdgeDocked, !isNativeWindowDragging else { return false }
         if isRevealedForFileDrag { return true }
         if isExpanded && !isPinned && fullScreenSource != nil && drawerPanel.isVisible { return true }
         if pendingOpeningClick?.confirmedAtNotch == false { return true }
@@ -5108,14 +5214,18 @@ final class NotchPanelController: NSObject {
                     self.beginWindowDrag(at: clickLocation, pendingNotchToggle: nil)
                 }
             case .leftMouseDragged:
-                let location = self.screenLocation(for: event)
-                if self.dragSession != nil {
+                let location = self.startsEventMonitoring
+                    ? self.pointerLocationProvider()
+                    : self.screenLocation(for: event)
+                if let session = self.dragSession, !session.drivenByTopBar {
                     self.updateWindowDrag(to: location)
                 }
                 self.noteFileDragMouseDragged(at: location)
             case .leftMouseUp:
-                let location = self.screenLocation(for: event)
-                if self.dragSession != nil {
+                let location = self.startsEventMonitoring
+                    ? self.pointerLocationProvider()
+                    : self.screenLocation(for: event)
+                if let session = self.dragSession, !session.drivenByTopBar {
                     self.endWindowDrag(at: location)
                 }
                 self.recoverTriggerPress(at: location, release: event.timestamp)
@@ -5171,14 +5281,18 @@ final class NotchPanelController: NSObject {
                 self.syncNotchIdleMonitoring()
                 self.drawerPanel.makeKeyAndOrderFront(nil)
             } else if event.type == .leftMouseDragged {
-                let location = self.screenLocation(for: event)
-                if self.dragSession != nil {
+                let location = self.startsEventMonitoring
+                    ? self.pointerLocationProvider()
+                    : self.screenLocation(for: event)
+                if let session = self.dragSession, !session.drivenByTopBar {
                     self.updateWindowDrag(to: location)
                 }
                 self.noteFileDragMouseDragged(at: location)
             } else if event.type == .leftMouseUp {
-                let location = self.screenLocation(for: event)
-                if self.dragSession != nil {
+                let location = self.startsEventMonitoring
+                    ? self.pointerLocationProvider()
+                    : self.screenLocation(for: event)
+                if let session = self.dragSession, !session.drivenByTopBar {
                     self.endWindowDrag(at: location)
                 }
                 self.finishBackgroundMoveIfNeeded()
@@ -5791,14 +5905,16 @@ final class NotchPanelController: NSObject {
         let now = uptimeProvider()
         let buttons = pressedMouseButtonsProvider()
         let leftButtonDown = (buttons & 1) == 1
-        if dragSession != nil {
-            if leftButtonDown {
-                updateWindowDrag(to: point)
-            } else {
-                endWindowDrag(at: point)
+        if !isNativeWindowDragging {
+            if dragSession != nil {
+                if leftButtonDown {
+                    updateWindowDrag(to: point)
+                } else {
+                    endWindowDrag(at: point)
+                }
+            } else if isTrackingBackgroundMove && !leftButtonDown {
+                finishBackgroundMoveIfNeeded()
             }
-        } else if isTrackingBackgroundMove && !leftButtonDown {
-            finishBackgroundMoveIfNeeded()
         }
         if !leftButtonDown {
             endFileDragTracking()
