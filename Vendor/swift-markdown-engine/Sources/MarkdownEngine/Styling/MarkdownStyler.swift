@@ -192,6 +192,17 @@ enum MarkdownStyler {
 
 extension MarkdownStyler {
 
+    static func intersectsScope(_ range: NSRange, scopedRanges: [NSRange]?) -> Bool {
+        guard let scopedRanges, !scopedRanges.isEmpty else { return true }
+        guard range.location != NSNotFound, range.length > 0 else { return false }
+        for scope in scopedRanges where scope.location != NSNotFound && scope.length > 0 {
+            if NSIntersectionRange(range, scope).length > 0 {
+                return true
+            }
+        }
+        return false
+    }
+
     static func appendSecondaryMarkers(
         for token: MarkdownToken,
         to attrs: inout [StyledRange],
@@ -514,16 +525,19 @@ extension MarkdownStyler {
 
     static func shrinkInactiveMarkers(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
+        let smallSize = ctx.configuration.markers.hiddenMarkerFontSize
+        let smallFont = NSFont(name: ctx.fontName, size: smallSize) ?? NSFont.systemFont(ofSize: smallSize)
         for (i, token) in ctx.tokens.enumerated() where !ctx.activeTokenIndices.contains(i) {
             if token.kind == .codeBlock || token.kind == .inlineCode || token.kind == .inlineLatex || token.kind == .imageEmbed {
+                continue
+            }
+            if !intersectsScope(token.range, scopedRanges: ctx.scopedRanges) {
                 continue
             }
             if token.kind != .strikethrough,
                MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) {
                 continue
             }
-            let smallSize = ctx.configuration.markers.hiddenMarkerFontSize
-            let smallFont = NSFont(name: ctx.fontName, size: smallSize) ?? NSFont.systemFont(ofSize: smallSize)
             if token.kind == .link && token.markerRanges.count >= 4 {
                 let openParen = token.markerRanges[2]
                 let closeParen = token.markerRanges[3]

@@ -540,6 +540,8 @@ enum PrintFeedPhase: Equatable, Sendable {
 /// - Under Reduce Motion, skips feed and fades directly into the settled pose.
 struct PrintFeedMotion: Equatable, Sendable {
     static let feedDuration: TimeInterval = 2.5
+    static let minAdaptiveFeedDuration: TimeInterval = 1.15
+    static let maxAdaptiveFeedDuration: TimeInterval = 2.15
     static let pauseBeforeTearDuration: TimeInterval = 0.18
     static let tearDuration: TimeInterval = 0.55
     static let settledDropY: CGFloat = 34
@@ -550,6 +552,7 @@ struct PrintFeedMotion: Equatable, Sendable {
     let paperHeight: CGFloat
     let reduceMotion: Bool
     let stepCount: Int
+    let effectiveFeedDuration: TimeInterval
 
     private(set) var phase: PrintFeedPhase = .idle
     private(set) var elapsedInPhase: TimeInterval = 0
@@ -563,11 +566,18 @@ struct PrintFeedMotion: Equatable, Sendable {
     /// Overall opacity (used when `reduceMotion == true`).
     private(set) var opacity: CGFloat = 1
 
-    init(paperHeight: CGFloat, reduceMotion: Bool = false) {
+    init(paperHeight: CGFloat, reduceMotion: Bool = false, adaptiveDuration: Bool = false) {
         self.paperHeight = max(paperHeight, 80)
         self.reduceMotion = reduceMotion
         let rawSteps = Int(((self.paperHeight + 6) / Self.linePitch).rounded())
         self.stepCount = min(max(rawSteps, 6), 18)
+        if adaptiveDuration {
+            let normalized = min(max((self.paperHeight - 120) / 320, 0), 1)
+            self.effectiveFeedDuration = Self.minAdaptiveFeedDuration
+                + (Self.maxAdaptiveFeedDuration - Self.minAdaptiveFeedDuration) * TimeInterval(normalized)
+        } else {
+            self.effectiveFeedDuration = Self.feedDuration
+        }
     }
 
     var isClippingTopEdge: Bool {
@@ -615,6 +625,17 @@ struct PrintFeedMotion: Equatable, Sendable {
         opacity = 1
     }
 
+    /// Immediately completes feed / pre-tear pause and jumps into `.tearing` so
+    /// Space or clicking the paper skips waiting while keeping the tear-off settle.
+    @discardableResult
+    mutating func fastForwardToTear() -> Bool {
+        guard phase == .feeding || phase == .pauseBeforeTear else { return false }
+        feedProgress = 1
+        phase = .tearing
+        elapsedInPhase = 0
+        return true
+    }
+
     /// Advances the animation by `rawDt` seconds. Returns `true` when it reaches `.settled`.
     @discardableResult
     mutating func step(dt rawDt: TimeInterval) -> Bool {
@@ -626,7 +647,7 @@ struct PrintFeedMotion: Equatable, Sendable {
 
         switch phase {
         case .feeding:
-            let t = min(elapsedInPhase / Self.feedDuration, 1.0)
+            let t = min(elapsedInPhase / max(effectiveFeedDuration, 0.01), 1.0)
             feedProgress = Self.lineByLineProgress(normalizedTime: t, steps: stepCount)
             tearDropY = 0
             rotationDegrees = 0

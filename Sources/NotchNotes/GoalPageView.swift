@@ -163,7 +163,6 @@ struct GoalPageView: View {
     @StateObject private var editController = TodayPageEditController()
     @State private var addRowDraft: String = ""
     @State private var lastHandledFocusRequestID = 0
-    @State private var isFooterHovered = false
     @State private var heroMeasuredWidth: CGFloat = 0
     @State private var heroRootFrame: CGRect = .zero
     @State private var listContentHeight: CGFloat = 0
@@ -868,7 +867,9 @@ struct GoalPageView: View {
     // MARK: - Bottom-Left Completed Count Toggle (Req 4)
 
     private func completedFooterButton(doneCount: Int, metrics: TodayLayoutMetrics) -> some View {
-        Button {
+        TodayCompletedFooterButton(
+            title: showingCompletedList ? strings.todayBackToTodos : strings.todayDoneCount(doneCount)
+        ) {
             editController.commitPendingEdits()
             drawerState.isShowingCompletedTodayList.toggle()
             if !drawerState.isShowingCompletedTodayList {
@@ -876,16 +877,6 @@ struct GoalPageView: View {
                     editController.focusAddRow(stealthCaret: true)
                 }
             }
-        } label: {
-            Text(showingCompletedList ? strings.todayBackToTodos : strings.todayDoneCount(doneCount))
-                .font(.system(size: 12.5))
-                .foregroundStyle(isFooterHovered ? palette.todayHeroText : palette.todayFaintText)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isFooterHovered = hovering
         }
         .padding(.leading, metrics.horizontalPadding + metrics.restLeadingOffset)
         .padding(.bottom, 8)
@@ -901,6 +892,28 @@ struct GoalPageView: View {
 }
 
 // MARK: - Shared Shapes & Glyphs
+
+private struct TodayCompletedFooterButton: View {
+    let title: String
+    let action: () -> Void
+
+    @Environment(\.notchPalette) private var palette
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12.5))
+                .foregroundStyle(isHovered ? palette.todayHeroText : palette.todayFaintText)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+}
 
 struct TodayCheckmarkGlyph: Shape {
     func path(in rect: CGRect) -> Path {
@@ -986,6 +999,9 @@ private struct TodayHeroRowView: View {
     @State private var isRowHovered = false
 
     private var effectiveUnderlineWidth: CGFloat {
+        if measuredTextWidth > 1 {
+            return min(max(measuredTextWidth + 2, 36), availableWidth)
+        }
         let fallback = ceil(
             (item.text as NSString).boundingRect(
                 with: NSSize(width: availableWidth, height: .greatestFiniteMagnitude),
@@ -993,8 +1009,7 @@ private struct TodayHeroRowView: View {
                 attributes: [.font: font]
             ).width
         )
-        let raw = measuredTextWidth > 1 ? measuredTextWidth : fallback
-        return min(max(raw + 2, 36), availableWidth)
+        return min(max(fallback + 2, 36), availableWidth)
     }
 
     var body: some View {
@@ -1531,6 +1546,11 @@ struct TodayEditableTextView: NSViewRepresentable {
         context.coordinator.textView = tv
         context.coordinator.savedText = text
         applyStyling(to: tv, text: text)
+        context.coordinator.lastAppliedFont = font
+        context.coordinator.lastAppliedLineHeight = lineHeight
+        context.coordinator.lastAppliedColor = textColor
+        context.coordinator.lastMeasuredWidth = availableWidth
+        context.coordinator.hasMeasuredOnce = true
         updateMetrics(for: tv)
 
         if role == .addRow {
@@ -1545,6 +1565,7 @@ struct TodayEditableTextView: NSViewRepresentable {
         let targetContainerWidth = availableWidth + Self.lineFragmentPadding * 2
         if let container = nsView.textContainer, abs(container.containerSize.width - targetContainerWidth) > 0.5 {
             container.containerSize = NSSize(width: targetContainerWidth, height: CGFloat.greatestFiniteMagnitude)
+            nsView.invalidateMeasuredSize()
         }
         let used = nsView.measureUsedSize()
         let minHeight = lineHeight + Self.verticalPaddingTotal
@@ -1573,8 +1594,11 @@ struct TodayEditableTextView: NSViewRepresentable {
         }
 
         let targetContainerWidth = availableWidth + Self.lineFragmentPadding * 2
+        var widthChanged = abs(context.coordinator.lastMeasuredWidth - availableWidth) > 0.5
         if let container = nsView.textContainer, abs(container.containerSize.width - targetContainerWidth) > 0.5 {
             container.containerSize = NSSize(width: targetContainerWidth, height: CGFloat.greatestFiniteMagnitude)
+            nsView.invalidateMeasuredSize()
+            widthChanged = true
         }
 
         let isFirstResponder = nsView.window?.firstResponder === nsView
@@ -1583,6 +1607,7 @@ struct TodayEditableTextView: NSViewRepresentable {
             context.coordinator.savedText = text
         }
 
+        var didMutateContentOrStyle = false
         if !isComposing {
             let needsTextUpdate = (!isFirstResponder || role == .addRow) && nsView.string != text
             let needsStyleUpdate = context.coordinator.lastAppliedFont != font
@@ -1602,10 +1627,15 @@ struct TodayEditableTextView: NSViewRepresentable {
                 context.coordinator.lastAppliedFont = font
                 context.coordinator.lastAppliedLineHeight = lineHeight
                 context.coordinator.lastAppliedColor = textColor
+                didMutateContentOrStyle = true
             }
         }
         nsView.syncInsertionPointColor()
-        updateMetrics(for: nsView)
+        if didMutateContentOrStyle || widthChanged || !context.coordinator.hasMeasuredOnce {
+            context.coordinator.lastMeasuredWidth = availableWidth
+            context.coordinator.hasMeasuredOnce = true
+            updateMetrics(for: nsView)
+        }
     }
 
     static func dismantleNSView(_ nsView: GoalRowNSTextView, coordinator: Coordinator) {
@@ -1636,6 +1666,7 @@ struct TodayEditableTextView: NSViewRepresentable {
         let attributed = NSAttributedString(string: text, attributes: attrs)
         tv.textStorage?.setAttributedString(attributed)
         tv.typingAttributes = attrs
+        tv.invalidateMeasuredSize()
         tv.syncInsertionPointColor()
     }
 
@@ -1669,6 +1700,8 @@ struct TodayEditableTextView: NSViewRepresentable {
         var lastAppliedFont: NSFont?
         var lastAppliedLineHeight: CGFloat?
         var lastAppliedColor: NSColor?
+        var lastMeasuredWidth: CGFloat = -1
+        var hasMeasuredOnce = false
 
         init(parent: TodayEditableTextView) {
             self.parent = parent
@@ -1997,10 +2030,31 @@ final class GoalRowNSTextView: NSTextView {
         return GoalRowNSTextView(frame: frame, textContainer: textContainer)
     }
 
+    private var cachedUsedSize: CGSize?
+    private var cachedMeasureWidth: CGFloat = -1
+    private(set) var measureUsedSizeCount = 0
+
+    func invalidateMeasuredSize() {
+        cachedUsedSize = nil
+    }
+
     func measureUsedSize() -> CGSize {
         guard let layoutManager, let textContainer else { return .zero }
+        let width = textContainer.containerSize.width
+        if let cached = cachedUsedSize, abs(cachedMeasureWidth - width) <= 0.5 {
+            return cached
+        }
+        measureUsedSizeCount += 1
         layoutManager.ensureLayout(for: textContainer)
-        return layoutManager.usedRect(for: textContainer).size
+        let used = layoutManager.usedRect(for: textContainer).size
+        cachedUsedSize = used
+        cachedMeasureWidth = width
+        return used
+    }
+
+    override func didChangeText() {
+        invalidateMeasuredSize()
+        super.didChangeText()
     }
 
     var isCaretHidden: Bool = false {
@@ -2093,6 +2147,7 @@ final class GoalRowNSTextView: NSTextView {
             isCaretHidden = false
         }
         super.insertText(string, replacementRange: replacementRange)
+        invalidateMeasuredSize()
         onMarkedTextStateChanged?(hasMarkedText())
     }
 
@@ -2101,11 +2156,13 @@ final class GoalRowNSTextView: NSTextView {
             isCaretHidden = false
         }
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        invalidateMeasuredSize()
         onMarkedTextStateChanged?(hasMarkedText())
     }
 
     override func unmarkText() {
         super.unmarkText()
+        invalidateMeasuredSize()
         onMarkedTextStateChanged?(false)
     }
 }

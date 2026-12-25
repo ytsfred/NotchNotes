@@ -73,6 +73,7 @@ struct TodayTearAnimationConfig: Equatable, Sendable {
 
     // 3. 纸条从文字下方铺开
     var slipUnrollDelay: TimeInterval = 0.12
+    var slipFadeDuration: TimeInterval = 0.06
     var slipUnrollDuration: TimeInterval = 0.20
     var slipUnrollCurve = TodayCubicBezier(0.2, 0.8, 0.3, 1.0)
     var slipInsetTop: CGFloat = 9
@@ -134,7 +135,7 @@ struct TodayTearAnimationConfig: Equatable, Sendable {
         let checkmark = clampedLinear(t, delay: 0, duration: checkmarkDrawDuration)
         let underlineOpacity = 1.0 - clampedLinear(t, delay: underlineFadeDelay, duration: underlineFadeDuration)
 
-        let slipOpacity: Double = t >= slipUnrollDelay ? 1.0 : 0.0
+        let slipOpacity = clampedLinear(t, delay: slipUnrollDelay, duration: slipFadeDuration)
         let slipLinear = clampedLinear(t, delay: slipUnrollDelay, duration: slipUnrollDuration)
         let slipScaleY = CGFloat(slipUnrollCurve.evaluate(slipLinear))
 

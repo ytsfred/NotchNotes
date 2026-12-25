@@ -52,6 +52,23 @@ final class NotePageSnapshotCache {
         imageStoreVersion &+= 1
     }
 
+    /// Trims cached Retina page bitmaps down to the `keepCount` most recently used entries
+    /// (typically called when the panel collapses to idle) so memory returns promptly without
+    /// dropping the current page and immediate swipe neighbors.
+    func trimForIdle(keepCount: Int = 4) {
+        cancelPrewarm()
+        let limit = max(0, keepCount)
+        guard entries.count > limit else { return }
+        let overflow = entries.count - limit
+        let oldestKeys = entries.values
+            .sorted { $0.lastAccessTick < $1.lastAccessTick }
+            .prefix(overflow)
+            .map(\.key)
+        for key in oldestKeys {
+            entries.removeValue(forKey: key)
+        }
+    }
+
     func cancelPrewarm() {
         for timer in prewarmTimers {
             timer.invalidate()

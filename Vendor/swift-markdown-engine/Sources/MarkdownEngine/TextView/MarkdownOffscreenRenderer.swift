@@ -117,6 +117,9 @@ public final class MarkdownOffscreenRenderer {
                 textView.isEditable = true
                 textView.isSelectable = true
                 textView.insertionPointColor = .clear
+                // Detach coordinator while priming text/selection before rebuildTextStorageAndStyle
+                // so setSelectedRange does not trigger a redundant full parse + restyle pass.
+                textView.delegate = nil
                 if textView.string != displayText {
                     textView.string = displayText
                 }
@@ -124,6 +127,7 @@ public final class MarkdownOffscreenRenderer {
                 let loc = min(max(selectedRange.location, 0), maxLen)
                 let len = min(max(selectedRange.length, 0), maxLen - loc)
                 textView.setSelectedRange(NSRange(location: loc, length: len))
+                textView.delegate = coordinator
             } else {
                 textView.isEditable = false
                 textView.isSelectable = false

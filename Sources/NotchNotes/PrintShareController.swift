@@ -54,6 +54,8 @@ struct PrintSlotGeometry: Equatable, Sendable {
 private final class PrintPreviewPanel: NSPanel {
     var targetFrame: NSRect?
     var onEscape: (() -> Void)?
+    var onSpace: (() -> Bool)?
+    var onPrimaryClickInWindow: ((NSPoint) -> Bool)?
     var allowsKeyFocus = true
 
     override var canBecomeKey: Bool { allowsKeyFocus }
@@ -64,9 +66,21 @@ private final class PrintPreviewPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown && event.keyCode == 53 {
-            onEscape?()
-            return
+        if event.type == .keyDown {
+            if event.keyCode == 53 {
+                onEscape?()
+                return
+            }
+            if event.keyCode == 49,
+               !event.isARepeat,
+               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               onSpace?() == true {
+                return
+            }
+        } else if event.type == .leftMouseDown {
+            if onPrimaryClickInWindow?(event.locationInWindow) == true {
+                return
+            }
         }
         super.sendEvent(event)
     }
@@ -595,7 +609,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         paperViewportSize = CGSize(width: PaperSheetView.defaultWidth, height: viewportHeight)
 
         let reduceMotion = reduceMotionProvider()
-        var feedMotion = PrintFeedMotion(paperHeight: viewportHeight, reduceMotion: reduceMotion)
+        var feedMotion = PrintFeedMotion(paperHeight: viewportHeight, reduceMotion: reduceMotion, adaptiveDuration: true)
         self.motion = feedMotion
 
         guard allowsWindowPresentation else {
@@ -635,6 +649,16 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         previewPanel.animationBehavior = .none
         previewPanel.onEscape = { [weak self] in
             self?.dismiss(animated: true)
+        }
+        previewPanel.onSpace = { [weak self] in
+            self?.fastForwardFeedIfNeeded() ?? false
+        }
+        previewPanel.onPrimaryClickInWindow = { [weak self] windowPoint in
+            guard let self, let stage = self.stageView else { return false }
+            let localPoint = stage.convert(windowPoint, from: nil)
+            let sheetRectInStage = stage.sheetTransformView.convert(stage.sheetTransformView.bounds, to: stage)
+            guard sheetRectInStage.contains(localPoint) else { return false }
+            return self.fastForwardFeedIfNeeded()
         }
 
         let stage = PrintPreviewStageView(frame: NSRect(origin: .zero, size: panelFrame.size))
@@ -705,7 +729,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.22
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                previewPanel.animator().alphaValue = 1
+                (previewPanel as NSWindow).animator().alphaValue = 1
             }
             return
         }
@@ -820,7 +844,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.24
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            activePanel.animator().alphaValue = 0
+            (activePanel as NSWindow).animator().alphaValue = 0
         } completionHandler: { [weak self, weak activePanel] in
             Task { @MainActor [weak self, weak activePanel] in
                 guard let self else { return }
@@ -834,6 +858,30 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
                 }
             }
         }
+    }
+
+    /// Skips remaining feed / pause wait and smoothly transitions straight into `.tearing`.
+    @discardableResult
+    func fastForwardFeedIfNeeded() -> Bool {
+        guard var m = motion, m.fastForwardToTear() else { return false }
+        slotStartTask?.cancel()
+        slotStartTask = nil
+        motion = m
+        NotchHaptics.perform(.printTearOff)
+        stageView?.laneClipView.clipsToBounds = false
+        stageView?.laneClipView.layer?.masksToBounds = false
+        if let slot = slotGeometry, let stage = stageView {
+            stage.slotView.apply(
+                width: slot.idleWidth,
+                height: slot.idleHeight,
+                cornerRadius: slot.idleCornerRadius,
+                expanded: false,
+                animated: !reduceMotionProvider(),
+                duration: 0.30
+            )
+        }
+        applyMotionTransform(m)
+        return true
     }
 
     /// Starts feed motion & expands slot immediately for deterministic tests.
@@ -1090,12 +1138,22 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         stage.actionBarContainer.isHidden = false
         if animated {
             stage.actionBarContainer.alphaValue = 0
+            if !reduceMotionProvider(), let barLayer = stage.actionBarContainer.layer {
+                let glide = CABasicAnimation(keyPath: "transform")
+                glide.fromValue = NSValue(caTransform3D: CATransform3DMakeTranslation(0, 6, 0))
+                glide.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                glide.duration = 0.24
+                glide.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                barLayer.transform = CATransform3DIdentity
+                barLayer.add(glide, forKey: "actionBarEntranceGlide")
+            }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.25
+                ctx.duration = 0.24
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 stage.actionBarContainer.animator().alphaValue = 1
             }
         } else {
+            stage.actionBarContainer.layer?.removeAnimation(forKey: "actionBarEntranceGlide")
             stage.actionBarContainer.alphaValue = 1
         }
     }
@@ -1975,7 +2033,7 @@ final class PinnedPaperManager {
             scale: Double(paperWidth / PaperSheetView.defaultWidth),
             imageStore: imageStore
         )
-        presentWindow(for: paper, displays: allDisplays)
+        presentWindow(for: paper, displays: allDisplays, animatedEntrance: true)
         return paper
     }
 
@@ -2023,7 +2081,7 @@ final class PinnedPaperManager {
         if animated && allowsWindowPresentation {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.22
-                panel.animator().alphaValue = 0
+                (panel as NSWindow).animator().alphaValue = 0
             } completionHandler: { [weak panel] in
                 Task { @MainActor [weak panel] in
                     panel?.orderOut(nil)
@@ -2113,7 +2171,11 @@ final class PinnedPaperManager {
         windows.removeAll()
     }
 
-    private func presentWindow(for paper: PinnedPaper, displays: [DisplayMetrics]) {
+    private func presentWindow(
+        for paper: PinnedPaper,
+        displays: [DisplayMetrics],
+        animatedEntrance: Bool = false
+    ) {
         guard allowsWindowPresentation else { return }
         if windows[paper.id] != nil { return }
 
@@ -2174,6 +2236,31 @@ final class PinnedPaperManager {
         panel.contentView = canvas
         panel.setFrame(frame, display: true)
         panel.orderFrontRegardless()
+        if animatedEntrance,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+           let canvasLayer = canvas.layer {
+            let cx = canvas.bounds.midX
+            let cy = canvas.bounds.midY
+            var startTransform = CATransform3DIdentity
+            startTransform = CATransform3DTranslate(startTransform, cx, cy, 0)
+            startTransform = CATransform3DScale(startTransform, 0.95, 0.95, 1)
+            startTransform = CATransform3DTranslate(startTransform, -cx, -cy, 0)
+
+            let scaleAnim = CABasicAnimation(keyPath: "transform")
+            scaleAnim.fromValue = NSValue(caTransform3D: startTransform)
+            scaleAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            scaleAnim.duration = 0.18
+            scaleAnim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+
+            let fadeAnim = CABasicAnimation(keyPath: "opacity")
+            fadeAnim.fromValue = 0.0
+            fadeAnim.toValue = 1.0
+            fadeAnim.duration = 0.16
+            fadeAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+            canvasLayer.add(scaleAnim, forKey: "pinnedPaperEntranceScale")
+            canvasLayer.add(fadeAnim, forKey: "pinnedPaperEntranceFade")
+        }
         windows[paper.id] = panel
     }
 }

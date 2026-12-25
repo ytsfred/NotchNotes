@@ -312,6 +312,13 @@ final class EditorInteractionState: ObservableObject {
         }
     }
 
+    func restartCaretBlinkIfFocused() {
+        guard let textView, let window = textView.window, window.firstResponder === textView else {
+            return
+        }
+        textView.updateInsertionPointStateAndRestartTimer(true)
+    }
+
     func handleEditorDidResignFirstResponder() {
         onEditorFocusLost?()
     }

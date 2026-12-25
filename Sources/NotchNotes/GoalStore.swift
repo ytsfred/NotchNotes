@@ -129,7 +129,20 @@ final class GoalStore: ObservableObject {
     private var hasUnsavedLocalChanges = false
     private var pendingSave: DispatchWorkItem?
     private var pendingRetrySave: DispatchWorkItem?
+    private struct DiskFileStat: Equatable {
+        let dev: dev_t
+        let ino: ino_t
+        let mode: mode_t
+        let size: off_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+    }
+
+    private var lastKnownDiskStat: DiskFileStat?
     private var isDirty = false
+    private(set) var diskArchiveDecodeCount = 0
     private static let saveDelay: TimeInterval = 0.25
     private static let retrySaveDelay: TimeInterval = 1.5
 
@@ -694,6 +707,7 @@ final class GoalStore: ObservableObject {
         isDirty = false
         hasUnsavedLocalChanges = false
         baseState = .empty
+        lastKnownDiskStat = nil
         wasDirectoryMissingAtLoad = false
         sawDirectoryMissingSinceLoad = false
         diskWasEmptyOrCorrupt = false
@@ -808,7 +822,7 @@ final class GoalStore: ObservableObject {
         case fileNotFound
         case unreadable(Error)
         case emptyOrCorrupt(Data)
-        case valid(state: PersistedGoalState, semantic: GoalSemanticState, didMigrateLegacyGoal: Bool)
+        case valid(state: PersistedGoalState, semantic: GoalSemanticState, didMigrateLegacyGoal: Bool, fileStat: DiskFileStat?)
     }
 
     private enum DiskSyncOutcome {
@@ -842,10 +856,28 @@ final class GoalStore: ObservableObject {
         )
     }
 
+    private func currentArchiveStat() -> DiskFileStat? {
+        var st = stat()
+        guard stat(archiveURL.path, &st) == 0 else { return nil }
+        guard (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return DiskFileStat(
+            dev: st.st_dev,
+            ino: st.st_ino,
+            mode: st.st_mode,
+            size: st.st_size,
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            ctimeSec: st.st_ctimespec.tv_sec,
+            ctimeNsec: st.st_ctimespec.tv_nsec
+        )
+    }
+
     private func inspectDiskArchive() -> DiskArchiveStatus {
         guard directoryExistsOnDisk() else {
             return .missingDirectory
         }
+        diskArchiveDecodeCount += 1
+        let statBeforeRead = currentArchiveStat()
         let rawData: Data
         do {
             rawData = try Data(contentsOf: archiveURL)
@@ -858,8 +890,15 @@ final class GoalStore: ObservableObject {
         guard let decoded = try? JSONDecoder().decode(PersistedGoalState.self, from: rawData) else {
             return .emptyOrCorrupt(rawData)
         }
+        let statAfterRead = currentArchiveStat()
+        let stableStat = (statBeforeRead != nil && statBeforeRead == statAfterRead) ? statBeforeRead : nil
         let normalized = Self.normalizePersistedState(decoded)
-        return .valid(state: decoded, semantic: normalized.semantic, didMigrateLegacyGoal: normalized.didMigrateLegacyGoal)
+        return .valid(
+            state: decoded,
+            semantic: normalized.semantic,
+            didMigrateLegacyGoal: normalized.didMigrateLegacyGoal,
+            fileStat: stableStat
+        )
     }
 
     private func scheduleSave() {
@@ -894,8 +933,24 @@ final class GoalStore: ObservableObject {
             break
         }
 
+        // Fast-path: when archive metadata (dev/ino/mode/size/mtime/ctime) is unchanged since
+        // our last synced baseline and the store has no error/offline flags, skip disk read + JSON decode.
+        if !isWriteBlockedDueToLoadError,
+           !diskWasEmptyOrCorrupt,
+           !wasDirectoryMissingAtLoad,
+           !sawDirectoryMissingSinceLoad,
+           let cachedStat = lastKnownDiskStat,
+           let liveStat = currentArchiveStat(),
+           liveStat == cachedStat {
+            if forWrite || hasUnsavedLocalChanges {
+                return .readyToWriteLocal
+            }
+            return .noWriteNeeded
+        }
+
         switch inspectDiskArchive() {
         case .missingDirectory:
+            lastKnownDiskStat = nil
             if !forWrite {
                 return .noWriteNeeded
             }
@@ -919,6 +974,7 @@ final class GoalStore: ObservableObject {
             }
 
         case let .unreadable(error):
+            lastKnownDiskStat = nil
             isWriteBlockedDueToLoadError = true
             lastLoadWarningMessage = "Could not read goal.json (\(error.localizedDescription)); store kept read-only."
             lastSaveErrorMessage = GoalStoreError.archiveUnreadable.errorDescription
@@ -930,6 +986,7 @@ final class GoalStore: ObservableObject {
             return .failed
 
         case let .emptyOrCorrupt(rawData):
+            lastKnownDiskStat = nil
             if lastBackedUpCorruptBytes != rawData {
                 let backedUp = backupArchiveBytes(rawData, prefix: "goal.corrupt")
                 if !backedUp {
@@ -953,6 +1010,7 @@ final class GoalStore: ObservableObject {
             return .noWriteNeeded
 
         case .fileNotFound:
+            lastKnownDiskStat = nil
             isWriteBlockedDueToLoadError = false
             diskWasEmptyOrCorrupt = false
             lastBackedUpCorruptBytes = nil
@@ -964,10 +1022,11 @@ final class GoalStore: ObservableObject {
             }
             return forWrite ? .readyToWriteLocal : .noWriteNeeded
 
-        case let .valid(_, diskSemantic, didMigrateLegacyGoal):
+        case let .valid(_, diskSemantic, didMigrateLegacyGoal, fileStat):
             isWriteBlockedDueToLoadError = false
             diskWasEmptyOrCorrupt = false
             lastBackedUpCorruptBytes = nil
+            lastKnownDiskStat = didMigrateLegacyGoal ? nil : fileStat
             let localSemantic = currentSemanticState()
 
             if diskSemantic == baseState {
@@ -1066,6 +1125,7 @@ final class GoalStore: ObservableObject {
             let data = try encoder.encode(snapshot)
             try data.write(to: archiveURL, options: .atomic)
             baseState = semanticToWrite
+            lastKnownDiskStat = currentArchiveStat()
             isDirty = false
             hasUnsavedLocalChanges = false
             wasDirectoryMissingAtLoad = false
@@ -1078,6 +1138,7 @@ final class GoalStore: ObservableObject {
         } catch {
             // Preserve in-memory state on disk failure; save recovery envelope (base + local)
             // and schedule automatic retry.
+            lastKnownDiskStat = nil
             isDirty = true
             hasUnsavedLocalChanges = true
             lastSaveErrorMessage = GoalStoreError.persistFailed(error.localizedDescription).errorDescription
@@ -1230,11 +1291,16 @@ final class GoalStore: ObservableObject {
 
     // MARK: - Initial Load (Unified with Recovery Envelope 3-Way Merge)
 
-    private func applyLoadedDiskSemantic(_ semantic: GoalSemanticState, didMigrateLegacyGoal: Bool) {
+    private func applyLoadedDiskSemantic(
+        _ semantic: GoalSemanticState,
+        didMigrateLegacyGoal: Bool,
+        fileStat: DiskFileStat? = nil
+    ) {
         todos = semantic.todos
         lastOpenedDay = semantic.lastOpenedDay
         lastCleanupDay = semantic.lastCleanupDay
         baseState = semantic
+        lastKnownDiskStat = didMigrateLegacyGoal ? nil : fileStat
         hasUnsavedLocalChanges = didMigrateLegacyGoal
         isDirty = didMigrateLegacyGoal
         isWriteBlockedDueToLoadError = false
@@ -1252,6 +1318,7 @@ final class GoalStore: ObservableObject {
         lastSaveErrorMessage = nil
         diskWasEmptyOrCorrupt = false
         lastBackedUpCorruptBytes = nil
+        lastKnownDiskStat = nil
         let recovery = loadRecoveryEnvelopeFromDefaults()
 
         switch inspectDiskArchive() {
@@ -1267,6 +1334,7 @@ final class GoalStore: ObservableObject {
             sawDirectoryMissingSinceLoad = false
 
         case .fileNotFound:
+            lastKnownDiskStat = nil
             isWriteBlockedDueToLoadError = false
             wasDirectoryMissingAtLoad = false
             sawDirectoryMissingSinceLoad = false
@@ -1327,7 +1395,7 @@ final class GoalStore: ObservableObject {
                 isDirty = false
             }
 
-        case let .valid(_, diskSemantic, didMigrateLegacyGoal):
+        case let .valid(_, diskSemantic, didMigrateLegacyGoal, fileStat):
             if let recovery {
                 // Run the exact same 3-way merge using the saved baseline and local state!
                 let merged = Self.threeWayMerge(
@@ -1339,6 +1407,7 @@ final class GoalStore: ObservableObject {
                 lastOpenedDay = merged.lastOpenedDay
                 lastCleanupDay = merged.lastCleanupDay
                 baseState = diskSemantic
+                lastKnownDiskStat = didMigrateLegacyGoal ? nil : fileStat
                 isWriteBlockedDueToLoadError = false
                 wasDirectoryMissingAtLoad = false
                 sawDirectoryMissingSinceLoad = false
@@ -1359,7 +1428,11 @@ final class GoalStore: ObservableObject {
                     clearRecoveryEnvelopeFromDefaults()
                 }
             } else {
-                applyLoadedDiskSemantic(diskSemantic, didMigrateLegacyGoal: didMigrateLegacyGoal)
+                applyLoadedDiskSemantic(
+                    diskSemantic,
+                    didMigrateLegacyGoal: didMigrateLegacyGoal,
+                    fileStat: fileStat
+                )
             }
         }
     }

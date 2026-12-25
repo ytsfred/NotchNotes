@@ -59,6 +59,9 @@ public enum WikiLinkService {
     /// returning both the rewritten string and a metadata map keyed by the
     /// display range so callers can recover the original storage range and id.
     public static func makeDisplayState(from storageText: String) -> (display: String, metadata: [RangeKey: LinkMetadata]) {
+        guard storageText.contains("[[") else {
+            return (storageText, [:])
+        }
         let nsStorage = storageText as NSString
         let fullRange = NSRange(location: 0, length: nsStorage.length)
         var result = ""
@@ -111,6 +114,9 @@ public enum WikiLinkService {
         existingMetadata: [RangeKey: LinkMetadata],
         textStorage: NSTextStorage?
     ) -> (storage: String, metadata: [RangeKey: LinkMetadata]) {
+        guard displayText.contains("[[") else {
+            return (displayText, [:])
+        }
         let nsDisplay = displayText as NSString
         let fullRange = NSRange(location: 0, length: nsDisplay.length)
         var storage = ""

@@ -17,6 +17,8 @@ extension MarkdownStyler {
     static func styleImageEmbeds(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .imageEmbed {
+            let scopeCheckRange = token.standaloneParagraphRange(in: ctx.nsText) ?? token.range
+            guard intersectsScope(scopeCheckRange, scopedRanges: ctx.scopedRanges) else { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) { continue }
 
             let isActive = ctx.activeTokenIndices.contains(idx)

@@ -38,13 +38,13 @@ extension MarkdownStyler {
 
     static func styleHeadings(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
-        let headingTokens = ctx.tokens.filter { $0.kind == .heading }
-        for token in headingTokens {
+        for token in ctx.tokens where token.kind == .heading {
+            let paraRange = ctx.nsText.paragraphRange(for: token.range)
+            guard intersectsScope(paraRange, scopedRanges: ctx.scopedRanges) else { continue }
             let level = token.markerRanges.first?.length ?? 1
             let multiplier = ctx.configuration.headings.fontMultiplier(for: level)
             let fontSize = ctx.baseFont.pointSize * multiplier
             let headingFont = resolvedHeadingFont(fontName: ctx.fontName, size: fontSize)
-            let paraRange = ctx.nsText.paragraphRange(for: token.range)
             let naturalLineHeight = ceil(layoutBridgeDefaultLineHeight(for: headingFont, using: ctx.layoutBridge))
             let baseLine = max(NoteMetrics.line, ctx.baseDefaultLineHeight)
             let headingLineHeight = max(baseLine, naturalLineHeight + (fontSize > ctx.baseFont.pointSize ? 2 : 0))
@@ -77,12 +77,34 @@ extension MarkdownStyler {
 
     static func styleEmphasis(_ ctx: StylingContext) -> [StyledRange] {
         // Per-char trait map collapsed into contiguous font runs so nested emphasis combines instead of overwriting.
+        // When scopedRanges is supplied, allocate only the bounding slice instead of the whole document.
         let len = ctx.nsText.length
         guard len > 0 else { return [] }
 
-        var traits = [UInt8](repeating: 0, count: len)
+        let sliceStart: Int
+        let sliceEnd: Int
+        if let scoped = ctx.scopedRanges, !scoped.isEmpty {
+            var lo = Int.max
+            var hi = 0
+            for range in scoped {
+                let clipped = NSIntersectionRange(range, ctx.fullRange)
+                guard clipped.length > 0 else { continue }
+                lo = min(lo, clipped.location)
+                hi = max(hi, NSMaxRange(clipped))
+            }
+            guard lo < hi else { return [] }
+            sliceStart = lo
+            sliceEnd = hi
+        } else {
+            sliceStart = 0
+            sliceEnd = len
+        }
+
+        let sliceLen = sliceEnd - sliceStart
+        var traits = [UInt8](repeating: 0, count: sliceLen)
         let boldBit: UInt8 = 1
         let italicBit: UInt8 = 2
+        var anyMarked = false
 
         for token in ctx.tokens {
             let mask: UInt8
@@ -92,36 +114,42 @@ extension MarkdownStyler {
             case .boldItalic: mask = boldBit | italicBit
             default: continue
             }
-            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) { continue }
             let r = token.contentRange
-            let upper = min(r.location + r.length, len)
-            for i in max(r.location, 0)..<upper {
-                traits[i] |= mask
+            guard intersectsScope(r, scopedRanges: ctx.scopedRanges) else { continue }
+            if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) { continue }
+            let lower = max(r.location, sliceStart)
+            let upper = min(r.location + r.length, sliceEnd)
+            guard lower < upper else { continue }
+            anyMarked = true
+            for i in lower..<upper {
+                traits[i - sliceStart] |= mask
             }
         }
+        guard anyMarked else { return [] }
 
         let regularItalic = emphasisAttributes(baseFont: ctx.baseFont, bold: false, italic: true)
         let regularBold = emphasisAttributes(baseFont: ctx.baseFont, bold: true, italic: false)
         let regularBoldItalic = emphasisAttributes(baseFont: ctx.baseFont, bold: true, italic: true)
 
         var attrs: [StyledRange] = []
-        var i = 0
-        while i < len {
-            let t = traits[i]
-            if t == 0 { i += 1; continue }
-            var j = i + 1
-            while j < len && traits[j] == t { j += 1 }
-            let range = NSRange(location: i, length: j - i)
+        var offset = 0
+        while offset < sliceLen {
+            let t = traits[offset]
+            if t == 0 { offset += 1; continue }
+            var endOffset = offset + 1
+            while endOffset < sliceLen && traits[endOffset] == t { endOffset += 1 }
+            let absStart = sliceStart + offset
+            let range = NSRange(location: absStart, length: endOffset - offset)
             let styled: [NSAttributedString.Key: Any]
             if t == boldBit | italicBit {
-                styled = headingAwareEmphasis(in: ctx, contentLocation: i, bold: true, italic: true) ?? regularBoldItalic
+                styled = headingAwareEmphasis(in: ctx, contentLocation: absStart, bold: true, italic: true) ?? regularBoldItalic
             } else if t == boldBit {
-                styled = headingAwareEmphasis(in: ctx, contentLocation: i, bold: true, italic: false) ?? regularBold
+                styled = headingAwareEmphasis(in: ctx, contentLocation: absStart, bold: true, italic: false) ?? regularBold
             } else {
-                styled = headingAwareEmphasis(in: ctx, contentLocation: i, bold: false, italic: true) ?? regularItalic
+                styled = headingAwareEmphasis(in: ctx, contentLocation: absStart, bold: false, italic: true) ?? regularItalic
             }
             attrs.append((range, styled))
-            i = j
+            offset = endOffset
         }
         return attrs
     }
@@ -131,6 +159,7 @@ extension MarkdownStyler {
     static func styleStrikethrough(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for token in ctx.tokens where token.kind == .strikethrough {
+            guard intersectsScope(token.range, scopedRanges: ctx.scopedRanges) else { continue }
             let mutedText = ctx.configuration.theme.mutedText
             attrs.append((token.contentRange, [
                 .foregroundColor: mutedText,
@@ -147,6 +176,7 @@ extension MarkdownStyler {
     static func styleHighlights(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for token in ctx.tokens where token.kind == .highlight {
+            guard intersectsScope(token.range, scopedRanges: ctx.scopedRanges) else { continue }
             attrs.append((token.contentRange, [
                 .foregroundColor: ctx.configuration.theme.highlightText,
                 .backgroundColor: ctx.configuration.theme.highlightBackground

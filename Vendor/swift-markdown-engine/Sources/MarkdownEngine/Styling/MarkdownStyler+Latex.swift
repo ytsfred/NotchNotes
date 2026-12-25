@@ -16,8 +16,9 @@ extension MarkdownStyler {
 
     static func styleBlockLatex(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
-        let blockLatexTokens = ctx.tokens.enumerated().filter { $0.element.kind == .blockLatex }
-        for (idx, token) in blockLatexTokens {
+        for (idx, token) in ctx.tokens.enumerated() where token.kind == .blockLatex {
+            let scopeCheckRange = token.standaloneParagraphRange(in: ctx.nsText) ?? token.range
+            guard intersectsScope(scopeCheckRange, scopedRanges: ctx.scopedRanges) else { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) { continue }
             let isActive = ctx.activeTokenIndices.contains(idx)
             let rawLatexContent = ctx.nsText.substring(with: token.contentRange)
@@ -62,6 +63,7 @@ extension MarkdownStyler {
     static func styleInlineLatex(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .inlineLatex {
+            guard intersectsScope(token.range, scopedRanges: ctx.scopedRanges) else { continue }
             if MarkdownDetection.isInsideCodeBlock(range: token.range, codeTokens: ctx.codeTokens) { continue }
 
             attrs.append((token.range, [NSAttributedString.Key.spellingState: 0]))

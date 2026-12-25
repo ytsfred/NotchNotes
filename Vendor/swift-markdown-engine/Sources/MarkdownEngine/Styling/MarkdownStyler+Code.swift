@@ -17,6 +17,7 @@ extension MarkdownStyler {
     static func styleCodeBlocks(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .codeBlock {
+            guard intersectsScope(token.range, scopedRanges: ctx.scopedRanges) else { continue }
             let codeContent = ctx.nsText.substring(with: token.contentRange)
             let isActive = ctx.activeTokenIndices.contains(idx)
             let language = MarkdownTokenizer.extractLanguage(from: token, in: ctx.text)
@@ -62,6 +63,7 @@ extension MarkdownStyler {
     static func styleInlineCode(_ ctx: StylingContext) -> [StyledRange] {
         var attrs: [StyledRange] = []
         for (idx, token) in ctx.tokens.enumerated() where token.kind == .inlineCode {
+            guard intersectsScope(token.range, scopedRanges: ctx.scopedRanges) else { continue }
             let isActive = ctx.activeTokenIndices.contains(idx)
             attrs.append((token.contentRange, [
                 .font: ctx.codeFont,

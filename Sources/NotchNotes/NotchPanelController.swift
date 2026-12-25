@@ -971,6 +971,7 @@ final class NotchPanelController: NSObject {
     private var noteSwipeStateMachine = NoteSwipeStateMachine()
     private var didEmitSwipeBoundaryHaptic = false
     let notePageSnapshotCache = NotePageSnapshotCache()
+    private var lastEditorEditTimestamp: TimeInterval = -1
     private var swipeDisplayLink: CADisplayLink?
     private var lastSwipeDisplayLinkTimestamp: CFTimeInterval?
     private var heightDisplayLink: CADisplayLink?
@@ -1317,7 +1318,9 @@ final class NotchPanelController: NSObject {
         observeSettingsChanges()
         observeFloatingContentChanges()
         editorInteractionState.onEditorContentChanged = { [weak self] hasMarkedText in
-            self?.scheduleAutoGrow(allowShrink: !hasMarkedText, ensureCaretVisible: true)
+            guard let self else { return }
+            self.lastEditorEditTimestamp = ProcessInfo.processInfo.systemUptime
+            self.scheduleAutoGrow(allowShrink: !hasMarkedText, ensureCaretVisible: true)
         }
         drawerState.noteSwipe.onSettleCompleted = { [weak self] in
             self?.handleNoteSwipeSettled()
@@ -2646,6 +2649,7 @@ final class NotchPanelController: NSObject {
         }
         applyRightEdgeVisualState()
         drawerPanel.orderOut(nil)
+        notePageSnapshotCache.trimForIdle(keepCount: 4)
         syncEdgeHandlePanel()
         syncEdgeMouseMovedMonitoring()
         syncMousePollingState()
@@ -3458,6 +3462,7 @@ final class NotchPanelController: NSObject {
         activeHotDisplayID = targetDisplayID
         cachedActiveHotDisplayFrame = targetFrame
         drawerPanel.orderOut(nil)
+        notePageSnapshotCache.trimForIdle(keepCount: 4)
         rebuildHotContent(layout: targetLayout, force: true)
         let baseHot = NotchGeometry.activationFrame(for: targetLayout, in: targetFrame)
         let finalHot = focusTimer.active ? baseHot.insetBy(dx: -FocusTimer.wingWidth, dy: 0) : baseHot
@@ -4500,7 +4505,12 @@ final class NotchPanelController: NSObject {
             },
             canPrewarm: { [weak self] in
                 guard let self else { return false }
-                return self.isPanelVisibleForNoteSwitching && !self.isNoteSwipeActive && self.heightDisplayLink == nil
+                let idleAfterEdit = (ProcessInfo.processInfo.systemUptime - self.lastEditorEditTimestamp) >= 0.35
+                return self.isPanelVisibleForNoteSwitching
+                    && !self.isNoteSwipeActive
+                    && self.heightDisplayLink == nil
+                    && !self.hasActiveIMEComposition
+                    && idleAfterEdit
             }
         )
     }
@@ -4576,6 +4586,9 @@ final class NotchPanelController: NSObject {
             } else {
                 runHeightUpdate()
             }
+        }
+        if !drawerState.isShowingGoalPage && drawerPanel.isKeyWindow {
+            editorInteractionState.restartCaretBlinkIfFocused()
         }
         schedulePrewarmSwipeNeighbors()
     }

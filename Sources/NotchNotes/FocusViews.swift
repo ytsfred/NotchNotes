@@ -397,7 +397,7 @@ final class FocusOverlayController {
         if animated && presentsWindowsOnScreen && !newlyCreatedWindows.isEmpty {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.5
-                newlyCreatedWindows.forEach { $0.animator().alphaValue = 1 }
+                newlyCreatedWindows.forEach { ($0 as NSWindow).animator().alphaValue = 1 }
             }
         }
     }
@@ -412,7 +412,7 @@ final class FocusOverlayController {
         if presentsWindowsOnScreen {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.3
-                windows.forEach { $0.animator().alphaValue = 0 }
+                windows.forEach { ($0 as NSWindow).animator().alphaValue = 0 }
             }) {
                 MainActor.assumeIsolated {
                     windows.forEach { $0.orderOut(nil) }
@@ -437,6 +437,26 @@ final class RestWindow: NSWindow {
     override func keyDown(with event: NSEvent) {}
 }
 
+private struct RestFrostedBackdropView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .fullScreenUI
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.appearance = NSAppearance(named: .darkAqua)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = .fullScreenUI
+        nsView.blendingMode = .behindWindow
+        nsView.state = .active
+        if nsView.appearance?.name != .darkAqua {
+            nsView.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 struct RestOverlayView: View {
     @ObservedObject var timer: FocusTimer
     let strings: AppStrings
@@ -454,7 +474,8 @@ struct RestOverlayView: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.88)
+            RestFrostedBackdropView()
+            Color.black.opacity(0.72)
             VStack(spacing: 0) {
                 Text(String(repeating: FocusTimer.tomato, count: min(max(timer.rounds, 1), 8)))
                     .font(.system(size: 30))

@@ -17,6 +17,8 @@ final class ObsidianSyntaxHighlighter: SyntaxHighlighter, @unchecked Sendable {
     private let commentColor: NSColor
 
     private let cache = NSCache<NSString, NSAttributedString>()
+    private static let fontCacheLock = NSLock()
+    nonisolated(unsafe) private static var fontCache: [Int: NSFont] = [:]
 
     private static let keywordRegex = try! NSRegularExpression(
         pattern: #"\b(func|let|var|struct|class|enum|protocol|extension|import|return|if|else|guard|switch|case|default|for|while|in|break|continue|throw|throws|try|catch|async|await|public|private|internal|fileprivate|static|final|override|init|self|Self|true|false|nil|null|undefined|const|function|export|from|type|interface|def|class|pass|lambda|with|as|yield|None|True|False|fn|pub|mut|impl|match|use|mod|select|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|JOIN|ORDER|GROUP|BY|LIMIT|echo|export|fi|then|done|do)\b"#
@@ -67,9 +69,22 @@ final class ObsidianSyntaxHighlighter: SyntaxHighlighter, @unchecked Sendable {
     var appearanceDidChangeNotification: Notification.Name? { nil }
 
     func codeFont(size: CGFloat) -> NSFont {
-        NSFont(name: "SF Mono", size: size)
+        let key = Int((size * 10).rounded())
+        Self.fontCacheLock.lock()
+        if let cached = Self.fontCache[key] {
+            Self.fontCacheLock.unlock()
+            return cached
+        }
+        Self.fontCacheLock.unlock()
+
+        let resolved = NSFont(name: "SF Mono", size: size)
             ?? NSFont(name: "Menlo", size: size)
             ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+
+        Self.fontCacheLock.lock()
+        Self.fontCache[key] = resolved
+        Self.fontCacheLock.unlock()
+        return resolved
     }
 
     func backgroundColor() -> NSColor {
