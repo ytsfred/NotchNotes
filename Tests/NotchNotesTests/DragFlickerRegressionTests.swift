@@ -44,6 +44,7 @@ struct DragFlickerRegressionTests {
 
     private func makeEnv(
         displays: [DisplayMetrics] = [externalLeft, builtInRight],
+        startsEventMonitoring: Bool = false,
         pointerProvider: @escaping () -> NSPoint,
         pressedButtonsProvider: @escaping () -> Int
     ) throws -> IsolatedEnv {
@@ -65,7 +66,7 @@ struct DragFlickerRegressionTests {
             settingsStore: settings,
             fileShelfStore: FileShelfStore(defaults: defaults),
             startsIPCServer: false,
-            startsEventMonitoring: false,
+            startsEventMonitoring: startsEventMonitoring,
             pointerLocationProvider: pointerProvider,
             pressedMouseButtonsProvider: pressedButtonsProvider,
             displaysProvider: { displays },
@@ -103,7 +104,7 @@ struct DragFlickerRegressionTests {
         window.sendEvent(event)
     }
 
-    // MARK: - 1. Cross-Display Drag: Zero Double-Delta Oscillation & No False Interior-Seam Dock
+    // MARK: - 1. Cross-Display Manual Drag: Zero Double-Delta Oscillation & No False Interior-Seam Dock
 
     @Test func floatingCrossDisplayDragHasZeroOscillationAndNeverFalseDocksAtInteriorSeam() throws {
         var pointer = NSPoint(x: 300, y: 500)
@@ -127,12 +128,10 @@ struct DragFlickerRegressionTests {
         leftDown = true
         pointer = grabStart
         sendMouse(to: panel, type: .leftMouseDown, screenPoint: grabStart)
-        // Cross 4pt TopBarPressTracker threshold
         let initialMove = NSPoint(x: grabStart.x - 10, y: grabStart.y)
         pointer = initialMove
         sendMouse(to: panel, type: .leftMouseDragged, screenPoint: initialMove)
 
-        // Drag right -> left across interior seam x = 0, then back left -> right across x = 0.
         let pathXOffsets: [CGFloat] = [
             -50, -100, -150, -210, -270, -340, -420, -520,
             -440, -350, -260, -170, -80, 10, 100
@@ -145,20 +144,13 @@ struct DragFlickerRegressionTests {
 
             sendMouse(to: panel, type: .leftMouseDragged, screenPoint: targetPointer)
             let afterEventOrigin = panel.frame.origin
-            #expect(
-                abs(afterEventOrigin.x - expectedOriginX) <= 1.0,
-                "Event origin \(afterEventOrigin.x) overshot expected \(expectedOriginX)"
-            )
-            #expect(c.rightEdgeDockTargetDisplayID == nil, "Interior seam must never trigger right-edge dock")
+            #expect(abs(afterEventOrigin.x - expectedOriginX) <= 1.0)
+            #expect(c.rightEdgeDockTargetDisplayID == nil)
             #expect(!c.drawerState.isRightEdgeDockTargeted)
 
-            // 60Hz poll tick must agree with event origin (zero snap-back oscillation).
             c.mousePollingTick(Timer())
             let afterPollOrigin = panel.frame.origin
-            #expect(
-                abs(afterPollOrigin.x - afterEventOrigin.x) <= 1.0,
-                "Poll tick jumped from \(afterEventOrigin.x) to \(afterPollOrigin.x)"
-            )
+            #expect(abs(afterPollOrigin.x - afterEventOrigin.x) <= 1.0)
             #expect(c.rightEdgeDockTargetDisplayID == nil)
         }
 
@@ -196,20 +188,18 @@ struct DragFlickerRegressionTests {
         pointer = wakePt
         sendMouse(to: panel, type: .leftMouseDragged, screenPoint: wakePt)
 
-        // Approach outer right edge, cross into dock zone (overhang >= 16pt), wiggle within hysteresis band,
-        // then pull clearly left past hysteresis exit.
         let offsets: [(dx: CGFloat, dy: CGFloat, expectTargeted: Bool)] = [
             (50, 0, false),
             (100, 0, false),
             (135, 0, false),
-            (150, 0, true),   // enters target (overhang +20pt)
-            (158, 12, true),  // stays inside target
-            (144, 24, true),  // wiggle left (+14pt > -4pt hysteresis floor) -> stays true
+            (150, 0, true),
+            (158, 12, true),
+            (144, 24, true),
             (162, 36, true),
-            (136, 20, true),  // +6pt > -4pt hysteresis floor -> stays true
+            (136, 20, true),
             (156, 5, true),
-            (134, -10, true), // +4pt > -4pt hysteresis floor -> stays true
-            (110, -20, false) // -20pt < -4pt & pointer > 44pt -> cleanly exits target once
+            (134, -10, true),
+            (110, -20, false)
         ]
 
         var transitionCount = 0
@@ -237,11 +227,10 @@ struct DragFlickerRegressionTests {
                 transitionCount += 1
                 lastTargeted = pollTargeted
             }
-            #expect(abs(pollX - evX) <= 1.0, "Poll tick oscillated from \(evX) to \(pollX)")
+            #expect(abs(pollX - evX) <= 1.0)
             #expect(pollTargeted == step.expectTargeted)
         }
 
-        // Exactly 2 transitions total: false -> true once, true -> false once.
         #expect(transitionCount == 2)
 
         leftDown = false
@@ -249,9 +238,9 @@ struct DragFlickerRegressionTests {
         #expect(c.isPinned && !c.isRightEdgeDocked)
     }
 
-    // MARK: - 3. Floating Window Native performDrag(with:) Path (Cross-Display, Right-Edge Dock, Notch Snap)
+    // MARK: - 3. Async System performDrag(with:) on Floating Window — NO mouseUp Sent (pressedMouseButtons finishes once)
 
-    @Test func nativeFloatingPerformDragUpdatesHintsAcrossDisplaysDocksRightAndSnapsToNotch() throws {
+    @Test func asyncFloatingPerformDragWithoutMouseUpTracksWindowDidMoveAndDocksOnlyOnRelease() throws {
         var pointer = NSPoint(x: 400, y: 500)
         var leftDown = false
         let env = try makeEnv(
@@ -264,79 +253,279 @@ struct DragFlickerRegressionTests {
         c.expand(animated: false, activate: false)
         c.setPinned(true, animated: false)
         let panel = c.drawerPanel
-        panel.setFrameOrigin(NSPoint(x: 200, y: 340))
+        let initialOrigin = NSPoint(x: 200, y: 340)
+        panel.setFrameOrigin(initialOrigin)
 
         var performDragCalls = 0
-        var sawDraggingFlagInsidePerformDrag = false
-        var sawInteriorSeamTargeted = false
-        var sawOuterRightTargeted = false
-
-        c.nativeWindowDragHandlerForTesting = { window, event in
+        var ourSetFrameCallsDuringDrag = 0
+        var isSimulatedWindowServerMove = false
+        panel.onSetFrameForTesting = { _ in
+            if !isSimulatedWindowServerMove {
+                ourSetFrameCallsDuringDrag += 1
+            }
+        }
+        // Realistic async stub: returns IMMEDIATELY while left button is still held and origin has NOT changed!
+        c.nativeWindowDragHandlerForTesting = { _, event in
             performDragCalls += 1
             #expect(event.type == .leftMouseDown)
-            sawDraggingFlagInsidePerformDrag = c.drawerPanel.isDraggingFloatingWindow && c.drawerState.isWindowDragging
-
-            // Move across interior seam x = 0 into externalLeft: must NOT target right-edge dock.
-            pointer = NSPoint(x: -8, y: 500)
-            window.setFrameOrigin(NSPoint(x: -180, y: 340))
-            if c.rightEdgeDockTargetDisplayID != nil {
-                sawInteriorSeamTargeted = true
-            }
-
-            // Move back to builtInRight outer right edge -> must target display 9102.
-            pointer = NSPoint(x: Self.builtInRight.frame.maxX - 10, y: 500)
-            window.setFrameOrigin(NSPoint(x: Self.builtInRight.frame.maxX - window.frame.width + 24, y: 340))
-            if c.rightEdgeDockTargetDisplayID == Self.builtInRight.displayID {
-                sawOuterRightTargeted = true
-            }
         }
 
         let grab = NSPoint(x: panel.frame.minX + 50, y: panel.frame.maxY - 12)
         leftDown = true
         pointer = grab
         sendMouse(to: panel, type: .leftMouseDown, screenPoint: grab)
-        // Cross 4pt threshold -> invokes native performDrag handler and completes drag synchronously.
-        let moved = NSPoint(x: grab.x - 10, y: grab.y)
-        pointer = moved
-        sendMouse(to: panel, type: .leftMouseDragged, screenPoint: moved)
-        leftDown = false
+
+        // Cross 4pt threshold -> calls async performDrag and returns immediately while drag is IN PROGRESS.
+        let triggerPt = NSPoint(x: grab.x - 10, y: grab.y)
+        pointer = triggerPt
+        sendMouse(to: panel, type: .leftMouseDragged, screenPoint: triggerPt)
 
         #expect(performDragCalls == 1)
-        #expect(sawDraggingFlagInsidePerformDrag)
-        #expect(!sawInteriorSeamTargeted)
-        #expect(sawOuterRightTargeted)
+        #expect(c.floatingDragFinalizeCountForTesting == 0, "Must NOT finalize when async performDrag returns")
+        #expect(c.drawerPanel.isDraggingFloatingWindow, "Must remain in native drag state after async performDrag returns")
+        #expect(c.drawerState.isWindowDragging)
+        #expect(!c.isRightEdgeDocked)
+
+        // Stray mouseDragged while WindowServer owns drag must NOT call setFrame from our manual path.
+        let originBeforeStray = panel.frame.origin
+        pointer = NSPoint(x: triggerPt.x - 40, y: triggerPt.y - 20)
+        sendMouse(to: panel, type: .leftMouseDragged, screenPoint: pointer)
+        #expect(panel.frame.origin == originBeforeStray, "Our code must NOT move window during active system drag")
+
+        // Step 1: WindowServer moves window across interior seam x = 0 -> must NOT target right-edge dock.
+        pointer = NSPoint(x: -8, y: 500)
+        isSimulatedWindowServerMove = true
+        panel.setFrameOrigin(NSPoint(x: -180, y: 340))
+        isSimulatedWindowServerMove = false
+        #expect(c.rightEdgeDockTargetDisplayID == nil)
+        #expect(!c.isRightEdgeDocked)
+
+        // Step 2: WindowServer moves window to outer right edge -> hint activates, MUST NOT dock while button still down!
+        pointer = NSPoint(x: Self.builtInRight.frame.maxX - 10, y: 500)
+        isSimulatedWindowServerMove = true
+        panel.setFrameOrigin(NSPoint(x: Self.builtInRight.frame.maxX - panel.frame.width + 24, y: 340))
+        isSimulatedWindowServerMove = false
+        #expect(c.rightEdgeDockTargetDisplayID == Self.builtInRight.displayID)
+        #expect(c.drawerState.isRightEdgeDockTargeted)
+        #expect(!c.isRightEdgeDocked, "Must NOT dock before mouse button is released")
+
+        // Poll while still holding mouse button -> still dragging, still not docked, ZERO our-side setFrame!
+        c.mousePollingTick(Timer())
+        #expect(c.drawerPanel.isDraggingFloatingWindow)
+        #expect(!c.isRightEdgeDocked)
+        #expect(ourSetFrameCallsDuringDrag == 0, "Zero our-side setFrame calls allowed during active system drag")
+        #expect(c.floatingDragFinalizeCountForTesting == 0)
+
+        // Release mouse button WITHOUT sending mouseUp -> polling detects button up and finishes ONCE!
+        panel.onSetFrameForTesting = nil
+        leftDown = false
+        c.mousePollingTick(Timer())
+        #expect(c.floatingDragFinalizeCountForTesting == 1)
         #expect(!c.drawerPanel.isDraggingFloatingWindow)
         #expect(!c.drawerState.isWindowDragging)
-        // Released in outer right target zone -> docked to right edge!
         #expect(c.isRightEdgeDocked)
         #expect(c.dockedEdgeDisplayID == Self.builtInRight.displayID)
 
-        // Undock to floating and test native performDrag snapping back to notch.
-        c.setPinned(false, animated: false)
+        // Extra poll ticks & late mouseUp must be no-ops (idempotent single finalization).
+        let dockedFrameAfterFinish = panel.frame
+        c.mousePollingTick(Timer())
+        sendMouse(to: panel, type: .leftMouseUp, screenPoint: pointer)
+        #expect(c.floatingDragFinalizeCountForTesting == 1)
+        #expect(c.isRightEdgeDocked)
+        #expect(panel.frame == dockedFrameAfterFinish)
+    }
+
+    // MARK: - 4. Async System performDrag(with:) on Floating Window — WITH mouseUp Sent (Notch Snap)
+
+    @Test func asyncFloatingPerformDragWithMouseUpSnapsToNotchOnlyAfterReleaseAndFinalizesOnce() throws {
+        var pointer = NSPoint(x: 400, y: 500)
+        var leftDown = false
+        let env = try makeEnv(
+            pointerProvider: { pointer },
+            pressedButtonsProvider: { leftDown ? 1 : 0 }
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: false)
         c.setPinned(true, animated: false)
+        let panel = c.drawerPanel
         panel.setFrameOrigin(NSPoint(x: 400, y: 340))
 
-        c.nativeWindowDragHandlerForTesting = { window, _ in
-            pointer = NSPoint(x: Self.builtInRight.frame.midX, y: Self.builtInRight.frame.maxY - 18)
-            window.setFrameOrigin(NSPoint(
-                x: Self.builtInRight.frame.midX - window.frame.width / 2,
-                y: Self.builtInRight.frame.maxY - window.frame.height
-            ))
-        }
+        // Realistic async stub: returns immediately with button still down and origin unchanged.
+        c.nativeWindowDragHandlerForTesting = { _, _ in }
 
-        let grab2 = NSPoint(x: panel.frame.minX + 50, y: panel.frame.maxY - 12)
+        let grab = NSPoint(x: panel.frame.minX + 50, y: panel.frame.maxY - 12)
         leftDown = true
-        pointer = grab2
-        sendMouse(to: panel, type: .leftMouseDown, screenPoint: grab2)
-        sendMouse(to: panel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab2.x + 12, y: grab2.y))
-        leftDown = false
+        pointer = grab
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: grab)
+        sendMouse(to: panel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab.x + 12, y: grab.y))
 
+        #expect(c.drawerPanel.isDraggingFloatingWindow)
+        #expect(c.isPinned && c.isExpanded)
+
+        // WindowServer moves window up to builtInRight notch -> hint shows, MUST NOT collapse yet!
+        pointer = NSPoint(x: Self.builtInRight.frame.midX, y: Self.builtInRight.frame.maxY - 18)
+        panel.setFrameOrigin(NSPoint(
+            x: Self.builtInRight.frame.midX - panel.frame.width / 2,
+            y: Self.builtInRight.frame.maxY - panel.frame.height
+        ))
+        #expect(c.notchSnapTargetDisplayID == Self.builtInRight.displayID)
+        #expect(c.drawerState.isNotchSnapTargeted)
+        #expect(c.isPinned && c.isExpanded, "Must NOT collapse into notch while mouse button is still held")
+
+        // MouseUp arrives early -> finishes immediately and snaps back to notch ONCE.
+        leftDown = false
+        sendMouse(to: panel, type: .leftMouseUp, screenPoint: pointer)
+        #expect(c.floatingDragFinalizeCountForTesting == 1)
+        #expect(!c.drawerPanel.isDraggingFloatingWindow)
+        #expect(!c.drawerState.isWindowDragging)
         #expect(!c.isPinned)
         #expect(!c.isExpanded)
         #expect(c.notchSnapTargetDisplayID == nil)
+
+        // Subsequent poll tick must not double-finalize or disturb collapsed state.
+        c.mousePollingTick(Timer())
+        #expect(c.floatingDragFinalizeCountForTesting == 1)
+        #expect(!c.isPinned && !c.isExpanded)
     }
 
-    // MARK: - 4. Right-Edge Docked Vertical Drag + Smooth Undock (Zero Oscillation / Jump)
+    // MARK: - 5. Floating Window Interruptions During Active Async System Drag Never Stick
+
+    @Test func floatingAsyncDragInterruptionsClearStateCleanly() throws {
+        // Test A: Esc during native drag
+        do {
+            var pointer = NSPoint(x: 400, y: 500)
+            var leftDown = false
+            let env = try makeEnv(pointerProvider: { pointer }, pressedButtonsProvider: { leftDown ? 1 : 0 })
+            defer { env.cleanup() }
+            let c = env.controller
+            c.expand(animated: false, activate: false)
+            c.setPinned(true, animated: false)
+            c.drawerPanel.setFrameOrigin(NSPoint(x: 300, y: 340))
+            c.nativeWindowDragHandlerForTesting = { _, _ in }
+
+            let grab = NSPoint(x: 350, y: c.drawerPanel.frame.maxY - 12)
+            leftDown = true
+            pointer = grab
+            sendMouse(to: c.drawerPanel, type: .leftMouseDown, screenPoint: grab)
+            sendMouse(to: c.drawerPanel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab.x + 12, y: grab.y))
+            #expect(c.drawerPanel.isDraggingFloatingWindow)
+
+            #expect(c.handleDrawerEscape())
+            #expect(!c.drawerPanel.isDraggingFloatingWindow, "Esc must clear native drag state")
+            #expect(!c.drawerState.isWindowDragging)
+        }
+
+        // Test B: ⇧⌘P (togglePinned) during native drag
+        do {
+            var pointer = NSPoint(x: 400, y: 500)
+            var leftDown = false
+            let env = try makeEnv(pointerProvider: { pointer }, pressedButtonsProvider: { leftDown ? 1 : 0 })
+            defer { env.cleanup() }
+            let c = env.controller
+            c.expand(animated: false, activate: false)
+            c.setPinned(true, animated: false)
+            c.drawerPanel.setFrameOrigin(NSPoint(x: 300, y: 340))
+            c.nativeWindowDragHandlerForTesting = { _, _ in }
+
+            let grab = NSPoint(x: 350, y: c.drawerPanel.frame.maxY - 12)
+            leftDown = true
+            pointer = grab
+            sendMouse(to: c.drawerPanel, type: .leftMouseDown, screenPoint: grab)
+            sendMouse(to: c.drawerPanel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab.x + 12, y: grab.y))
+            #expect(c.drawerPanel.isDraggingFloatingWindow)
+
+            c.togglePinned(animated: false)
+            #expect(!c.isPinned)
+            #expect(!c.drawerPanel.isDraggingFloatingWindow, "⇧⌘P must clear native drag state")
+            #expect(!c.drawerState.isWindowDragging)
+        }
+
+        // Test C: Panel collapse during native drag
+        do {
+            var pointer = NSPoint(x: 400, y: 500)
+            var leftDown = false
+            let env = try makeEnv(pointerProvider: { pointer }, pressedButtonsProvider: { leftDown ? 1 : 0 })
+            defer { env.cleanup() }
+            let c = env.controller
+            c.expand(animated: false, activate: false)
+            c.setPinned(true, animated: false)
+            c.drawerPanel.setFrameOrigin(NSPoint(x: 300, y: 340))
+            c.nativeWindowDragHandlerForTesting = { _, _ in }
+
+            let grab = NSPoint(x: 350, y: c.drawerPanel.frame.maxY - 12)
+            leftDown = true
+            pointer = grab
+            sendMouse(to: c.drawerPanel, type: .leftMouseDown, screenPoint: grab)
+            sendMouse(to: c.drawerPanel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab.x + 12, y: grab.y))
+            #expect(c.drawerPanel.isDraggingFloatingWindow)
+
+            c.collapse(animated: false)
+            #expect(!c.isExpanded)
+            #expect(!c.drawerPanel.isDraggingFloatingWindow, "Collapse must clear native drag state")
+            #expect(!c.drawerState.isWindowDragging)
+        }
+
+        // Test D: Screen unplug during native drag (button released during topology change)
+        do {
+            var pointer = NSPoint(x: 400, y: 500)
+            var leftDown = false
+            var currentDisplays = [Self.externalLeft, Self.builtInRight]
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("DragRegScreen-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let suite = "NotchNotesTests.DragRegScreen.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer {
+                defaults.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: tempDir)
+            }
+            let settings = AppSettingsStore(defaults: defaults, launchAtLoginController: DragRegressionLaunchAtLoginStub())
+            let noteStore = NoteStore(defaults: defaults, archiveURL: tempDir.appendingPathComponent("notes.json"))
+            let c = NotchPanelController(
+                store: noteStore,
+                settingsStore: settings,
+                fileShelfStore: FileShelfStore(defaults: defaults),
+                startsIPCServer: false,
+                startsEventMonitoring: false,
+                pointerLocationProvider: { pointer },
+                pressedMouseButtonsProvider: { leftDown ? 1 : 0 },
+                displaysProvider: { currentDisplays },
+                fullScreenChecker: { _ in false }
+            )
+            defer {
+                c.drawerPanel.orderOut(nil)
+                c.flush()
+            }
+
+            c.expand(animated: false, activate: false)
+            c.setPinned(true, animated: false)
+            c.drawerPanel.setFrameOrigin(NSPoint(x: 300, y: 340))
+            c.nativeWindowDragHandlerForTesting = { _, _ in }
+
+            let grab = NSPoint(x: 350, y: c.drawerPanel.frame.maxY - 12)
+            leftDown = true
+            pointer = grab
+            sendMouse(to: c.drawerPanel, type: .leftMouseDown, screenPoint: grab)
+            sendMouse(to: c.drawerPanel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab.x + 12, y: grab.y))
+            #expect(c.drawerPanel.isDraggingFloatingWindow)
+
+            // Unplug external display while button still held -> must NOT move drawerPanel mid-drag.
+            let midDragOrigin = c.drawerPanel.frame.origin
+            currentDisplays = [Self.builtInRight]
+            c.handleScreenParametersChangedForTesting()
+            #expect(c.drawerPanel.frame.origin == midDragOrigin)
+
+            // Once button is up, drag finishes cleanly without getting stuck.
+            leftDown = false
+            c.mousePollingTick(Timer())
+            #expect(!c.drawerPanel.isDraggingFloatingWindow)
+            #expect(!c.drawerState.isWindowDragging)
+        }
+    }
+
+    // MARK: - 6. Right-Edge Docked Vertical Drag + Smooth Undock (Zero Oscillation / Jump)
 
     @Test func rightEdgeDockedVerticalDragAndUndockHasZeroOscillation() throws {
         var pointer = NSPoint(x: 1300, y: 500)
@@ -375,8 +564,8 @@ struct DragFlickerRegressionTests {
             let afterEv = panel.frame.origin
             c.mousePollingTick(Timer())
             let afterPoll = panel.frame.origin
-            #expect(abs(afterPoll.x - afterEv.x) <= 1.0, "X jumped on poll: \(afterEv.x) -> \(afterPoll.x)")
-            #expect(abs(afterPoll.y - afterEv.y) <= 1.0, "Y jumped on poll: \(afterEv.y) -> \(afterPoll.y)")
+            #expect(abs(afterPoll.x - afterEv.x) <= 1.0)
+            #expect(abs(afterPoll.y - afterEv.y) <= 1.0)
         }
 
         #expect(!c.isRightEdgeDocked)
@@ -385,13 +574,13 @@ struct DragFlickerRegressionTests {
         sendMouse(to: panel, type: .leftMouseUp, screenPoint: pointer)
     }
 
-    // MARK: - 5. Pinned Paper Native performDrag, Persistence, Rollback, Click-Through, Focus & Reclamp Guard
+    // MARK: - 7. Pinned Paper Async System performDrag: No mouseUp, With mouseUp, Persistence Reload, Rollback & Interruptions
 
-    @Test func pinnedPaperUsesPerformDragPreservesFocusClickThroughAndPersistsOrRollsBack() throws {
+    @Test func pinnedPaperAsyncPerformDragPersistsAcrossReloadHandlesBothMouseUpAndMissingMouseUpAndInterruptions() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PinnedPaperDragTest-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("PinnedPaperAsyncDrag-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let suite = "NotchNotesTests.PinnedPaperDrag.\(UUID().uuidString)"
+        let suite = "NotchNotesTests.PinnedPaperAsyncDrag.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
@@ -413,7 +602,7 @@ struct DragFlickerRegressionTests {
 
         let displays = [Self.externalLeft, Self.builtInRight]
         let paper = try manager.pinOrThrow(
-            snapshot: PaperSnapshot(markdown: "# 钉纸拖动\n测试跨屏与保存", style: .receipt),
+            snapshot: PaperSnapshot(markdown: "# 钉纸异步拖动\n测试跨屏落盘与中断保护", style: .receipt),
             on: Self.builtInRight,
             suggestedScreenOrigin: CGPoint(x: 240, y: 300),
             allDisplays: displays
@@ -421,52 +610,181 @@ struct DragFlickerRegressionTests {
         defer { manager.dismiss(id: paper.id, animated: false) }
 
         let panel = try #require(manager.panelForTesting(id: paper.id))
+        let initialOrigin = panel.frame.origin
         #expect(panel.isMovable)
         #expect(!panel.isMovableByWindowBackground)
         #expect(!panel.canBecomeKey)
         #expect(!panel.canBecomeMain)
         #expect(manager.hasShadowPathForTesting(id: paper.id))
 
-        // Transparent shadow padding must remain click-through (hitTest == nil).
+        // Transparent shadow padding must remain click-through.
         let canvas = try #require(panel.contentView)
         #expect(canvas.hitTest(NSPoint(x: 4, y: 4)) == nil)
         #expect(canvas.hitTest(NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY)) != nil)
 
-        // Simulate cross-display performDrag from builtInRight into externalLeft, AND verify reclampAllWindows
-        // called mid-drag does not yank the window back.
+        var leftDown = false
         var dragCalls = 0
-        let targetOriginOnExternal = NSPoint(x: -520, y: 310)
-        manager.setPerformDragHandlerForTesting(id: paper.id) { window, event in
+        // Async stub: returns IMMEDIATELY with leftDown == true and origin unchanged!
+        manager.setPerformDragHandlerForTesting(id: paper.id) { _, event in
             dragCalls += 1
             #expect(event.type == .leftMouseDown)
-            // Move transiently far offscreen and trigger reclamp mid-drag: must be ignored while dragging!
-            window.setFrameOrigin(NSPoint(x: 9999, y: 9999))
-            manager.reclampAllWindows(in: displays)
-            #expect(window.frame.origin == NSPoint(x: 9999, y: 9999))
-            // Land on external display
-            window.setFrameOrigin(targetOriginOnExternal)
+        }
+        manager.setPressedMouseButtonsProviderForTesting(id: paper.id) {
+            leftDown ? 1 : 0
         }
 
-        let centerScreen = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
-        sendMouse(to: panel, type: .leftMouseDown, screenPoint: centerScreen)
-        #expect(dragCalls == 1)
-        #expect(!panel.isKeyWindow)
-        #expect(panel.frame.origin == targetOriginOnExternal)
-        #expect(store.papers.first(where: { $0.id == paper.id })?.origin == targetOriginOnExternal)
-
-        // Disk failure during save after drag -> must roll back origin and record error notice!
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
-        let failedTarget = NSPoint(x: 420, y: 330)
-        manager.setPerformDragHandlerForTesting(id: paper.id) { window, _ in
-            window.setFrameOrigin(failedTarget)
-        }
+        // --- Subcase A: NO mouseUp sent (real .common RunLoop timer finishes once when left button releases) ---
+        leftDown = true
         sendMouse(to: panel, type: .leftMouseDown, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
-        #expect(panel.frame.origin == targetOriginOnExternal, "Failed persistence must roll back window origin")
-        #expect(store.papers.first(where: { $0.id == paper.id })?.origin == targetOriginOnExternal)
+        #expect(dragCalls == 1)
+        #expect(manager.isDraggingPaperForTesting(id: paper.id), "Must remain dragging after async performDrag returns")
+        #expect(manager.isDragMonitorActiveForTesting(id: paper.id))
+        #expect(manager.hasPushedDragCursorForTesting(id: paper.id))
+        #expect(manager.dragFinalizeCountForTesting == 0)
+        #expect(!panel.isKeyWindow)
+
+        // WindowServer moves paper across x = 0 in multiple steps.
+        let step1 = NSPoint(x: -40, y: 305)
+        let step2 = NSPoint(x: -520, y: 310)
+        panel.setFrameOrigin(step1)
+        // Mid-drag reclampAllWindows must NOT yank window while system drag is active.
+        manager.reclampAllWindows(in: displays)
+        #expect(panel.frame.origin == step1)
+        #expect(store.papers.first(where: { $0.id == paper.id })?.origin == initialOrigin, "Must not persist before mouse release")
+
+        panel.setFrameOrigin(step2)
+        // Release left button WITHOUT delivering mouseUp -> .common RunLoop timer must finalize automatically!
+        leftDown = false
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(!manager.isDraggingPaperForTesting(id: paper.id), "Timer must finish drag after left button release")
+        #expect(!manager.isDragMonitorActiveForTesting(id: paper.id), "Timer must stop immediately once idle")
+        #expect(!manager.hasPushedDragCursorForTesting(id: paper.id), "Drag cursor must be popped on finish")
+        #expect(manager.dragFinalizeCountForTesting == 1)
+        // Late mouseUp must NOT double-finalize.
+        sendMouse(to: panel, type: .leftMouseUp, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(manager.dragFinalizeCountForTesting == 1)
+        #expect(panel.frame.origin == step2)
+        #expect(store.papers.first(where: { $0.id == paper.id })?.origin == step2)
+        // Reload fresh store from disk to prove new origin actually persisted!
+        let reloadedA = PinnedPaperStore(baseDirectoryURL: dir)
+        #expect(reloadedA.papers.first(where: { $0.id == paper.id })?.origin == step2)
+
+        // --- Subcase A2: Click without moving must NOT write/persist ---
+        leftDown = true
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        leftDown = false
+        sendMouse(to: panel, type: .leftMouseUp, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(!manager.isDraggingPaperForTesting(id: paper.id))
+        #expect(!manager.hasPushedDragCursorForTesting(id: paper.id))
+        #expect(manager.dragFinalizeCountForTesting == 1, "Unmoved tap must not persist to disk")
+
+        // --- Subcase B: mouseUp IS sent -> finishes immediately and extra timer ticks do not double-finalize ---
+        leftDown = true
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(manager.isDraggingPaperForTesting(id: paper.id))
+        let step3 = NSPoint(x: 180, y: 260)
+        panel.setFrameOrigin(step3)
+        leftDown = false
+        sendMouse(to: panel, type: .leftMouseUp, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(!manager.isDraggingPaperForTesting(id: paper.id))
+        #expect(!manager.isDragMonitorActiveForTesting(id: paper.id))
+        #expect(!manager.hasPushedDragCursorForTesting(id: paper.id))
+        #expect(manager.dragFinalizeCountForTesting == 2)
+        let reloadedB = PinnedPaperStore(baseDirectoryURL: dir)
+        #expect(reloadedB.papers.first(where: { $0.id == paper.id })?.origin == step3)
+
+        // --- Subcase C: Disk write failure on release rolls back origin ---
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        leftDown = true
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        panel.setFrameOrigin(NSPoint(x: 420, y: 330))
+        leftDown = false
+        sendMouse(to: panel, type: .leftMouseUp, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(panel.frame.origin == step3, "Failed persistence must roll back window origin")
+        #expect(store.papers.first(where: { $0.id == paper.id })?.origin == step3)
         #expect(manager.lastErrorMessageForTesting != nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+
+        // --- Subcase D: Interruptions during active drag (screen unplug reclamp deferred + closeAllWindows cleanup) ---
+        leftDown = true
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(manager.isDraggingPaperForTesting(id: paper.id))
+        // Move to external display then unplug external display mid-drag: must NOT move mid-drag, MUST clamp once released!
+        panel.setFrameOrigin(NSPoint(x: -900, y: 300))
+        manager.reclampAllWindows(in: [Self.builtInRight])
+        #expect(panel.frame.origin == NSPoint(x: -900, y: 300), "Must not setFrame during active system drag")
+        leftDown = false
+        sendMouse(to: panel, type: .leftMouseUp, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(!manager.isDraggingPaperForTesting(id: paper.id))
+        #expect(panel.frame.origin.x >= Self.builtInRight.visibleFrame.minX, "Deferred reclamp must run after drag ends")
+
+        // Dismissing paper mid-drag must cleanly stop timer and pop cursor without persisting.
+        leftDown = true
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(manager.isDraggingPaperForTesting(id: paper.id))
+        #expect(manager.hasPushedDragCursorForTesting(id: paper.id))
+        let countBeforeDismiss = manager.dragFinalizeCountForTesting
+        manager.dismiss(id: paper.id, animated: false)
+        #expect(manager.activeWindowCount == 0)
+        #expect(manager.dragFinalizeCountForTesting == countBeforeDismiss)
     }
 
-    // MARK: - 6. Double-Click Top Bar Still Resets Floating Height Without Starting Drag
+    // MARK: - 8. Live .common RunLoop Timer Lifecycle for Floating Async System Drag (Zero Idle Polling)
+
+    @Test func floatingAsyncDragStartsCommonModePollingTimerAndStopsImmediatelyOnRelease() async throws {
+        var pointer = NSPoint(x: 400, y: 500)
+        var leftDown = false
+        let env = try makeEnv(
+            startsEventMonitoring: true,
+            pointerProvider: { pointer },
+            pressedButtonsProvider: { leftDown ? 1 : 0 }
+        )
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: false)
+        c.setPinned(true, animated: false)
+        let panel = c.drawerPanel
+        panel.setFrameOrigin(NSPoint(x: 300, y: 340))
+        #expect(!c.isMousePollingTimerActive, "Idle floating window must have zero polling")
+
+        c.nativeWindowDragHandlerForTesting = { _, _ in }
+
+        let grab = NSPoint(x: panel.frame.minX + 50, y: panel.frame.maxY - 12)
+        leftDown = true
+        pointer = grab
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: grab)
+        sendMouse(to: panel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab.x + 12, y: grab.y))
+
+        #expect(c.drawerPanel.isDraggingFloatingWindow)
+        #expect(c.isMousePollingTimerActive, "Must run .common RunLoop polling timer during active async system drag")
+
+        // Release mouse WITHOUT sending mouseUp -> real .common RunLoop timer finishes drag and stops immediately!
+        leftDown = false
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(!c.drawerPanel.isDraggingFloatingWindow)
+        #expect(!c.drawerState.isWindowDragging)
+        #expect(c.floatingDragFinalizeCountForTesting == 1)
+        #expect(!c.isMousePollingTimerActive, "Polling timer must stop immediately once drag completes (zero idle polling)")
+
+        // Closing panel mid-drag must also clear state and stop timer cleanly.
+        leftDown = true
+        pointer = grab
+        sendMouse(to: panel, type: .leftMouseDown, screenPoint: grab)
+        sendMouse(to: panel, type: .leftMouseDragged, screenPoint: NSPoint(x: grab.x + 12, y: grab.y))
+        #expect(c.drawerPanel.isDraggingFloatingWindow)
+        #expect(c.isMousePollingTimerActive)
+        panel.close()
+        #expect(!c.drawerPanel.isDraggingFloatingWindow)
+        #expect(!c.drawerState.isWindowDragging)
+        leftDown = false
+        c.mousePollingTick(Timer())
+        #expect(!c.isMousePollingTimerActive)
+    }
+
+    // MARK: - 9. Double-Click Top Bar Still Resets Floating Height Without Starting Drag
 
     @Test func doubleClickFloatingTopBarStillResetsHeightWithoutTriggeringNativeDrag() throws {
         var pointer = NSPoint(x: 400, y: 500)

@@ -426,7 +426,7 @@ private struct NoteTopBarRegion: NSViewRepresentable {
             guard var tracker = press else { return }
             if tracker.move(to: screenPoint(event)), let downEvent {
                 if region?.onDragBegin(downEvent) == true {
-                    // System performDrag(with:) ran to completion and consumed mouseUp.
+                    // Async WindowServer performDrag(with:) started; controller tracks release.
                     press = nil
                     self.downEvent = nil
                     region?.onPressChange(false)

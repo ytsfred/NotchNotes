@@ -1450,13 +1450,19 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
 /// Non-activating borderless floating panel for a frozen paper pinned on the desktop.
 /// Never steals keyboard focus and allows clicks outside the paper rect to pass through.
 @MainActor
-final class PinnedPaperPanel: NSPanel {
+final class PinnedPaperPanel: NSPanel, NSWindowDelegate {
+    var onWindowWillClose: (() -> Void)?
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         // Allow free movement across displays without forcing into menu bar constraints.
         frameRect
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        onWindowWillClose?()
     }
 }
 
@@ -1475,12 +1481,22 @@ private final class PinnedPaperCanvasView: NSView {
     private var noticeHideTask: DispatchWorkItem?
     private var trackingArea: NSTrackingArea?
     private(set) var isDraggingPaper = false
+    private var dragStartOrigin: NSPoint = .zero
+    private var pushedDragCursor = false
+    private var dragMonitorTimer: Timer?
+    private var localMouseUpMonitor: Any?
+    private var globalMouseUpMonitor: Any?
 
     var onCloseRequested: (() -> Void)?
     var onDragFinished: ((NSPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
     var performDragHandler: (NSWindow, NSEvent) -> Void = { window, event in
         window.performDrag(with: event)
     }
+    var pressedMouseButtonsProvider: () -> Int = { NSEvent.pressedMouseButtons }
+
+    var isDragMonitorActiveForTesting: Bool { dragMonitorTimer != nil }
+    var hasPushedDragCursorForTesting: Bool { pushedDragCursor }
 
     init(
         paper: PinnedPaper,
@@ -1659,6 +1675,13 @@ private final class PinnedPaperCanvasView: NSView {
         }
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            cancelSystemDragIfNeeded()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         guard let scale = window?.backingScaleFactor, scale > 0 else { return }
@@ -1673,27 +1696,106 @@ private final class PinnedPaperCanvasView: NSView {
     override func mouseDown(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
         guard !closeButton.frame.contains(local) || closeButton.isHidden else { return }
-        guard let window else { return }
+        guard let window, !isDraggingPaper else { return }
         isDraggingPaper = true
-        let startOrigin = window.frame.origin
+        dragStartOrigin = window.frame.origin
         window.orderFrontRegardless()
         NSCursor.closedHand.push()
-        defer {
-            isDraggingPaper = false
+        pushedDragCursor = true
+        startSystemDragCompletionMonitoring()
+        // Async handoff to WindowServer: performDrag(with:) returns right away and mouseUp may not be sent.
+        performDragHandler(window, event)
+        if (pressedMouseButtonsProvider() & 1) == 0 {
+            finishSystemDragIfNeeded(persist: true)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if isDraggingPaper {
+            finishSystemDragIfNeeded(persist: true)
+        } else {
+            super.mouseUp(with: event)
+        }
+    }
+
+    private func startSystemDragCompletionMonitoring() {
+        stopSystemDragCompletionMonitoring()
+        let timer = Timer(
+            timeInterval: 1.0 / 60.0,
+            target: self,
+            selector: #selector(handleDragMonitorTimerTick),
+            userInfo: nil,
+            repeats: true
+        )
+        timer.tolerance = 0.004
+        // .common ensures ticks run during tracking/modal RunLoop modes as well as default mode.
+        RunLoop.main.add(timer, forMode: .common)
+        dragMonitorTimer = timer
+
+        localMouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
+            self?.finishSystemDragIfNeeded(persist: true)
+            return event
+        }
+        globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
+            self?.finishSystemDragIfNeeded(persist: true)
+        }
+    }
+
+    private func stopSystemDragCompletionMonitoring() {
+        dragMonitorTimer?.invalidate()
+        dragMonitorTimer = nil
+        if let monitor = localMouseUpMonitor {
+            NSEvent.removeMonitor(monitor)
+            localMouseUpMonitor = nil
+        }
+        if let monitor = globalMouseUpMonitor {
+            NSEvent.removeMonitor(monitor)
+            globalMouseUpMonitor = nil
+        }
+    }
+
+    @objc private func handleDragMonitorTimerTick() {
+        checkSystemDragCompletion()
+    }
+
+    func checkSystemDragCompletion() {
+        guard isDraggingPaper else {
+            stopSystemDragCompletionMonitoring()
+            return
+        }
+        guard let window, window.isVisible else {
+            cancelSystemDragIfNeeded()
+            return
+        }
+        if (pressedMouseButtonsProvider() & 1) == 0 {
+            finishSystemDragIfNeeded(persist: true)
+        }
+    }
+
+    func cancelSystemDragIfNeeded() {
+        finishSystemDragIfNeeded(persist: false)
+    }
+
+    func finishSystemDragIfNeeded(persist: Bool) {
+        guard isDraggingPaper else { return }
+        isDraggingPaper = false
+        stopSystemDragCompletionMonitoring()
+        if pushedDragCursor {
+            pushedDragCursor = false
             NSCursor.pop()
-            if let trackingRect = trackingArea?.rect {
-                let mouseLocal = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                if !trackingRect.contains(mouseLocal) {
-                    setCloseButtonVisible(false)
-                }
+        }
+        if let window, let trackingRect = trackingArea?.rect {
+            let mouseLocal = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if !trackingRect.contains(mouseLocal) {
+                setCloseButtonVisible(false)
             }
         }
-        // System WindowServer drag renders seamlessly across dual displays (even with
-        // separate Spaces enabled) and runs at native display refresh rate.
-        performDragHandler(window, event)
-        let finalOrigin = window.frame.origin
-        if abs(finalOrigin.x - startOrigin.x) > 0.5 || abs(finalOrigin.y - startOrigin.y) > 0.5 {
-            onDragFinished?(finalOrigin)
+        if persist, let finalOrigin = window?.frame.origin {
+            if abs(finalOrigin.x - dragStartOrigin.x) > 0.5
+                || abs(finalOrigin.y - dragStartOrigin.y) > 0.5 {
+                onDragFinished?(finalOrigin)
+            }
+            onDragEnded?()
         }
     }
 
@@ -1754,7 +1856,9 @@ final class PinnedPaperManager {
     private let imageStore: LocalImageStore
     private let allowsWindowPresentation: Bool
     private var windows: [UUID: PinnedPaperPanel] = [:]
+    private var pendingReclampDisplays: [DisplayMetrics]?
     private(set) var lastErrorMessageForTesting: String?
+    private(set) var dragFinalizeCountForTesting = 0
 
     init(
         store: PinnedPaperStore,
@@ -1793,6 +1897,26 @@ final class PinnedPaperManager {
     func setPerformDragHandlerForTesting(id: UUID, handler: @escaping (NSWindow, NSEvent) -> Void) {
         guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return }
         canvas.performDragHandler = handler
+    }
+
+    func setPressedMouseButtonsProviderForTesting(id: UUID, provider: @escaping () -> Int) {
+        guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return }
+        canvas.pressedMouseButtonsProvider = provider
+    }
+
+    func isDraggingPaperForTesting(id: UUID) -> Bool {
+        guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return false }
+        return canvas.isDraggingPaper
+    }
+
+    func isDragMonitorActiveForTesting(id: UUID) -> Bool {
+        guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return false }
+        return canvas.isDragMonitorActiveForTesting
+    }
+
+    func hasPushedDragCursorForTesting(id: UUID) -> Bool {
+        guard let canvas = windows[id]?.contentView as? PinnedPaperCanvasView else { return false }
+        return canvas.hasPushedDragCursorForTesting
     }
 
     func hasShadowPathForTesting(id: UUID) -> Bool {
@@ -1892,6 +2016,9 @@ final class PinnedPaperManager {
             return
         }
         guard let panel = windows.removeValue(forKey: id) else { return }
+        if let canvas = panel.contentView as? PinnedPaperCanvasView {
+            canvas.cancelSystemDragIfNeeded()
+        }
         if animated && allowsWindowPresentation {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.22
@@ -1915,6 +2042,7 @@ final class PinnedPaperManager {
 
     @discardableResult
     private func commitDragOrigin(id: UUID, to newOrigin: CGPoint) -> Bool {
+        dragFinalizeCountForTesting += 1
         let previousOrigin = store.papers.first(where: { $0.id == id })?.origin
         do {
             try store.updateOriginOrThrow(id: id, to: newOrigin)
@@ -1941,10 +2069,15 @@ final class PinnedPaperManager {
             width: ceil(paperWidth + PinnedPaperCanvasView.shadowPadX * 2),
             height: 320
         )
+        var deferred = false
         for paper in store.papers {
             let panel = windows[paper.id]
             if let canvas = panel?.contentView as? PinnedPaperCanvasView, canvas.isDraggingPaper {
-                continue
+                canvas.checkSystemDragCompletion()
+                if canvas.isDraggingPaper {
+                    deferred = true
+                    continue
+                }
             }
             let size = panel?.frame.size ?? defaultWindowSize
             let currentOrigin = panel?.frame.origin ?? paper.origin
@@ -1954,10 +2087,25 @@ final class PinnedPaperManager {
                 store.updateOrigin(id: paper.id, to: clamped)
             }
         }
+        if deferred {
+            pendingReclampDisplays = displays
+        }
+    }
+
+    private func flushPendingReclampIfIdle() {
+        guard let displays = pendingReclampDisplays else { return }
+        let anyDragging = windows.values.contains { ($0.contentView as? PinnedPaperCanvasView)?.isDraggingPaper == true }
+        guard !anyDragging else { return }
+        pendingReclampDisplays = nil
+        reclampAllWindows(in: displays)
     }
 
     func closeAllWindowsWithoutDeleting() {
+        pendingReclampDisplays = nil
         for (_, panel) in windows {
+            if let canvas = panel.contentView as? PinnedPaperCanvasView {
+                canvas.cancelSystemDragIfNeeded()
+            }
             panel.orderOut(nil)
             panel.close()
         }
@@ -1992,6 +2140,9 @@ final class PinnedPaperManager {
         canvas.onDragFinished = { [weak self] newOrigin in
             self?.commitDragOrigin(id: paper.id, to: newOrigin)
         }
+        canvas.onDragEnded = { [weak self] in
+            self?.flushPendingReclampIfIdle()
+        }
 
         let clampedOrigin = PinnedPaperStore.clampedOrigin(
             paper.origin,
@@ -2005,6 +2156,10 @@ final class PinnedPaperManager {
             backing: .buffered,
             defer: false
         )
+        panel.delegate = panel
+        panel.onWindowWillClose = { [weak canvas] in
+            canvas?.cancelSystemDragIfNeeded()
+        }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
