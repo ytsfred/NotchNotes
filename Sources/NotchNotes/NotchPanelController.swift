@@ -877,6 +877,20 @@ final class NotchPanelController: NSObject {
         }
     }
     private var noteSwipeStateMachine = NoteSwipeStateMachine()
+    let notePageSnapshotCache = NotePageSnapshotCache()
+    private var swipeDisplayLink: CADisplayLink?
+    private var lastSwipeDisplayLinkTimestamp: CFTimeInterval?
+    private var heightDisplayLink: CADisplayLink?
+    private var heightAnimStartTime: CFTimeInterval = 0
+    private var heightAnimDuration: TimeInterval = 0.20
+    private var heightAnimStartValue: CGFloat = 0
+    private var heightAnimTargetValue: CGFloat = 0
+    private var heightAnimFixedTopY: CGFloat = 0
+    private var heightAnimWidth: CGFloat = 0
+    private var heightAnimIsRightEdge: Bool = false
+    private var pendingAutoGrowAfterSwipe = false
+    var usesManualSwipeClockForTesting = false
+    var simulatesLiveHeightAnimationForTesting = false
     private var isTrackingBackgroundMove = false
     private(set) var notchSnapTargetDisplayID: CGDirectDisplayID?
     private(set) var rightEdgeDockTargetDisplayID: CGDirectDisplayID?
@@ -1188,6 +1202,7 @@ final class NotchPanelController: NSObject {
             self.drawerState.isShowingCompletedTodayList = false
             self.pinnedPaperStore.rebind(to: switchResult.directoryURL)
             self.goalStore.rebind(to: switchResult.directoryURL, flushPrevious: false)
+            self.notePageSnapshotCache.invalidateAll()
             if self.startsEventMonitoring {
                 self.pinnedPaperManager.restoreAll(in: self.currentDisplays())
             }
@@ -1205,6 +1220,9 @@ final class NotchPanelController: NSObject {
         observeFloatingContentChanges()
         editorInteractionState.onEditorContentChanged = { [weak self] hasMarkedText in
             self?.scheduleAutoGrow(allowShrink: !hasMarkedText, ensureCaretVisible: true)
+        }
+        drawerState.noteSwipe.onSettleCompleted = { [weak self] in
+            self?.handleNoteSwipeSettled()
         }
         let activeFocusTimer = self.focusTimer
         Publishers.CombineLatest(activeFocusTimer.$active, activeFocusTimer.$resting)
@@ -1381,6 +1399,7 @@ final class NotchPanelController: NSObject {
         } else {
             updateAutoGrowHeight(allowShrink: false, animated: false, ensureCaretVisible: false)
         }
+        schedulePrewarmSwipeNeighbors()
         if activate {
             activateEditor()
         } else {
@@ -2227,6 +2246,7 @@ final class NotchPanelController: NSObject {
         } else {
             updateAutoGrowHeight(allowShrink: false, animated: false, ensureCaretVisible: false)
         }
+        schedulePrewarmSwipeNeighbors()
 
         if animated && shouldAnimateRightEdgeMotion {
             rightEdgeMotion.beginReveal()
@@ -2809,8 +2829,7 @@ final class NotchPanelController: NSObject {
         activeMenuTrackingCount > 0
             || isModalPanelActive
             || dragSession != nil
-            || noteSwipeStateMachine.isHorizontallyLocked
-            || drawerState.noteSwipe.isInteracting
+            || isNoteSwipeActive
             || isDrawerActivated
             || editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: startsEventMonitoring)
             || editorInteractionState.isDraggingSelection
@@ -3269,10 +3288,14 @@ final class NotchPanelController: NSObject {
         allowShrink: Bool,
         animated: Bool,
         ensureCaretVisible: Bool,
-        shrinkOnly: Bool = false
+        shrinkOnly: Bool = false,
+        bypassRapidSuppression: Bool = false
     ) {
-        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil,
-              !noteSwipeStateMachine.isHorizontallyLocked, !drawerState.noteSwipe.isInteracting else { return }
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+        if isNoteSwipeActive {
+            pendingAutoGrowAfterSwipe = true
+            return
+        }
 
         let current = currentDrawerFrame
         let display = resolvedDisplayMetricsForPanel()
@@ -3290,10 +3313,18 @@ final class NotchPanelController: NSObject {
             baseContentHeight = estimatedGoalPageContentHeight(containerWidth: targetWidth)
         } else {
             let verticalInset = NoteTextInsets.vertical(isPinned: isPinned)
-            let measuredTextHeight = editorInteractionState.measuredContentHeight(
-                verticalInset: verticalInset,
-                searchingIn: hostingView
-            )
+            // Right after a swipe settle, avoid measuring the outgoing note's stale TextKit layout
+            // if the live text view hasn't finished swapping to the incoming note yet.
+            // Never suppress measurement during active typing or IME composition.
+            let isStaleAfterNoteSwipe = bypassRapidSuppression
+                && !editorInteractionState.hasMarkedText()
+                && !editorInteractionState.isSettled(withStorageText: store.text)
+            let measuredTextHeight = isStaleAfterNoteSwipe
+                ? nil
+                : editorInteractionState.measuredContentHeight(
+                    verticalInset: verticalInset,
+                    searchingIn: hostingView
+                )
             let estimatedHeight = estimatedTextHeight(
                 for: store.text,
                 containerWidth: targetWidth,
@@ -3336,10 +3367,11 @@ final class NotchPanelController: NSObject {
         let didChangeHeight = abs(targetHeight - current.height) > 2
         if didChangeHeight {
             let now = ProcessInfo.processInfo.systemUptime
-            let isRapidRepeat = (now - lastAutoGrowTimestamp) < 0.16
+            let isRapidRepeat = !bypassRapidSuppression && (now - lastAutoGrowTimestamp) < 0.16
             lastAutoGrowTimestamp = now
             let shouldAnimate = animated
-                && startsEventMonitoring
+                && !reduceMotionProvider()
+                && (startsEventMonitoring || simulatesLiveHeightAnimationForTesting)
                 && !editorInteractionState.hasMarkedText()
                 && !isRapidRepeat
 
@@ -3351,41 +3383,18 @@ final class NotchPanelController: NSObject {
                     drawerPanel.maxSize.height = effectiveMaxHostHeight
                     drawerPanel.contentMaxSize.height = effectiveMaxHostHeight
                 }
-                let nextContentOriginY = NotchGeometry.pixelAlignedFloor(
-                    current.maxY - targetHeight,
-                    scale: display.backingScaleFactor
-                )
-                let nextContentFrame = NSRect(
-                    x: NotchGeometry.pixelAlignedFloor(
-                        display.frame.maxX - current.width,
-                        scale: display.backingScaleFactor
-                    ),
-                    y: nextContentOriginY,
-                    width: current.width,
-                    height: targetHeight
-                )
-                let hostOriginX = NotchGeometry.pixelAlignedFloor(
-                    nextContentFrame.minX - NotchGeometry.edgeShadowInset,
-                    scale: display.backingScaleFactor
-                )
-                let hostOriginY = NotchGeometry.pixelAlignedFloor(
-                    nextContentFrame.minY - NotchGeometry.edgeShadowVerticalInset,
-                    scale: display.backingScaleFactor
-                )
-                let nextHostFrame = NSRect(
-                    x: hostOriginX,
-                    y: hostOriginY,
-                    width: ceil(display.frame.maxX) - hostOriginX,
-                    height: ceil(targetHeight + NotchGeometry.edgeShadowVerticalInset * 2)
-                )
-                dockedEdgeVerticalCenterRatio = NotchGeometry.edgeDockedVerticalCenterRatio(
-                    for: nextContentFrame,
-                    in: display
-                )
-                drawerState.floatingSize = nextContentFrame.size
-                applyFixedEdgeHostFrame(nextHostFrame)
-                if rightEdgeMotion.phase == .revealed {
-                    edgeSlideContainerView?.setTranslationX(0)
+                if shouldAnimate {
+                    beginSmoothHeightTransition(
+                        from: current.height,
+                        to: targetHeight,
+                        width: current.width,
+                        topY: current.maxY,
+                        isRightEdge: true,
+                        duration: 0.20
+                    )
+                } else {
+                    stopHeightDisplayLink()
+                    applyEdgeDockedHeight(targetHeight, width: current.width, topY: current.maxY, display: display)
                 }
             } else if isPinned {
                 let effectiveMaxHeight = max(Self.floatingMaxManualHeight, screenCap)
@@ -3394,15 +3403,28 @@ final class NotchPanelController: NSObject {
                     drawerPanel.maxSize.height = effectiveMaxHeight
                     drawerPanel.contentMaxSize.height = effectiveMaxHeight
                 }
-                let nextFrame = NSRect(
-                    x: current.origin.x,
-                    y: current.maxY - targetHeight,
-                    width: current.width,
-                    height: targetHeight
-                )
-                drawerState.floatingSize = nextFrame.size
-                applyProgrammaticFloatingFrame(nextFrame, animated: shouldAnimate, duration: 0.12)
+                if shouldAnimate {
+                    beginSmoothHeightTransition(
+                        from: current.height,
+                        to: targetHeight,
+                        width: current.width,
+                        topY: current.maxY,
+                        isRightEdge: false,
+                        duration: 0.20
+                    )
+                } else {
+                    stopHeightDisplayLink()
+                    let nextFrame = NSRect(
+                        x: current.origin.x,
+                        y: current.maxY - targetHeight,
+                        width: current.width,
+                        height: targetHeight
+                    )
+                    drawerState.floatingSize = nextFrame.size
+                    applyProgrammaticFloatingFrame(nextFrame, animated: false)
+                }
             } else {
+                stopHeightDisplayLink()
                 let nextFrame = NotchGeometry.topCenteredFrame(
                     for: NSSize(width: activeLayout.expandedSize.width, height: targetHeight),
                     topY: topY,
@@ -3550,8 +3572,11 @@ final class NotchPanelController: NSObject {
     }
 
     private func scheduleAutoGrow(allowShrink: Bool, ensureCaretVisible: Bool) {
-        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil,
-              !noteSwipeStateMachine.isHorizontallyLocked, !drawerState.noteSwipe.isInteracting else { return }
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil else { return }
+        if isNoteSwipeActive {
+            pendingAutoGrowAfterSwipe = true
+            return
+        }
         if ensureCaretVisible {
             pendingAutoGrowEnsureCaret = true
         }
@@ -3669,6 +3694,7 @@ final class NotchPanelController: NSObject {
             floatingWidth = clampedWidth
         }
         if heightChanged {
+            stopHeightDisplayLink()
             autoGrowGeneration &+= 1
             manualFloatingBaselineHeight = clampedHeight
             hasManualFloatingHeight = true
@@ -3876,23 +3902,388 @@ final class NotchPanelController: NSObject {
         return .note(store.activeTabID)
     }
 
+    var isNoteSwipeActive: Bool {
+        noteSwipeStateMachine.isHorizontallyLocked
+            || drawerState.noteSwipe.isInteracting
+            || drawerState.noteSwipe.isAnimatingSettle
+    }
+
+    var isHeightAnimatingForTesting: Bool {
+        heightDisplayLink != nil
+    }
+
+    var isSwipeDisplayLinkActiveForTesting: Bool {
+        swipeDisplayLink != nil
+    }
+
     private func resetNoteSwipeState() {
+        stopSwipeDisplayLink()
+        stopHeightDisplayLink()
+        notePageSnapshotCache.cancelPrewarm()
+        pendingAutoGrowAfterSwipe = false
         noteSwipeStateMachine.reset()
         drawerState.noteSwipe.resetImmediately()
+    }
+
+    private func applyEdgeDockedHeight(
+        _ height: CGFloat,
+        width: CGFloat,
+        topY: CGFloat,
+        display: DisplayMetrics
+    ) {
+        let nextContentOriginY = NotchGeometry.pixelAlignedFloor(
+            topY - height,
+            scale: display.backingScaleFactor
+        )
+        let nextContentFrame = NSRect(
+            x: NotchGeometry.pixelAlignedFloor(
+                display.frame.maxX - width,
+                scale: display.backingScaleFactor
+            ),
+            y: nextContentOriginY,
+            width: width,
+            height: height
+        )
+        let hostOriginX = NotchGeometry.pixelAlignedFloor(
+            nextContentFrame.minX - NotchGeometry.edgeShadowInset,
+            scale: display.backingScaleFactor
+        )
+        let hostOriginY = NotchGeometry.pixelAlignedFloor(
+            nextContentFrame.minY - NotchGeometry.edgeShadowVerticalInset,
+            scale: display.backingScaleFactor
+        )
+        let nextHostFrame = NSRect(
+            x: hostOriginX,
+            y: hostOriginY,
+            width: ceil(display.frame.maxX) - hostOriginX,
+            height: ceil(height + NotchGeometry.edgeShadowVerticalInset * 2)
+        )
+        dockedEdgeVerticalCenterRatio = NotchGeometry.edgeDockedVerticalCenterRatio(
+            for: nextContentFrame,
+            in: display
+        )
+        drawerState.floatingSize = nextContentFrame.size
+        applyFixedEdgeHostFrame(nextHostFrame)
+        if rightEdgeMotion.phase == .revealed {
+            edgeSlideContainerView?.setTranslationX(0)
+        }
+    }
+
+    private func beginSmoothHeightTransition(
+        from startHeight: CGFloat,
+        to targetHeight: CGFloat,
+        width: CGFloat,
+        topY: CGFloat,
+        isRightEdge: Bool,
+        duration: TimeInterval
+    ) {
+        stopHeightDisplayLink()
+        guard abs(targetHeight - startHeight) > 1 else {
+            applyInterpolatedHeight(targetHeight, width: width, topY: topY, isRightEdge: isRightEdge)
+            return
+        }
+        heightAnimStartTime = ProcessInfo.processInfo.systemUptime
+        heightAnimDuration = max(duration, 0.05)
+        heightAnimStartValue = startHeight
+        heightAnimTargetValue = targetHeight
+        heightAnimFixedTopY = topY
+        heightAnimWidth = width
+        heightAnimIsRightEdge = isRightEdge
+
+        let link = makeRefreshDisplayLink(selector: #selector(heightDisplayLinkTick(_:)))
+        link?.add(to: .main, forMode: .common)
+        heightDisplayLink = link
+    }
+
+    private func makeRefreshDisplayLink(selector: Selector) -> CADisplayLink? {
+        if drawerPanel.isVisible {
+            return drawerPanel.displayLink(target: self, selector: selector)
+        }
+        if let screen = drawerPanel.screen ?? NSScreen.main ?? NSScreen.screens.first {
+            return screen.displayLink(target: self, selector: selector)
+        }
+        return drawerPanel.displayLink(target: self, selector: selector)
+    }
+
+    private func stopHeightDisplayLink() {
+        heightDisplayLink?.invalidate()
+        heightDisplayLink = nil
+    }
+
+    @objc private func heightDisplayLinkTick(_ link: CADisplayLink) {
+        guard isExpanded, !drawerPanel.isUserLiveResizing, dragSession == nil, !isNoteSwipeActive else {
+            stopHeightDisplayLink()
+            return
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - heightAnimStartTime
+        let progress = min(max(elapsed / heightAnimDuration, 0), 1)
+        let inv = 1 - progress
+        let eased = 1 - inv * inv * inv
+        let value = heightAnimStartValue + (heightAnimTargetValue - heightAnimStartValue) * CGFloat(eased)
+        let display = resolvedDisplayMetricsForPanel()
+        let aligned = progress >= 1
+            ? heightAnimTargetValue
+            : NotchGeometry.pixelAlignedRound(value, scale: display.backingScaleFactor)
+        applyInterpolatedHeight(
+            aligned,
+            width: heightAnimWidth,
+            topY: heightAnimFixedTopY,
+            isRightEdge: heightAnimIsRightEdge
+        )
+        if progress >= 1 {
+            stopHeightDisplayLink()
+            schedulePrewarmSwipeNeighbors()
+        }
+    }
+
+    private func applyInterpolatedHeight(
+        _ height: CGFloat,
+        width: CGFloat,
+        topY: CGFloat,
+        isRightEdge: Bool
+    ) {
+        let display = resolvedDisplayMetricsForPanel()
+        if isRightEdge {
+            applyEdgeDockedHeight(height, width: width, topY: topY, display: display)
+        } else {
+            let nextFrame = NSRect(
+                x: currentDrawerFrame.origin.x,
+                y: topY - height,
+                width: width,
+                height: height
+            )
+            drawerState.floatingSize = nextFrame.size
+            applyProgrammaticFloatingFrame(nextFrame, animated: false)
+        }
+        hostingView?.layoutSubtreeIfNeeded()
+        slashPopupController.sync()
+    }
+
+    func currentEditorViewportSize() -> CGSize {
+        let current = currentDrawerFrame
+        let layout = currentLayout()
+        let isShelfVisible = workspaceState.isShelfDropTargeted || !fileShelfStore.items.isEmpty
+        let metrics = NotebookContentLayoutMetrics(
+            layout: layout,
+            isFileShelfVisible: isShelfVisible,
+            isPinned: isPinned,
+            containerSize: current.size
+        )
+        let editorHeight = max(
+            metrics.noteEditorPanelSize.height
+                - NotebookContentLayoutMetrics.markdownToolbarHeight
+                - NotebookContentLayoutMetrics.markdownSeparatorHeight,
+            NotebookContentLayoutMetrics.minimumTextEditorHeight
+        )
+        return CGSize(width: metrics.noteEditorPanelSize.width, height: editorHeight)
+    }
+
+    func currentBackingScaleFactor() -> CGFloat {
+        let panelScale = drawerPanel.backingScaleFactor
+        if panelScale > 0 {
+            return panelScale
+        }
+        return max(1, resolvedDisplayMetricsForPanel().backingScaleFactor)
+    }
+
+    func snapshotForNeighbor(delta: Int) -> NSImage? {
+        guard let target = NotebookPage.neighbor(
+            from: currentNotebookPageIndex,
+            delta: delta,
+            tabs: store.tabs
+        ) else {
+            return nil
+        }
+        return snapshotForPage(target)
+    }
+
+    func snapshotForPage(_ page: NotebookPage) -> NSImage? {
+        notePageSnapshotCache.snapshot(
+            for: page,
+            store: store,
+            goalStore: goalStore,
+            settingsStore: settingsStore,
+            imageStore: imageStore,
+            drawerState: drawerState,
+            editorInteractionState: editorInteractionState,
+            size: currentEditorViewportSize(),
+            scale: currentBackingScaleFactor()
+        )
+    }
+
+    func captureLiveOutgoingSnapshot() -> NSImage? {
+        let size = currentEditorViewportSize()
+        let scale = currentBackingScaleFactor()
+        let appearance = NSAppearance(named: settingsStore.theme.appearanceName)
+
+        if !drawerState.isShowingGoalPage,
+           let scrollView = editorInteractionState.enclosingScrollView() {
+            let savedVAlpha = scrollView.verticalScroller?.alphaValue ?? 0
+            let savedHAlpha = scrollView.horizontalScroller?.alphaValue ?? 0
+            scrollView.verticalScroller?.alphaValue = 0
+            scrollView.horizontalScroller?.alphaValue = 0
+            defer {
+                scrollView.verticalScroller?.alphaValue = savedVAlpha
+                scrollView.horizontalScroller?.alphaValue = savedHAlpha
+            }
+            if let captured = NotePageSnapshotCache.captureLiveView(
+                scrollView,
+                size: size,
+                scale: scale,
+                appearance: appearance
+            ) {
+                return captured
+            }
+        }
+
+        if let stageSnapshot = captureRenderedStageRegion() {
+            return stageSnapshot
+        }
+        return snapshotForPage(currentNotebookPage)
+    }
+
+    /// Captures the exact screen-composited `NoteSwipePageStage` rectangle from `hostingView`
+    /// (including panel background + whichever live view or swipe snapshot is currently shown).
+    func captureRenderedStageRegion() -> NSImage? {
+        guard let host = hostingView else { return nil }
+        let size = currentEditorViewportSize()
+        let scale = currentBackingScaleFactor()
+        let appearance = NSAppearance(named: settingsStore.theme.appearanceName)
+        let targetRect: NSRect
+        if let anchor = drawerState.noteSwipe.livePageContainerView,
+           anchor.window === drawerPanel,
+           anchor.bounds.width > 1,
+           anchor.bounds.height > 1 {
+            targetRect = anchor.convert(anchor.bounds, to: host)
+        } else {
+            let layout = currentLayout()
+            let topPadding = isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset
+            let stageTop = topPadding + NotebookContentLayoutMetrics.toolbarHeight
+            targetRect = NSRect(x: 0, y: stageTop, width: size.width, height: size.height)
+        }
+        return NotePageSnapshotCache.captureLiveView(
+            host,
+            rect: targetRect,
+            size: size,
+            scale: scale,
+            appearance: appearance
+        )
+    }
+
+    func schedulePrewarmSwipeNeighbors() {
+        guard isPanelVisibleForNoteSwitching, !isNoteSwipeActive else { return }
+        notePageSnapshotCache.schedulePrewarmNeighbors(
+            currentIndex: currentNotebookPageIndex,
+            store: store,
+            goalStore: goalStore,
+            settingsStore: settingsStore,
+            imageStore: imageStore,
+            drawerState: drawerState,
+            editorInteractionState: editorInteractionState,
+            sizeProvider: { [weak self] in
+                self?.currentEditorViewportSize() ?? .zero
+            },
+            scaleProvider: { [weak self] in
+                self?.currentBackingScaleFactor() ?? 2.0
+            },
+            canPrewarm: { [weak self] in
+                guard let self else { return false }
+                return self.isPanelVisibleForNoteSwitching && !self.isNoteSwipeActive && self.heightDisplayLink == nil
+            }
+        )
+    }
+
+    private func startSwipeDisplayLinkIfNeeded() {
+        guard drawerState.noteSwipe.isAnimatingSettle else {
+            stopSwipeDisplayLink()
+            return
+        }
+        guard !usesManualSwipeClockForTesting else { return }
+        guard swipeDisplayLink == nil else { return }
+        lastSwipeDisplayLinkTimestamp = nil
+        let link = makeRefreshDisplayLink(selector: #selector(swipeDisplayLinkTick(_:)))
+        link?.add(to: .main, forMode: .common)
+        swipeDisplayLink = link
+    }
+
+    private func stopSwipeDisplayLink() {
+        swipeDisplayLink?.invalidate()
+        swipeDisplayLink = nil
+        lastSwipeDisplayLinkTimestamp = nil
+    }
+
+    @objc private func swipeDisplayLinkTick(_ link: CADisplayLink) {
+        let dt: TimeInterval
+        if let last = lastSwipeDisplayLinkTimestamp {
+            dt = link.timestamp - last
+        } else {
+            let estimated = link.targetTimestamp - link.timestamp
+            dt = (estimated > 0 && estimated <= NoteSwipeSpringMotion.maxStepDt) ? estimated : (1.0 / 120.0)
+        }
+        lastSwipeDisplayLinkTimestamp = link.timestamp
+        _ = stepSwipeAnimation(dt: dt)
+    }
+
+    @discardableResult
+    func stepSwipeAnimation(dt: TimeInterval) -> Bool {
+        let settled = drawerState.noteSwipe.stepSpring(dt: dt)
+        if settled {
+            stopSwipeDisplayLink()
+        }
+        return settled
+    }
+
+    private func handleNoteSwipeSettled() {
+        stopSwipeDisplayLink()
+        let shouldRunAutoGrow = pendingAutoGrowAfterSwipe
+        pendingAutoGrowAfterSwipe = false
+        if shouldRunAutoGrow && isExpanded {
+            let runHeightUpdate: @MainActor () -> Void = { [weak self] in
+                guard let self, self.isExpanded, !self.isNoteSwipeActive else { return }
+                if self.isPinned {
+                    self.updateAutoGrowHeight(
+                        allowShrink: true,
+                        animated: true,
+                        ensureCaretVisible: false,
+                        bypassRapidSuppression: true
+                    )
+                } else if self.drawerState.dockedHeight != nil {
+                    self.updateAutoGrowHeight(
+                        allowShrink: true,
+                        animated: true,
+                        ensureCaretVisible: false,
+                        shrinkOnly: true,
+                        bypassRapidSuppression: true
+                    )
+                }
+            }
+            if !drawerState.isShowingGoalPage && !editorInteractionState.isSettled(withStorageText: store.text) {
+                RunLoop.main.perform(inModes: [.common]) {
+                    MainActor.assumeIsolated { runHeightUpdate() }
+                }
+            } else {
+                runHeightUpdate()
+            }
+        }
+        schedulePrewarmSwipeNeighbors()
     }
 
     @discardableResult
     func selectPreviousNotePage() -> Bool {
         guard isPanelVisibleForNoteSwitching, !hasActiveIMEComposition else { return false }
         resetNoteSwipeState()
-        return switchNotePage(by: -1, focusAfterSwitch: true)
+        let switched = switchNotePage(by: -1, focusAfterSwitch: true)
+        if switched { schedulePrewarmSwipeNeighbors() }
+        return switched
     }
 
     @discardableResult
     func selectNextNotePage() -> Bool {
         guard isPanelVisibleForNoteSwitching, !hasActiveIMEComposition else { return false }
         resetNoteSwipeState()
-        return switchNotePage(by: 1, focusAfterSwitch: true)
+        let switched = switchNotePage(by: 1, focusAfterSwitch: true)
+        if switched { schedulePrewarmSwipeNeighbors() }
+        return switched
     }
 
     @discardableResult
@@ -3935,6 +4326,17 @@ final class NotchPanelController: NSObject {
             && !slashSession.isPresented
             && !hasActiveIMEComposition
 
+        let input = NoteScrollEventInput(event: event)
+        let isNewPhysicalTouch = input.phase.contains(.mayBegin) || input.phase.contains(.began)
+        var caughtOffset: CGFloat? = nil
+        if isNewPhysicalTouch && canStartNewGesture {
+            stopHeightDisplayLink()
+            if drawerState.noteSwipe.isAnimatingSettle {
+                stopSwipeDisplayLink()
+                caughtOffset = drawerState.noteSwipe.catchMidFlight()
+            }
+        }
+
         let currentIndex = currentNotebookPageIndex
         let pageCount = 1 + store.tabs.count
         let hasPrevious = currentIndex > 0
@@ -3944,12 +4346,13 @@ final class NotchPanelController: NSObject {
         let location = event.locationInWindow
 
         let action = noteSwipeStateMachine.handle(
-            NoteScrollEventInput(event: event),
+            input,
             pageWidth: pageWidth,
             hasPrevious: hasPrevious,
             hasNext: hasNext,
             reduceMotion: reduceMotion,
-            canStartNewGesture: canStartNewGesture
+            canStartNewGesture: canStartNewGesture,
+            activeSettleOffset: caughtOffset
         ) { [weak self] deltaX in
             guard let self else { return false }
             return HorizontalScrollProbe.canScrollHorizontally(
@@ -3961,30 +4364,75 @@ final class NotchPanelController: NSObject {
 
         switch action {
         case .passThrough:
+            // If we froze an in-flight settle glide on touch-down and then locked vertical/diagonal,
+            // resume settling the page cleanly to 0 while letting the vertical scroll pass through.
+            if drawerState.noteSwipe.isInteracting && abs(drawerState.noteSwipe.visualOffset) > 0.5 {
+                if drawerState.noteSwipe.beginSpringToZero(initialVelocityX: 0, reduceMotion: reduceMotion) {
+                    startSwipeDisplayLinkIfNeeded()
+                }
+            }
             return false
         case .consumeNoOp:
             return true
         case .updateOffset(let offset):
             cancelCollapse()
             cancelEdgeCollapse()
-            drawerState.noteSwipe.updateInteractiveOffset(offset)
+            notePageSnapshotCache.cancelPrewarm()
+            drawerState.noteSwipe.updateInteractiveOffset(offset) { [weak self] side in
+                self?.snapshotForNeighbor(delta: side)
+            }
             return true
-        case .cancelToZero:
-            drawerState.noteSwipe.animateCancelToZero(reduceMotion: reduceMotion)
+        case let .cancelToZero(releaseVelocityX):
+            if drawerState.noteSwipe.beginSpringToZero(
+                initialVelocityX: releaseVelocityX,
+                reduceMotion: reduceMotion
+            ) {
+                startSwipeDisplayLinkIfNeeded()
+            }
             return true
-        case let .commit(direction, releaseOffset):
-            let outgoing = currentNotebookPage
+        case let .commit(direction, releaseOffset, releaseVelocityX):
+            let reversingMidFlight = drawerState.noteSwipe.outgoingSnapshot != nil
+                && drawerState.noteSwipe.settleDirection != 0
+                && direction == -drawerState.noteSwipe.settleDirection
+            let outgoingSnap: NSImage?
+            let incomingSnap: NSImage?
+            if reversingMidFlight {
+                // Seamlessly reuse existing snapshots when reversing a caught mid-flight glide.
+                outgoingSnap = drawerState.noteSwipe.incomingSnapshot
+                incomingSnap = drawerState.noteSwipe.outgoingSnapshot
+            } else {
+                outgoingSnap = reduceMotion ? nil : captureLiveOutgoingSnapshot()
+                if reduceMotion {
+                    incomingSnap = nil
+                } else if drawerState.noteSwipe.incomingSide == direction,
+                          let existing = drawerState.noteSwipe.incomingSnapshot {
+                    incomingSnap = existing
+                } else {
+                    incomingSnap = snapshotForNeighbor(delta: direction)
+                }
+            }
+
             let shouldFocus = drawerPanel.isKeyWindow
             if switchNotePage(by: direction, focusAfterSwitch: shouldFocus) {
-                drawerState.noteSwipe.animateCommitTransition(
-                    outgoingPage: outgoing,
+                if isPinned || drawerState.dockedHeight != nil {
+                    pendingAutoGrowAfterSwipe = true
+                }
+                if drawerState.noteSwipe.beginCommitGlide(
+                    outgoingSnapshot: outgoingSnap,
+                    incomingSnapshot: incomingSnap,
                     direction: direction,
                     releaseOffset: releaseOffset,
+                    releaseVelocityX: releaseVelocityX,
                     pageWidth: pageWidth,
                     reduceMotion: reduceMotion
-                )
-            } else {
-                drawerState.noteSwipe.animateCancelToZero(reduceMotion: reduceMotion)
+                ) {
+                    startSwipeDisplayLinkIfNeeded()
+                }
+            } else if drawerState.noteSwipe.beginSpringToZero(
+                initialVelocityX: releaseVelocityX,
+                reduceMotion: reduceMotion
+            ) {
+                startSwipeDisplayLinkIfNeeded()
             }
             return true
         }
@@ -4583,6 +5031,8 @@ final class NotchPanelController: NSObject {
         old.onScrollWheel = nil
         old.onEscape = nil
         old.onNoteKey = nil
+        stopSwipeDisplayLink()
+        stopHeightDisplayLink()
         old.onUserResize = nil
         old.onWindowDidMove = nil
         old.onTriggerClick = { _ in true }
@@ -5523,7 +5973,7 @@ final class NotchPanelController: NSObject {
             self.collapseTask = nil
             guard self.activeMenuTrackingCount == 0, !self.isModalPanelActive, !self.isPinned else { return }
             guard !self.isDrawerActivated else { return }
-            guard !self.noteSwipeStateMachine.isHorizontallyLocked, !self.drawerState.noteSwipe.isInteracting else { return }
+            guard !self.isNoteSwipeActive else { return }
             guard !self.editorInteractionState.isDraggingSelection else { return }
             guard !self.workspaceState.isDraggingShelfItem else { return }
             guard !self.isPointInExpandedStayRegion(self.pointerLocationProvider()) else { return }

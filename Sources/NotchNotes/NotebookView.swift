@@ -16,7 +16,7 @@ enum NoteTextInsets {
 }
 
 @MainActor
-private enum WarmInkEditorConfigCache {
+enum WarmInkEditorConfigCache {
     private struct Key: Hashable {
         let language: AppLanguage
         let theme: NotchTheme
@@ -171,6 +171,7 @@ final class DrawerState: ObservableObject {
     @Published var isShowingCompletedTodayList = false
     @Published var goalFocusRequestID: Int = 0
     var todayMeasuredContentHeight: CGFloat?
+    var todayScrollY: CGFloat = 0
     var onTodayContentHeightChanged: (() -> Void)?
     var triggerTodayHeroCompleteForTesting: (() -> Bool)?
     var triggerTodaySecondaryCompleteForTesting: ((UUID) -> Bool)?
@@ -240,6 +241,7 @@ final class DrawerState: ObservableObject {
         guard !isShowingGoalPage else { return }
         guard !editor.hasMarkedText() else { return }
         editor.flushPendingTextIfNeeded()
+        editor.recordCurrentScrollPosition(for: store.activeTabID)
         if let range = editor.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
@@ -255,15 +257,31 @@ final class DrawerState: ObservableObject {
         if !wasShowingGoal && (store.activeTabID == id || editor.hasMarkedText()) {
             return
         }
-        if !wasShowingGoal {
+        if wasShowingGoal {
+            recordCurrentTodayScrollY()
+        } else {
             editor.flushPendingTextIfNeeded()
+            editor.recordCurrentScrollPosition(for: store.activeTabID)
             if let range = editor.currentSelectionRange() {
                 store.updateSelection(for: store.activeTabID, range: range)
             }
         }
         isShowingGoalPage = false
         todayAnimationCoordinator.cancelAllAnimations()
+        let activeTabChanged = store.activeTabID != id
         store.selectTab(id)
+        if wasShowingGoal && !activeTabChanged {
+            editor.restoreSelection(store.selectionRange(for: id), reveal: false)
+        }
+    }
+
+    func recordCurrentTodayScrollY() {
+        guard isShowingGoalPage,
+              let root = noteSwipe.livePageContainerView?.superview ?? noteSwipe.livePageContainerView,
+              let scroll = NotePageSnapshotCache.firstScrollView(in: root) else {
+            return
+        }
+        todayScrollY = max(0, scroll.contentView.bounds.origin.y)
     }
 
     let focusTimer: FocusTimer
@@ -1044,56 +1062,11 @@ private struct NoteSwipePageStage: View {
         size.width + NoteSwipePresentationState.pageGap
     }
 
-    private var currentIndex: Int {
-        NotebookPage.currentIndex(
-            isShowingGoalPage: drawerState.isShowingGoalPage,
-            activeTabID: store.activeTabID,
-            tabs: store.tabs
-        )
-    }
-
-    private var adjacentPreview: (page: NotebookPage, xOffset: CGFloat)? {
-        let offset = swipeState.visualOffset
-        guard abs(offset) > 0.5 else { return nil }
-        if let outgoing = swipeState.outgoingPageForSettle, swipeState.settleDirection != 0 {
-            let x = swipeState.settleDirection > 0 ? (offset - stride) : (offset + stride)
-            return (outgoing, x)
-        }
-        if offset < -0.5,
-           let next = NotebookPage.neighbor(from: currentIndex, delta: 1, tabs: store.tabs) {
-            return (next, offset + stride)
-        }
-        if offset > 0.5,
-           let previous = NotebookPage.neighbor(from: currentIndex, delta: -1, tabs: store.tabs) {
-            return (previous, offset - stride)
-        }
-        return nil
-    }
-
     var body: some View {
         let offset = swipeState.visualOffset
-        ZStack(alignment: .topLeading) {
-            if let preview = adjacentPreview {
-                NoteSwipeAdjacentPreview(
-                    page: preview.page,
-                    store: store,
-                    goalStore: goalStore,
-                    settingsStore: settingsStore,
-                    size: size,
-                    isPinned: drawerState.isPinned
-                )
-                .frame(width: size.width, height: size.height, alignment: .topLeading)
-                .clipped()
-                .overlay(alignment: preview.xOffset > offset ? .leading : .trailing) {
-                    Rectangle()
-                        .fill(palette.dividerColor)
-                        .frame(width: 1)
-                }
-                .offset(x: preview.xOffset)
-                .animation(nil, value: preview.xOffset)
-                .allowsHitTesting(false)
-            }
+        let isSettleMode = swipeState.isShowingSettleSnapshots
 
+        ZStack(alignment: .topLeading) {
             Group {
                 if drawerState.isShowingGoalPage {
                     GoalPageView(
@@ -1116,118 +1089,86 @@ private struct NoteSwipePageStage: View {
                     )
                 }
             }
-            .frame(width: size.width, height: size.height)
-            .offset(x: offset)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(PageStageCaptureAnchor(swipeState: swipeState))
+            .offset(x: isSettleMode ? 0 : offset)
+            .opacity(isSettleMode ? 0 : 1)
             .animation(nil, value: offset)
+            .animation(nil, value: isSettleMode)
+
+            if isSettleMode,
+               let outgoing = swipeState.outgoingSnapshot,
+               let incoming = swipeState.incomingSnapshot {
+                let outgoingX = offset - CGFloat(swipeState.settleDirection) * stride
+                snapshotLayer(outgoing)
+                    .offset(x: outgoingX)
+                    .animation(nil, value: outgoingX)
+                    .allowsHitTesting(false)
+
+                snapshotLayer(incoming)
+                    .overlay(alignment: swipeState.settleDirection > 0 ? .leading : .trailing) {
+                        if abs(offset) > 0.5 {
+                            Rectangle()
+                                .fill(palette.dividerColor)
+                                .frame(width: 1)
+                                .offset(x: swipeState.settleDirection > 0 ? -1 : 1)
+                        }
+                    }
+                    .offset(x: offset)
+                    .animation(nil, value: offset)
+                    .allowsHitTesting(false)
+            } else if abs(offset) > 0.5,
+                      swipeState.incomingSide != 0,
+                      let incoming = swipeState.incomingSnapshot {
+                let incomingX = offset + CGFloat(swipeState.incomingSide) * stride
+                snapshotLayer(incoming)
+                    .overlay(alignment: swipeState.incomingSide > 0 ? .leading : .trailing) {
+                        Rectangle()
+                            .fill(palette.dividerColor)
+                            .frame(width: 1)
+                            .offset(x: swipeState.incomingSide > 0 ? -1 : 1)
+                    }
+                    .offset(x: incomingX)
+                    .animation(nil, value: incomingX)
+                    .allowsHitTesting(false)
+            }
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    private func snapshotLayer(_ image: NSImage) -> some View {
+        Image(nsImage: image)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size.width, height: size.height)
+            .clipped()
     }
 }
 
-private struct NoteSwipeAdjacentPreview: View {
-    let page: NotebookPage
-    @ObservedObject var store: NoteStore
-    @ObservedObject var goalStore: GoalStore
-    @ObservedObject var settingsStore: AppSettingsStore
-    let size: CGSize
-    let isPinned: Bool
+/// Captures a weak reference to an AppKit view sized exactly to `NoteSwipePageStage` so we can
+/// locate its exact rect inside the hosting view for pixel-exact live page snapshots.
+private struct PageStageCaptureAnchor: NSViewRepresentable {
+    let swipeState: NoteSwipePresentationState
 
-    @Environment(\.notchPalette) private var palette
-
-    var body: some View {
-        switch page {
-        case .goal:
-            goalPreview
-        case .note(let id):
-            notePreview(id: id)
-        }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        view.isHidden = true
+        bind(view)
+        return view
     }
 
-    private var goalPreview: some View {
-        let metrics = TodayLayoutMetrics(size: size, hasDoneItems: goalStore.hasDoneTodos)
-        let undone = goalStore.undoneTodos
-        let heroFont = Font(EditorFontResolver.resolveGoalTitleNSFont(size: metrics.heroFontSize))
-        let restFont: Font = settingsStore.editorFontStyle == .handwritten
-            ? Font(EditorFontResolver.resolveGoalTitleNSFont(size: metrics.restFontSize))
-            : .system(size: max(14.5, metrics.restFontSize - 1.5))
-
-        return VStack(alignment: .leading, spacing: 0) {
-            if let hero = undone.first {
-                HStack(alignment: .top, spacing: metrics.heroGap) {
-                    Circle()
-                        .strokeBorder(palette.todayGold, lineWidth: 1.8)
-                        .frame(width: metrics.heroRingSize, height: metrics.heroRingSize)
-                        .padding(.top, metrics.heroRingTopOffset)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(hero.text)
-                            .font(heroFont)
-                            .foregroundStyle(palette.todayHeroText)
-                            .lineLimit(3)
-                        GoalUnderlineShape()
-                            .stroke(palette.todayGold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                            .frame(width: min(160, metrics.heroTextWidth(for: size.width)), height: 10)
-                    }
-                }
-                VStack(alignment: .leading, spacing: metrics.restRowSpacing) {
-                    ForEach(undone.dropFirst().prefix(5)) { item in
-                        HStack(alignment: .top, spacing: metrics.restGap) {
-                            Circle()
-                                .strokeBorder(palette.todayRingMuted, lineWidth: 1.5)
-                                .frame(width: metrics.restRingSize, height: metrics.restRingSize)
-                                .padding(.top, 2)
-                            Text(item.text)
-                                .font(restFont)
-                                .foregroundStyle(palette.todaySecondaryText)
-                                .lineLimit(2)
-                        }
-                    }
-                }
-                .padding(.top, metrics.restTopMargin)
-                .padding(.leading, metrics.restLeadingOffset)
-            } else if !goalStore.doneTodos.isEmpty {
-                VStack(spacing: 4) {
-                    Text(settingsStore.strings.todayAllDoneTitle)
-                        .font(EditorFontResolver.resolveGoalTitleSwiftUIFont(size: 25))
-                        .foregroundStyle(palette.todaySecondaryText)
-                    TodayAllDoneUnderlineShape()
-                        .stroke(palette.todayGold, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
-                        .frame(width: 120, height: 12)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            } else {
-                Text(settingsStore.strings.todayAddFirstPlaceholder)
-                    .font(restFont)
-                    .foregroundStyle(palette.todayFaintText)
-                    .padding(.leading, metrics.restLeadingOffset + metrics.restRingSize + metrics.restGap)
-            }
-        }
-        .padding(.horizontal, metrics.horizontalPadding)
-        .padding(.top, metrics.topPadding)
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    func updateNSView(_ nsView: NSView, context: Context) {
+        bind(nsView)
     }
 
-    private func notePreview(id: UUID) -> some View {
-        let rawText = store.tabs.first(where: { $0.id == id })?.text ?? ""
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedFont = EditorFontResolver.resolve(style: settingsStore.editorFontStyle)
-        let verticalInset = NoteTextInsets.vertical(isPinned: isPinned)
-
-        return Group {
-            if trimmed.isEmpty {
-                Text(settingsStore.strings.startTypingPlaceholder)
-                    .font(resolvedFont.swiftUIFont(size: resolvedFont.isHandwrittenActive ? resolvedFont.fontSize : 14.5))
-                    .foregroundStyle(palette.placeholderText)
-            } else {
-                Text(String(rawText.prefix(600)))
-                    .font(resolvedFont.swiftUIFont(size: resolvedFont.fontSize))
-                    .foregroundStyle(Color(nsColor: settingsStore.theme.editorTheme.bodyText))
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    private func bind(_ view: NSView) {
+        let swipeState = self.swipeState
+        RunLoop.main.perform(inModes: [.common]) { [weak view] in
+            MainActor.assumeIsolated {
+                guard let view else { return }
+                swipeState.livePageContainerView = view
             }
         }
-        .padding(.horizontal, NoteTextInsets.horizontal)
-        .padding(.vertical, verticalInset)
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
 }
 
@@ -1853,7 +1794,8 @@ struct MarkdownNoteEditor: View {
                 onCommandSelector: handleCommandSelector,
                 onResignFirstResponder: {
                     editorInteractionState.handleEditorDidResignFirstResponder()
-                }
+                },
+                scrollPositionStore: editorInteractionState.scrollPositionStore
             )
             .background {
                 EditorFocusBinder(state: editorInteractionState)

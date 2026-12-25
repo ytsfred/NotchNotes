@@ -318,6 +318,22 @@ struct GoalPageView: View {
                 return true
             }
             handlePendingFocusRequestIfNeeded()
+            if drawerState.todayScrollY > 0.5 {
+                let targetY = drawerState.todayScrollY
+                let swipeState = drawerState.noteSwipe
+                RunLoop.main.perform(inModes: [.common]) {
+                    MainActor.assumeIsolated {
+                        guard let container = swipeState.livePageContainerView,
+                              let scroll = NotePageSnapshotCache.firstScrollView(in: container),
+                              let doc = scroll.documentView else { return }
+                        scroll.layoutSubtreeIfNeeded()
+                        let maxY = max(0, doc.bounds.height - scroll.contentView.bounds.height)
+                        let clampedY = min(max(targetY, 0), maxY)
+                        scroll.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                    }
+                }
+            }
         }
         .onDisappear {
             drawerState.isReorderingTodayTodo = false

@@ -74,6 +74,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     public var onCommandSelector: ((Selector) -> Bool)?
     /// Fires when the underlying `NSTextView` resigns first responder.
     public var onResignFirstResponder: (() -> Void)?
+    /// Optional shared scroll-offset store so scroll positions persist across view unmount/remount
+    /// and match offscreen swipe snapshots.
+    public var scrollPositionStore: MarkdownScrollPositionStore?
 
     public init(
         text: Binding<String>,
@@ -91,7 +94,8 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
         onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
         onCommandSelector: ((Selector) -> Bool)? = nil,
-        onResignFirstResponder: (() -> Void)? = nil
+        onResignFirstResponder: (() -> Void)? = nil,
+        scrollPositionStore: MarkdownScrollPositionStore? = nil
     ) {
         self._text = text
         self._isWikiLinkActive = isWikiLinkActive
@@ -109,6 +113,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         self.onCommandSelector = onCommandSelector
         self.onResignFirstResponder = onResignFirstResponder
+        self.scrollPositionStore = scrollPositionStore
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
@@ -193,11 +198,16 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // upfront; otherwise TextKit 2 viewport layout causes scroll drift.
         textLayoutManager.ensureLayout(for: textLayoutManager.documentRange)
 
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: -scrollView.contentInsets.top))
+        let initialScrollY = scrollPositionStore?.scrollY(for: documentId) ?? -scrollView.contentInsets.top
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: initialScrollY))
         scrollView.clampToInsets()
         scrollView.reflectScrolledClipView(scrollView.contentView)
 
         context.coordinator.textView = textView
+        context.coordinator.scrollPositionStore = scrollPositionStore
+        if let savedY = scrollPositionStore?.scrollY(for: documentId) {
+            context.coordinator.scrollYByDocumentID[documentId] = savedY
+        }
         context.coordinator.wikiLinkMetadata = initialState.metadata
         context.coordinator.onCaretRectChange = onCaretRectChange
         context.coordinator.onInlineSelectionChange = onInlineSelectionChange
@@ -246,6 +256,13 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
                 coordinator.fixWritingToolsChildWindowIfNeeded(textView: textView)
             }
             scrollView.clampToInsets()
+            if let docID = coordinator.documentId {
+                let currentY = scrollView.contentView.bounds.origin.y
+                coordinator.scrollYByDocumentID[docID] = currentY
+                MainActor.assumeIsolated {
+                    coordinator.scrollPositionStore?.setScrollY(currentY, for: docID)
+                }
+            }
             coordinator.refreshActiveLinkCaretRect()
             coordinator.updateCodeBlockSelection(textView: textView)
         }
@@ -262,13 +279,22 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.onResignFirstResponder = onResignFirstResponder
 
         let isNodeSwitch = context.coordinator.documentId != documentId
+        context.coordinator.scrollPositionStore = scrollPositionStore
         let restoredScrollY: CGFloat? = {
-            guard isNodeSwitch else { return nil }
-            if let previousDocumentID = context.coordinator.documentId {
-                context.coordinator.scrollYByDocumentID[previousDocumentID] =
-                    nsView.contentView.bounds.origin.y
+            guard isNodeSwitch else {
+                if !context.coordinator.didInitialFormatting,
+                   let savedY = scrollPositionStore?.scrollY(for: documentId) {
+                    return savedY
+                }
+                return nil
             }
-            return context.coordinator.scrollYByDocumentID[documentId]
+            if let previousDocumentID = context.coordinator.documentId {
+                let prevY = nsView.contentView.bounds.origin.y
+                context.coordinator.scrollYByDocumentID[previousDocumentID] = prevY
+                scrollPositionStore?.setScrollY(prevY, for: previousDocumentID)
+            }
+            return scrollPositionStore?.scrollY(for: documentId)
+                ?? context.coordinator.scrollYByDocumentID[documentId]
                 ?? -nsView.contentInsets.top
         }()
         let wtActive: Bool = {
@@ -379,7 +405,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.rebuildTextStorageAndStyle(
             textView,
             from: text,
-            invalidateLayout: isNodeSwitch
+            invalidateLayout: isNodeSwitch || !context.coordinator.didInitialFormatting
         )
         if let tv = nsView.documentView as? NativeTextView {
             tv.recalcOverscroll(for: nsView)

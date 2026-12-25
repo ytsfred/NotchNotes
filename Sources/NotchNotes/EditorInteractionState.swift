@@ -102,6 +102,7 @@ enum MarkdownCommand: CaseIterable, Identifiable {
 @MainActor
 final class EditorInteractionState: ObservableObject {
     @Published private(set) var isDraggingSelection = false
+    let scrollPositionStore = MarkdownScrollPositionStore()
     var onSelectionChange: ((NSRange) -> Void)?
     var onEditorSnapshotChange: (((text: String, selectedRange: NSRange, hasMarkedText: Bool)) -> Void)?
     var onEditorContentChanged: ((_ hasMarkedText: Bool) -> Void)?
@@ -330,6 +331,24 @@ final class EditorInteractionState: ObservableObject {
     func flushPendingTextIfNeeded() {
         guard let textView, !textView.hasMarkedText() else { return }
         (textView.delegate as? NativeTextViewCoordinator)?.flushPendingTextToBindingIfNeeded()
+    }
+
+    func currentScrollY() -> CGFloat? {
+        textView?.enclosingScrollView?.contentView.bounds.origin.y
+    }
+
+    func enclosingScrollView() -> NSScrollView? {
+        textView?.enclosingScrollView
+    }
+
+    func recordCurrentScrollPosition(for tabID: UUID) {
+        if let y = currentScrollY() {
+            scrollPositionStore.setScrollY(y, for: tabID.uuidString)
+        }
+    }
+
+    func savedScrollY(for tabID: UUID) -> CGFloat {
+        scrollPositionStore.scrollY(for: tabID.uuidString) ?? 0
     }
 
     @discardableResult
@@ -1127,21 +1146,24 @@ final class EditorInteractionState: ObservableObject {
         if textView != nil {
             applySelection(range, reveal: reveal)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self, weak rootView] in
-            guard let self,
-                  self.selectionRestoreGeneration == generation,
-                  let targetRange = self.pendingSelectionRange else {
-                return
-            }
-            if let rootView {
-                self.refreshTextView(searchingIn: rootView)
-                if let textView = self.textView {
-                    self.observeEditorNotifications(in: textView)
+        let timer = Timer(timeInterval: 0.02, repeats: false) { [weak self, weak rootView] _ in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.selectionRestoreGeneration == generation,
+                      let targetRange = self.pendingSelectionRange else {
+                    return
                 }
+                if let rootView {
+                    self.refreshTextView(searchingIn: rootView)
+                    if let textView = self.textView {
+                        self.observeEditorNotifications(in: textView)
+                    }
+                }
+                self.applySelection(targetRange, reveal: reveal)
+                self.pendingSelectionRange = nil
             }
-            self.applySelection(targetRange, reveal: reveal)
-            self.pendingSelectionRange = nil
         }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func applySelection(_ range: NSRange, reveal: Bool) {

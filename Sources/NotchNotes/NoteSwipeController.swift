@@ -74,6 +74,90 @@ struct NoteScrollEventInput: Equatable, Sendable {
     }
 }
 
+/// Deterministic, velocity-preserving, critically-damped analytical spring targeting `0`.
+///
+/// Mirrors `RightEdgeDockMotion`'s closed-form spring solver so `CADisplayLink` ticks at any
+/// refresh rate (60Hz / 120Hz ProMotion / external displays) continue seamlessly from finger
+/// release velocity with zero hesitation and zero overshoot.
+struct NoteSwipeSpringMotion: Equatable, Sendable {
+    static let baseOmega: Double = 25.0
+    static let maxOmega: Double = 46.0
+    static let maxStepDt: TimeInterval = 1.0 / 30.0
+    static let positionEpsilon: CGFloat = 0.25
+    static let velocityEpsilon: CGFloat = 4.0
+
+    private(set) var isAnimating: Bool = false
+    private(set) var position: CGFloat = 0
+    private(set) var velocity: CGFloat = 0
+    private var omega: Double = baseOmega
+
+    mutating func start(from startPosition: CGFloat, initialVelocity: CGFloat) {
+        let x0 = Double(startPosition)
+        guard abs(x0) > Double(Self.positionEpsilon) else {
+            stopAndSnapZero()
+            return
+        }
+        var v0 = Double(initialVelocity.isFinite ? initialVelocity : 0)
+        // Pick omega >= |v0| / |x0| when moving toward 0 so the critically-damped curve
+        // preserves exact finger release velocity x'(0) == v0 with strictly zero overshoot.
+        var resolvedOmega = Self.baseOmega
+        if v0 * x0 < 0 {
+            let needed = abs(v0) / max(abs(x0), 20.0)
+            resolvedOmega = min(max(Self.baseOmega, needed), Self.maxOmega)
+            let maxZeroOvershootSpeed = resolvedOmega * abs(x0)
+            if abs(v0) > maxZeroOvershootSpeed {
+                v0 = (v0 >= 0 ? 1 : -1) * maxZeroOvershootSpeed
+            }
+        } else {
+            v0 = min(max(v0, -2400), 2400)
+        }
+
+        isAnimating = true
+        position = CGFloat(x0)
+        velocity = CGFloat(v0)
+        omega = resolvedOmega
+    }
+
+    mutating func stopKeepingPosition() -> (position: CGFloat, velocity: CGFloat) {
+        let snapshot = (position, velocity)
+        isAnimating = false
+        velocity = 0
+        return snapshot
+    }
+
+    mutating func stopAndSnapZero() {
+        isAnimating = false
+        position = 0
+        velocity = 0
+        omega = Self.baseOmega
+    }
+
+    /// Advances the spring analytically by `dt` seconds. Returns `true` when settled at `0`.
+    @discardableResult
+    mutating func step(dt rawDt: TimeInterval) -> Bool {
+        guard isAnimating else { return false }
+        let dt = min(max(rawDt, 0), Self.maxStepDt)
+        guard dt > 0 else { return false }
+
+        let x0 = Double(position)
+        let v0 = Double(velocity)
+        let decay = exp(-omega * dt)
+        let c1 = x0
+        let c2 = v0 + omega * x0
+        let nextX = (c1 + c2 * dt) * decay
+        let nextV = (c2 - omega * (c1 + c2 * dt)) * decay
+
+        position = CGFloat(nextX)
+        velocity = CGFloat(nextV)
+
+        if abs(position) <= Self.positionEpsilon && abs(velocity) <= Self.velocityEpsilon {
+            stopAndSnapZero()
+            return true
+        }
+        return false
+    }
+}
+
 /// Pure, deterministic state machine for trackpad two-finger horizontal page swiping.
 ///
 /// Sign convention follows macOS AppKit `NSEvent.scrollingDeltaX` (which already honors
@@ -83,7 +167,7 @@ struct NoteScrollEventInput: Equatable, Sendable {
 struct NoteSwipeStateMachine: Equatable, Sendable {
     enum LockState: Equatable, Sendable {
         case idle
-        case undecided(accumX: CGFloat, accumY: CGFloat)
+        case undecided(accumX: CGFloat, accumY: CGFloat, caughtOrigin: CGFloat?)
         case lockedHorizontal
         case lockedVertical
         case cooldownMomentum
@@ -97,9 +181,9 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
         /// Consume the event and update the live follow-finger offset (in points).
         case updateOffset(CGFloat)
         /// Gesture ended past threshold: switch by `direction` (`-1` previous, `+1` next).
-        case commit(direction: Int, releaseOffset: CGFloat)
-        /// Gesture ended below threshold or at boundary: spring back to 0.
-        case cancelToZero
+        case commit(direction: Int, releaseOffset: CGFloat, releaseVelocityX: CGFloat)
+        /// Gesture ended below threshold or at boundary: spring back to 0 continuing from `releaseVelocityX`.
+        case cancelToZero(releaseVelocityX: CGFloat)
     }
 
     static let horizontalLockThreshold: CGFloat = 8.0
@@ -117,6 +201,8 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
     private(set) var visualOffset: CGFloat = 0
     private(set) var velocityX: CGFloat = 0
     private var lastSampleTimestamp: TimeInterval?
+    /// Non-nil when the current horizontal gesture caught a mid-flight settle animation.
+    private var caughtOriginOffset: CGFloat?
 
     var isHorizontallyLocked: Bool {
         lockState == .lockedHorizontal
@@ -156,6 +242,7 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
         visualOffset = 0
         velocityX = 0
         lastSampleTimestamp = nil
+        caughtOriginOffset = nil
     }
 
     mutating func handle(
@@ -165,6 +252,7 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
         hasNext: Bool,
         reduceMotion: Bool,
         canStartNewGesture: Bool,
+        activeSettleOffset: CGFloat? = nil,
         canChildScrollHorizontally: (CGFloat) -> Bool
     ) -> Action {
         // Non-precise or non-phase events (e.g. discrete mouse wheel) never trigger swipe.
@@ -178,35 +266,38 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
                 reset()
                 return .passThrough
             }
-            lockState = .undecided(accumX: 0, accumY: 0)
-            rawOffset = 0
-            visualOffset = 0
+            let caught: CGFloat? = {
+                guard let activeSettleOffset, !reduceMotion, abs(activeSettleOffset) > 0.5 else {
+                    return nil
+                }
+                return activeSettleOffset
+            }()
+            lockState = .undecided(accumX: 0, accumY: 0, caughtOrigin: caught)
+            caughtOriginOffset = caught
+            rawOffset = caught ?? 0
+            visualOffset = caught ?? 0
             velocityX = 0
             lastSampleTimestamp = input.timestamp
             if input.phase.contains(.mayBegin) && input.deltaX == 0 && input.deltaY == 0 {
+                if let caught {
+                    // Freeze the mid-flight glide right under the fingers with zero jump.
+                    return .updateOffset(caught)
+                }
                 return .passThrough
             }
         }
 
         switch lockState {
         case .idle:
-            // Ignore stray momentum or mid-gesture events without a fresh began/mayBegin.
             return .passThrough
 
         case .lockedVertical:
-            if input.phase.contains(.ended) || input.phase.contains(.cancelled) {
-                if input.momentumPhase.isEmpty {
-                    // Keep lockedVertical until momentum finishes or a fresh began arrives.
-                }
-            }
             if input.momentumPhase.contains(.ended) || input.momentumPhase.contains(.cancelled) {
                 reset()
             }
             return .passThrough
 
         case .cooldownMomentum:
-            // Consume all momentum tail from a completed horizontal swipe so it can never
-            // double-flip or scroll the newly switched note.
             if !input.momentumPhase.isEmpty {
                 if input.momentumPhase.contains(.ended) || input.momentumPhase.contains(.cancelled) {
                     reset()
@@ -219,13 +310,16 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
             }
             return .consumeNoOp
 
-        case let .undecided(accumX, accumY):
+        case let .undecided(accumX, accumY, caughtOrigin):
             if !input.momentumPhase.isEmpty {
                 reset()
                 return .passThrough
             }
             if input.phase.contains(.ended) || input.phase.contains(.cancelled) {
                 reset()
+                if caughtOrigin != nil {
+                    return .cancelToZero(releaseVelocityX: 0)
+                }
                 return .passThrough
             }
             let nextX = accumX + input.deltaX
@@ -234,20 +328,21 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
             let absY = abs(nextY)
             let totalDistance = hypot(nextX, nextY)
 
-            // Fast-path vertical lock when clearly scrolling vertically.
             if absY >= Self.verticalLockThreshold && absX < absY * Self.horizontalSlopeRatio {
                 lockState = .lockedVertical
+                caughtOriginOffset = nil
                 return .passThrough
             }
 
             if totalDistance >= Self.diagonalLockDistance || absX >= Self.horizontalLockThreshold {
                 if absX >= Self.horizontalLockThreshold && absX >= absY * Self.horizontalSlopeRatio {
-                    if canChildScrollHorizontally(nextX) {
+                    if caughtOrigin == nil && canChildScrollHorizontally(nextX) {
                         lockState = .lockedVertical
                         return .passThrough
                     }
                     lockState = .lockedHorizontal
-                    rawOffset = nextX
+                    caughtOriginOffset = caughtOrigin
+                    rawOffset = (caughtOrigin ?? 0) + nextX
                     updateVelocity(deltaX: input.deltaX, timestamp: input.timestamp)
                     let nextVisual = reduceMotion
                         ? 0
@@ -261,22 +356,30 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
                     return .updateOffset(nextVisual)
                 } else {
                     lockState = .lockedVertical
+                    caughtOriginOffset = nil
                     return .passThrough
                 }
             }
 
-            lockState = .undecided(accumX: nextX, accumY: nextY)
-            // Keep tiny pure-horizontal starts from jiggling subviews while deciding;
-            // pass through vertical-leaning starts so vertical scroll has zero lag.
+            lockState = .undecided(accumX: nextX, accumY: nextY, caughtOrigin: caughtOrigin)
             if absY > 0 && absX < absY * Self.horizontalSlopeRatio {
                 return .passThrough
+            }
+            if let caughtOrigin {
+                // Keep page smoothly tracking tiny horizontal movement while deciding.
+                let liveVisual = Self.dampedOffset(
+                    rawOffset: caughtOrigin + nextX,
+                    pageWidth: pageWidth,
+                    hasPrevious: hasPrevious,
+                    hasNext: hasNext
+                )
+                visualOffset = liveVisual
+                return .updateOffset(liveVisual)
             }
             return absX > 0 ? .consumeNoOp : .passThrough
 
         case .lockedHorizontal:
             if !input.momentumPhase.isEmpty {
-                // Defensive: if momentum arrived without an explicit `.ended` phase,
-                // finalize the swipe once and enter cooldown.
                 return finishHorizontalGesture(
                     cancelled: false,
                     pageWidth: pageWidth,
@@ -338,21 +441,52 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
         let finalRaw = rawOffset
         let finalVisual = visualOffset
         let finalVelocity = velocityX
+        let caughtOriginOffset = self.caughtOriginOffset
 
         lockState = .cooldownMomentum
         rawOffset = 0
         visualOffset = 0
         velocityX = 0
         lastSampleTimestamp = nil
+        self.caughtOriginOffset = nil
 
         guard !cancelled, finalRaw != 0 else {
-            return .cancelToZero
+            return .cancelToZero(releaseVelocityX: finalVelocity)
+        }
+
+        if let origin = caughtOriginOffset {
+            let gestureDelta = finalRaw - origin
+            let gestureDistance = abs(gestureDelta)
+            let threshold = Self.commitDistanceThreshold(for: pageWidth)
+            let sameVelocityAsDelta = (finalVelocity > 0 && gestureDelta > 0) || (finalVelocity < 0 && gestureDelta < 0)
+            let meetsGestureFlick = gestureDistance >= Self.flickMinDistance
+                && sameVelocityAsDelta
+                && abs(finalVelocity) >= Self.flickMinVelocity
+
+            // 1. Deliberate rapid consecutive swipe or decisive reversal during mid-flight catch.
+            if gestureDelta != 0 && (gestureDistance >= threshold || meetsGestureFlick) {
+                let direction = gestureDelta < 0 ? 1 : -1
+                let canMove = direction > 0 ? hasNext : hasPrevious
+                if canMove {
+                    return .commit(direction: direction, releaseOffset: finalVisual, releaseVelocityX: finalVelocity)
+                }
+                return .cancelToZero(releaseVelocityX: finalVelocity)
+            }
+
+            // 2. Gentle catch / hold / nudge: settle to whichever page is closer after 80ms lookahead.
+            let projected = finalRaw + finalVelocity * 0.08
+            let direction = projected < 0 ? 1 : -1
+            let canMove = direction > 0 ? hasNext : hasPrevious
+            if canMove && abs(projected) >= max(pageWidth * 0.48, 160) {
+                return .commit(direction: direction, releaseOffset: finalVisual, releaseVelocityX: finalVelocity)
+            }
+            return .cancelToZero(releaseVelocityX: finalVelocity)
         }
 
         let direction = finalRaw < 0 ? 1 : -1
         let canMove = direction > 0 ? hasNext : hasPrevious
         guard canMove else {
-            return .cancelToZero
+            return .cancelToZero(releaseVelocityX: finalVelocity)
         }
 
         let distance = abs(finalRaw)
@@ -363,136 +497,187 @@ struct NoteSwipeStateMachine: Equatable, Sendable {
             && abs(finalVelocity) >= Self.flickMinVelocity
 
         if distance >= threshold || meetsFlick {
-            return .commit(direction: direction, releaseOffset: finalVisual)
+            return .commit(direction: direction, releaseOffset: finalVisual, releaseVelocityX: finalVelocity)
         }
-        return .cancelToZero
+        return .cancelToZero(releaseVelocityX: finalVelocity)
     }
 }
 
 /// Visual state published to `NotebookView` during interactive horizontal page swipes.
 ///
-/// Animations are driven explicitly on a 60Hz RunLoop timer rather than SwiftUI's
-/// `withAnimation`, because `NativeTextViewWrapper` (`NSViewRepresentable`) jumps
-/// immediately on implicit SwiftUI animations while pure SwiftUI neighbor previews
-/// interpolate — explicit per-frame offsets keep both pages locked side-by-side
-/// with zero overlap.
+/// Driven by `NotchPanelController`'s screen-refresh-synced `CADisplayLink` via
+/// `NoteSwipeSpringMotion` so interactive drag, velocity-preserving release glide,
+/// and mid-flight catch share one continuous pixel coordinate with zero overlap or jump.
 @MainActor
 final class NoteSwipePresentationState: ObservableObject {
     static let pageGap: CGFloat = 12
-    static let settleDuration: TimeInterval = 0.22
-    static let cancelDuration: TimeInterval = 0.20
 
     @Published var visualOffset: CGFloat = 0
     @Published var isInteracting: Bool = false
-    /// Non-nil only during the brief post-commit settle glide so the outgoing page
-    /// finishes sliding offscreen smoothly while the incoming real page glides to 0.
-    @Published var outgoingPageForSettle: NotebookPage? = nil
-    /// +1 when swiping to next page (outgoing leaves left), -1 when swiping to previous page (outgoing leaves right).
+    @Published var isAnimatingSettle: Bool = false
+    /// High-DPI Retina snapshot rendered by the real offscreen editor / GoalPageView.
+    /// During interactive drag: holds the incoming neighbor page on `incomingSide`.
+    /// During commit settle: holds the incoming page gliding smoothly into `0` while
+    /// the real view finishes laying out underneath.
+    @Published var incomingSnapshot: NSImage? = nil
+    /// `+1` = peeking on the right (next page), `-1` = peeking on the left (previous page), `0` = none.
+    @Published var incomingSide: Int = 0
+    /// High-DPI live capture of the outgoing page taken right before commit (exact scroll position).
+    @Published var outgoingSnapshot: NSImage? = nil
+    /// `+1` when swiping to next page (outgoing leaves left), `-1` when swiping to previous page.
     @Published var settleDirection: Int = 0
 
-    nonisolated(unsafe) private var animationTimer: Timer?
-    private var animationStartTime: TimeInterval = 0
-    private var animationDuration: TimeInterval = 0
-    private var animationStartOffset: CGFloat = 0
+    /// Weak anchor to the live active page container NSView for pixel-exact outgoing capture.
+    weak var livePageContainerView: NSView?
 
-    deinit {
-        animationTimer?.invalidate()
+    private(set) var spring = NoteSwipeSpringMotion()
+    var onSettleCompleted: (() -> Void)?
+
+    var isActive: Bool {
+        isInteracting || isAnimatingSettle || abs(visualOffset) > 0.5
     }
 
-    func updateInteractiveOffset(_ offset: CGFloat) {
-        stopAnimationTimer()
-        if outgoingPageForSettle != nil {
-            outgoingPageForSettle = nil
-            settleDirection = 0
-        }
+    var isShowingSettleSnapshots: Bool {
+        outgoingSnapshot != nil && incomingSnapshot != nil && settleDirection != 0 && (isAnimatingSettle || abs(visualOffset) > 0.5)
+    }
+
+    func catchMidFlight() -> CGFloat? {
+        guard isAnimatingSettle, abs(visualOffset) > 0.5 else { return nil }
+        let (caughtPos, _) = spring.stopKeepingPosition()
+        isAnimatingSettle = false
+        isInteracting = true
+        visualOffset = caughtPos
+        return caughtPos
+    }
+
+    func updateInteractiveOffset(
+        _ offset: CGFloat,
+        incomingSnapshotProvider: (_ side: Int) -> NSImage?
+    ) {
+        _ = spring.stopKeepingPosition()
+        isAnimatingSettle = false
         isInteracting = true
         visualOffset = offset
-    }
 
-    func animateCancelToZero(reduceMotion: Bool) {
-        stopAnimationTimer()
-        isInteracting = false
-        outgoingPageForSettle = nil
-        settleDirection = 0
-        if reduceMotion || abs(visualOffset) <= 0.5 {
-            visualOffset = 0
-            return
+        // If the user caught a post-commit settle glide and dragged all the way across 0
+        // onto the opposite side, drop the old settle snapshots so we smoothly transition
+        // into live-page + opposite-neighbor drag mode without any jump.
+        if outgoingSnapshot != nil && settleDirection != 0 {
+            let sameSideAsSettle = (settleDirection > 0 && offset > 0) || (settleDirection < 0 && offset < 0)
+            if !sameSideAsSettle {
+                outgoingSnapshot = nil
+                settleDirection = 0
+                incomingSnapshot = nil
+                incomingSide = 0
+            }
         }
-        startEaseOutToZero(from: visualOffset, duration: Self.cancelDuration)
+
+        // In normal interactive drag mode, ensure the neighbor snapshot for the exposed side is loaded.
+        if outgoingSnapshot == nil {
+            let neededSide: Int = offset < -0.5 ? 1 : (offset > 0.5 ? -1 : 0)
+            if neededSide == 0 {
+                if incomingSide != 0 {
+                    incomingSide = 0
+                    incomingSnapshot = nil
+                }
+            } else if incomingSide != neededSide || incomingSnapshot == nil {
+                incomingSide = neededSide
+                incomingSnapshot = incomingSnapshotProvider(neededSide)
+            }
+        }
     }
 
-    func animateCommitTransition(
-        outgoingPage: NotebookPage,
+    /// Starts the critically-damped bounce-back / settle-to-0 spring continuing from `releaseVelocityX`.
+    /// Returns `true` if a `CADisplayLink` should run to animate to 0.
+    @discardableResult
+    func beginSpringToZero(
+        initialVelocityX: CGFloat,
+        reduceMotion: Bool
+    ) -> Bool {
+        isInteracting = false
+        if reduceMotion || abs(visualOffset) <= NoteSwipeSpringMotion.positionEpsilon {
+            finishAtZero(notify: true)
+            return false
+        }
+        spring.start(from: visualOffset, initialVelocity: initialVelocityX)
+        isAnimatingSettle = spring.isAnimating
+        if !isAnimatingSettle {
+            finishAtZero(notify: true)
+        }
+        return isAnimatingSettle
+    }
+
+    /// Starts the post-commit glide continuing seamlessly from finger release position & velocity.
+    /// Returns `true` if a `CADisplayLink` should run to animate to 0.
+    @discardableResult
+    func beginCommitGlide(
+        outgoingSnapshot: NSImage?,
+        incomingSnapshot: NSImage?,
         direction: Int,
         releaseOffset: CGFloat,
+        releaseVelocityX: CGFloat,
         pageWidth: CGFloat,
         reduceMotion: Bool
-    ) {
-        stopAnimationTimer()
+    ) -> Bool {
         isInteracting = false
         guard !reduceMotion else {
-            outgoingPageForSettle = nil
-            settleDirection = 0
-            visualOffset = 0
-            return
+            finishAtZero(notify: true)
+            return false
         }
 
         let stride = max(pageWidth, 1) + Self.pageGap
         // Place the newly active page at the exact x where its neighbor preview sat at release.
         let startOffset = releaseOffset + CGFloat(direction) * stride
-        outgoingPageForSettle = outgoingPage
-        settleDirection = direction
-        visualOffset = startOffset
-        startEaseOutToZero(from: startOffset, duration: Self.settleDuration)
+        self.outgoingSnapshot = outgoingSnapshot
+        self.incomingSnapshot = incomingSnapshot
+        self.incomingSide = 0
+        self.settleDirection = direction
+        self.visualOffset = startOffset
+
+        spring.start(from: startOffset, initialVelocity: releaseVelocityX)
+        isAnimatingSettle = spring.isAnimating
+        if !isAnimatingSettle {
+            finishAtZero(notify: true)
+        }
+        return isAnimatingSettle
+    }
+
+    /// Advances the spring by `dt`. Returns `true` when settled and the display link can stop.
+    @discardableResult
+    func stepSpring(dt: TimeInterval) -> Bool {
+        guard isAnimatingSettle else { return true }
+        let settled = spring.step(dt: dt)
+        if settled {
+            finishAtZero(notify: true)
+            return true
+        }
+        visualOffset = spring.position
+        return false
     }
 
     func resetImmediately() {
-        stopAnimationTimer()
+        spring.stopAndSnapZero()
         isInteracting = false
-        outgoingPageForSettle = nil
+        isAnimatingSettle = false
+        outgoingSnapshot = nil
+        incomingSnapshot = nil
+        incomingSide = 0
         settleDirection = 0
         visualOffset = 0
     }
 
-    private func startEaseOutToZero(from startOffset: CGFloat, duration: TimeInterval) {
-        guard duration > 0, abs(startOffset) > 0.5 else {
-            visualOffset = 0
-            outgoingPageForSettle = nil
-            settleDirection = 0
-            return
+    private func finishAtZero(notify: Bool) {
+        spring.stopAndSnapZero()
+        isInteracting = false
+        isAnimatingSettle = false
+        outgoingSnapshot = nil
+        incomingSnapshot = nil
+        incomingSide = 0
+        settleDirection = 0
+        visualOffset = 0
+        if notify {
+            onSettleCompleted?()
         }
-        animationStartTime = ProcessInfo.processInfo.systemUptime
-        animationDuration = duration
-        animationStartOffset = startOffset
-
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.stepAnimation()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        animationTimer = timer
-    }
-
-    private func stepAnimation() {
-        let elapsed = ProcessInfo.processInfo.systemUptime - animationStartTime
-        let progress = min(max(elapsed / animationDuration, 0), 1)
-        if progress >= 1 {
-            stopAnimationTimer()
-            visualOffset = 0
-            outgoingPageForSettle = nil
-            settleDirection = 0
-            return
-        }
-        // Cubic ease-out: 1 - (1 - t)^3
-        let inv = 1 - progress
-        let eased = 1 - inv * inv * inv
-        visualOffset = animationStartOffset * CGFloat(1 - eased)
-    }
-
-    private func stopAnimationTimer() {
-        animationTimer?.invalidate()
-        animationTimer = nil
     }
 }
 

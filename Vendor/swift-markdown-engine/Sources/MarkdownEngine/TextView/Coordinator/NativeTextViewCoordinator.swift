@@ -20,6 +20,7 @@ import SwiftUI
 public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var documentId: String?
     var scrollYByDocumentID: [String: CGFloat] = [:]
+    var scrollPositionStore: MarkdownScrollPositionStore?
     @Binding var text: String
     @Binding var isWikiLinkActive: Bool
     var fontName: String

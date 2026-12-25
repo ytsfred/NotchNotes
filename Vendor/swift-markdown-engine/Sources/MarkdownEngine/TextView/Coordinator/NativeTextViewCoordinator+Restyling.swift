@@ -17,7 +17,8 @@ extension NativeTextViewCoordinator {
     func rebuildTextStorageAndStyle(
         _ textView: NSTextView,
         from text: String,
-        invalidateLayout: Bool = false
+        invalidateLayout: Bool = false,
+        ensureFullLayout: Bool = true
     ) {
         let displayState = WikiLinkService.makeDisplayState(from: text)
         let displayText = displayState.display
@@ -80,7 +81,9 @@ extension NativeTextViewCoordinator {
             if invalidateLayout {
                 tlm.invalidateLayout(for: tlm.documentRange)
             }
-            tlm.ensureLayout(for: tlm.documentRange)
+            if ensureFullLayout {
+                tlm.ensureLayout(for: tlm.documentRange)
+            }
         }
     }
 
