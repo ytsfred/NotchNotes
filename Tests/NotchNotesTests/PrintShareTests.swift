@@ -746,4 +746,299 @@ struct PrintShareTests {
             #expect(pillFrame.height == 32)
         }
     }
+
+    // MARK: - 8. Paper Font Follows Editor Setting, Legacy Pinned Isolation & First-Frame Feed Invariants
+
+    @Test func paperFontSetMatchesEditorFontStyleAndFallbackRulesAcrossAllThreePaperStyles() throws {
+        let sysRegularName = NSFont.systemFont(ofSize: EditorFontResolver.systemBodySize).fontName
+        let sysBoldName = NSFont.systemFont(ofSize: EditorFontResolver.systemBodySize, weight: .bold).fontName
+        let sysMonoDigitName = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular).fontName
+
+        for style in PaperStyle.allCases {
+            // 1. System font mode: never monospace for receipt body, code stays monospaced
+            let sysSnap = PaperSnapshot(markdown: "# 买菜清单\n土豆 2 斤 `npm test`", style: style, fontStyle: .system)
+            let sysFonts = PaperFontSet(snapshot: sysSnap)
+            #expect(!sysFonts.isHandwrittenActive)
+            #expect(!sysFonts.usesLegacyMonospace)
+            #expect(sysFonts.bodyNSFont.fontName == sysRegularName)
+            #expect(sysFonts.boldBodyNSFont.fontName == sysBoldName)
+            #expect(sysFonts.headingNSFont(level: 1).fontName == sysBoldName)
+            #expect(sysFonts.footerNSFont.fontName == sysMonoDigitName)
+            #expect(!sysFonts.bodyNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+            #expect(!sysFonts.footerNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+            #expect(sysFonts.italicBodyNSFont.fontDescriptor.symbolicTraits.contains(.italic))
+            #expect(sysFonts.inlineCodeNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+            #expect(sysFonts.codeBlockNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+
+            // 2. Handwritten font mode when Hannotate SC is installed
+            if NSFont(name: "HannotateSC-W5", size: 15) != nil {
+                let hwSnap = PaperSnapshot(markdown: "# 买菜清单\n土豆 2 斤 `npm test`", style: style, fontStyle: .handwritten)
+                let hwFonts = PaperFontSet(snapshot: hwSnap)
+                #expect(hwFonts.isHandwrittenActive)
+                #expect(hwFonts.bodyNSFont.fontName == "HannotateSC-W5")
+                #expect(hwFonts.bodyNSFont.pointSize == EditorFontResolver.handwrittenBodySize)
+                #expect(hwFonts.footerNSFont.fontName == "HannotateSC-W5")
+                #expect(hwFonts.numberedMarkerNSFont.fontName == "HannotateSC-W5")
+                let expectedBoldName = NSFont(name: "HannotateSC-W7", size: 15) != nil ? "HannotateSC-W7" : "HannotateSC-W5"
+                #expect(hwFonts.boldBodyNSFont.fontName == expectedBoldName)
+                #expect(hwFonts.headingNSFont(level: 1).fontName == expectedBoldName)
+                // Synthesized italic slant matrix matches editor
+                #expect(hwFonts.italicBodyNSFont.fontName == "HannotateSC-W5")
+                #expect(hwFonts.italicBodyNSFont.matrix[2] > 1.0)
+                #expect(hwFonts.boldItalicBodyNSFont.fontName == expectedBoldName)
+                #expect(hwFonts.boldItalicBodyNSFont.matrix[2] > 1.0)
+                // Inline code & code block stay monospaced
+                #expect(hwFonts.inlineCodeNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+                #expect(hwFonts.codeBlockNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+            }
+
+            // 3. Handwritten font unavailable -> uses EditorFontResolver fallback to system font
+            let fallbackSnap = PaperSnapshot(markdown: "# 浇花记录", style: style, fontStyle: .handwritten)
+            let fallbackFonts = PaperFontSet(snapshot: fallbackSnap, fontLookup: { _, _ in nil })
+            #expect(!fallbackFonts.isHandwrittenActive)
+            #expect(fallbackFonts.bodyNSFont.fontName == sysRegularName)
+            #expect(fallbackFonts.bodyNSFont.pointSize == EditorFontResolver.systemBodySize)
+            #expect(fallbackFonts.footerNSFont.fontName == sysMonoDigitName)
+        }
+    }
+
+    @Test func switchingEditorFontStyleUpdatesNextPrintWhileKeepingPinnedAndLegacyPapersUnchanged() throws {
+        let dir = try makeTempDir("FontSwitchAndLegacyPin")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "NotchNotesTests.FontSwitch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            launchAtLoginController: PrintTestLaunchAtLoginStub()
+        )
+        let imageStore = LocalImageStore(baseDirectoryURL: dir)
+        let display = DisplayMetrics(
+            displayID: 1,
+            frame: NSRect(x: -5000, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: -5000, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 185, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+
+        let preview = PrintPreviewController(
+            settingsStore: settings,
+            imageStore: imageStore,
+            allowsWindowPresentation: false,
+            reduceMotionProvider: { false }
+        )
+
+        let fixedDate = Date(timeIntervalSince1970: 1_798_092_300)
+        let note = "# 浇花备忘\n- [ ] 阳台的绿萝和龟背竹\n周三傍晚 6 点浇水。"
+
+        // Print under handwritten
+        settings.editorFontStyle = .handwritten
+        preview.present(markdown: note, createdAt: fixedDate, on: display)
+        let snap1 = try #require(preview.currentSnapshot)
+        #expect(snap1.fontStyle == .handwritten)
+        // Switching paper style preserves frozen fontStyle
+        preview.switchStyle(to: .warm)
+        #expect(preview.currentSnapshot?.fontStyle == .handwritten)
+
+        // Pin snap1 to desktop
+        let pinnedStore = PinnedPaperStore(baseDirectoryURL: dir)
+        let pinnedHandwritten = try pinnedStore.pinOrThrow(
+            snapshot: snap1,
+            origin: CGPoint(x: 200, y: 200),
+            rotationDegrees: 1.4,
+            imageStore: imageStore
+        )
+        #expect(pinnedHandwritten.fontStyle == .handwritten)
+
+        // Switch setting to system and print again -> new print follows system font!
+        settings.editorFontStyle = .system
+        preview.present(markdown: note, createdAt: fixedDate, on: display)
+        let snap2 = try #require(preview.currentSnapshot)
+        #expect(snap2.fontStyle == .system)
+
+        if NSFont(name: "HannotateSC-W5", size: 15) != nil {
+            let exp1 = try #require(PrintPaperExporter.renderExport(snapshot: snap1.withStyle(.receipt)))
+            let exp2 = try #require(PrintPaperExporter.renderExport(snapshot: snap2.withStyle(.receipt)))
+            #expect(exp1.pngData != exp2.pngData)
+        }
+
+        // Already-pinned paper stays handwritten even after setting changed & reloaded from disk!
+        let reloadedStore = PinnedPaperStore(baseDirectoryURL: dir)
+        let restored = try #require(reloadedStore.papers.first(where: { $0.id == pinnedHandwritten.id }))
+        #expect(restored.fontStyle == .handwritten)
+        #expect(restored.snapshot.fontStyle == .handwritten)
+
+        // Legacy pinned-papers.json (missing "fontStyle" key) decodes cleanly and preserves legacy receipt monospace look
+        let legacyDir = try makeTempDir("LegacyPinnedArchive")
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        let legacyID = UUID()
+        let legacyJSON = """
+        {
+          "version": 1,
+          "papers": [
+            {
+              "id": "\(legacyID.uuidString)",
+              "markdown": "# 旧钉纸\\n保持原样",
+              "createdAt": 1798092300,
+              "style": "receipt",
+              "originX": 180,
+              "originY": 240,
+              "rotationDegrees": 1.4,
+              "scale": 0.88,
+              "imageFiles": {}
+            }
+          ]
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: legacyDir.appendingPathComponent("pinned-papers.json"))
+        let legacyStore = PinnedPaperStore(baseDirectoryURL: legacyDir)
+        #expect(!legacyStore.isWriteBlockedDueToLoadError)
+        #expect(legacyStore.papers.count == 1)
+        let legacyPaper = legacyStore.papers[0]
+        #expect(legacyPaper.id == legacyID)
+        #expect(legacyPaper.fontStyle == nil)
+        let legacyFonts = PaperFontSet(snapshot: legacyPaper.snapshot)
+        #expect(legacyFonts.usesLegacyMonospace)
+        #expect(legacyFonts.bodyNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+        #expect(PrintPaperExporter.renderExport(snapshot: legacyPaper.snapshot) != nil)
+    }
+
+    @Test func firstFeedFrameHidesPaperAndShadowAndExposedHeightGrowsMonotonically() throws {
+        let dir = try makeTempDir("FeedFirstFrame")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "NotchNotesTests.FeedFirstFrame.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            launchAtLoginController: PrintTestLaunchAtLoginStub()
+        )
+        let imageStore = LocalImageStore(baseDirectoryURL: dir)
+
+        let displays = [
+            DisplayMetrics(
+                displayID: 1,
+                frame: NSRect(x: -5000, y: 0, width: 1512, height: 982),
+                visibleFrame: NSRect(x: -5000, y: 40, width: 1512, height: 910),
+                measuredNotchSize: NSSize(width: 185, height: 32),
+                isBuiltIn: true,
+                isMain: true
+            ),
+            DisplayMetrics(
+                displayID: 2,
+                frame: NSRect(x: -5000, y: 0, width: 1920, height: 1080),
+                visibleFrame: NSRect(x: -5000, y: 0, width: 1920, height: 1056),
+                measuredNotchSize: .zero,
+                isBuiltIn: false,
+                isMain: false
+            )
+        ]
+
+        for display in displays {
+            let preview = PrintPreviewController(
+                settingsStore: settings,
+                imageStore: imageStore,
+                allowsWindowPresentation: true,
+                reduceMotionProvider: { false }
+            )
+            defer { preview.dismiss(animated: false) }
+
+            preview.present(markdown: "# 买菜清单\n- [ ] 西红柿 4 个\n- [ ] 鸡蛋一盒\n顺路买把香葱。", on: display, initialDelay: 60)
+
+            // Frame 0 (right after present, before feed starts): paper AND shadow must both be invisible!
+            #expect(preview.isSheetHiddenForTesting)
+            #expect((preview.sheetShadowOpacityForTesting ?? -1) == 0)
+            #expect(preview.sheetVisibleHeightBelowSlotForTesting == 0)
+
+            // Even after forcing a layout pass on the window's contentView, paper & shadow remain invisible!
+            preview.previewPanelForTesting?.contentView?.needsLayout = true
+            preview.previewPanelForTesting?.contentView?.layoutSubtreeIfNeeded()
+            #expect(preview.isSheetHiddenForTesting)
+            #expect((preview.sheetShadowOpacityForTesting ?? -1) == 0)
+            #expect(preview.sheetVisibleHeightBelowSlotForTesting == 0)
+
+            // Start feeding: very first moment (dt = 0) still has zero exposed height & zero shadow
+            preview.startMotionForTesting()
+            #expect(preview.isSheetHiddenForTesting)
+            #expect((preview.sheetShadowOpacityForTesting ?? -1) == 0)
+            #expect(preview.sheetVisibleHeightBelowSlotForTesting == 0)
+
+            // Advance frame by frame through entire feed phase: exposed height must be monotonically non-decreasing
+            var previousExposed: CGFloat = 0
+            var sawPositiveExposure = false
+            var steps = 0
+            while let phase = preview.motion?.phase, phase != .settled, steps < 400 {
+                preview.stepMotionForTesting(dt: 1.0 / 60.0)
+                steps += 1
+                let exposed = preview.sheetVisibleHeightBelowSlotForTesting
+                if preview.motion?.phase == .feeding || preview.motion?.phase == .pauseBeforeTear {
+                    #expect(exposed >= previousExposed - 0.01, "Exposed paper height decreased from \(previousExposed) to \(exposed)")
+                    if exposed > 10 { sawPositiveExposure = true }
+                    previousExposed = exposed
+                }
+            }
+            #expect(sawPositiveExposure)
+            #expect(preview.motion?.phase == .settled)
+            #expect(!preview.isSheetHiddenForTesting)
+            #expect((preview.sheetShadowOpacityForTesting ?? 0) > 0.20)
+        }
+    }
+
+    @Test func longTiledExportUnderBothFontsPreservesLastLineAndHasSeamlessTileBoundary() throws {
+        let fixedDate = Date(timeIntervalSince1970: 1_798_092_300)
+        // ~170 lines -> > 4200pt -> > 8400px at 2x, crossing maxTilePixelHeight (7998px) so multi-band tiling executes!
+        let items = (1...170).map { i in
+            i.isMultiple(of: 10)
+                ? "## 第 \(i / 10) 组露营准备"
+                : "- [\(i.isMultiple(of: 3) ? "x" : " ")] 第 \(i) 项：收好帐篷、一瓶水、人手一个手电筒 (`item_\(i)`)"
+        }.joined(separator: "\n")
+        let md = "# 超长露营总清单\n\(items)\n最后一行收尾：回家前把营地垃圾全部带走。"
+
+        for fontStyle in [EditorFontStyle.handwritten, EditorFontStyle.system] {
+            let snap = PaperSnapshot(markdown: md, createdAt: fixedDate, style: .receipt, fontStyle: fontStyle)
+            let export = try #require(PrintPaperExporter.renderExport(snapshot: snap))
+            // Confirm it actually crossed the 7998px multi-band tiling threshold
+            #expect(Int(export.pixelSize.height) > PrintPaperExporter.maxTilePixelHeight + 200)
+
+            let rep = try #require(NSBitmapImageRep(data: export.pngData))
+            let paperBg = PaperStyle.receipt.paperBackgroundNSColor.usingColorSpace(.sRGB)!
+
+            // 1. Check tile seam around y = 7998px: paper interior columns must remain paper/ink (no backdrop gap!)
+            let centerX = rep.pixelsWide / 2
+            var sawPaperOrInkAboveSeam = false
+            var sawPaperOrInkBelowSeam = false
+            for dy in -4...(-1) {
+                let c = try #require(rep.colorAt(x: centerX, y: PrintPaperExporter.maxTilePixelHeight + dy)?.usingColorSpace(.sRGB))
+                // Paper interior is bright warm white (~0.99) or dark ink, NOT the darker matte backdrop (~0.92)
+                if abs(c.redComponent - paperBg.redComponent) < 0.03 || c.redComponent < 0.5 {
+                    sawPaperOrInkAboveSeam = true
+                }
+            }
+            for dy in 0...3 {
+                let c = try #require(rep.colorAt(x: centerX, y: PrintPaperExporter.maxTilePixelHeight + dy)?.usingColorSpace(.sRGB))
+                if abs(c.redComponent - paperBg.redComponent) < 0.03 || c.redComponent < 0.5 {
+                    sawPaperOrInkBelowSeam = true
+                }
+            }
+            #expect(sawPaperOrInkAboveSeam && sawPaperOrInkBelowSeam)
+
+            // 2. Check bottom region contains dark ink pixels (last line + footer date/time not clipped!)
+            let marginPx = Int(PrintPaperExporter.exportMargin * 2)
+            let bottomCheckTop = max(0, rep.pixelsHigh - marginPx - 140)
+            let bottomCheckBottom = max(bottomCheckTop, rep.pixelsHigh - marginPx - 20)
+            var darkInkCount = 0
+            for py in stride(from: bottomCheckTop, to: bottomCheckBottom, by: 2) {
+                for px in stride(from: marginPx + 30, to: rep.pixelsWide - marginPx - 30, by: 2) {
+                    if let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) {
+                        let lum = 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
+                        if lum < 0.65 { darkInkCount += 1 }
+                    }
+                }
+            }
+            #expect(darkInkCount > 30, "Footer / last line ink must be rendered and unclipped for \(fontStyle), got \(darkInkCount)")
+        }
+    }
 }

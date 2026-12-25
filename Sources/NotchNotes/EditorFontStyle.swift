@@ -2,7 +2,7 @@ import AppKit
 import MarkdownEngine
 import SwiftUI
 
-enum EditorFontStyle: String, CaseIterable, Identifiable, Sendable {
+enum EditorFontStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     case handwritten
     case system
 
@@ -18,7 +18,7 @@ enum EditorFontStyle: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct ResolvedEditorFont: Equatable {
+struct ResolvedEditorFont: Equatable, Sendable {
     let style: EditorFontStyle
     let fontName: String
     let boldFontName: String?
@@ -30,6 +30,54 @@ struct ResolvedEditorFont: Equatable {
             return custom
         }
         return NSFont.systemFont(ofSize: fontSize)
+    }
+
+    /// Resolves an `NSFont` matching the editor's typography rules:
+    /// - Handwritten bold uses `boldFontName` (e.g. `HannotateSC-W7`).
+    /// - Italic uses the native italic face when available (e.g. system SF Pro), and falls back to
+    ///   an affine shear matrix (`0.24`) matching `MarkdownStyler` for fonts without a native italic face.
+    /// - System digits can opt into tabular monospaced digits, while handwritten digits keep the handwritten face.
+    func nsFont(
+        size: CGFloat? = nil,
+        weight: NSFont.Weight = .regular,
+        italic: Bool = false,
+        monospacedDigits: Bool = false,
+        fontLookup: EditorFontResolver.FontLookup = { NSFont(name: $0, size: $1) }
+    ) -> NSFont {
+        let targetSize = size ?? fontSize
+        let isBoldWeight = weight == .bold || weight == .semibold || weight == .heavy || weight == .black
+
+        var base: NSFont
+        if isHandwrittenActive {
+            let preferredName = isBoldWeight ? (boldFontName ?? fontName) : fontName
+            if let custom = fontLookup(preferredName, targetSize) ?? fontLookup(fontName, targetSize) {
+                base = custom
+            } else {
+                base = monospacedDigits
+                    ? NSFont.monospacedDigitSystemFont(ofSize: targetSize, weight: weight)
+                    : NSFont.systemFont(ofSize: targetSize, weight: weight)
+            }
+        } else {
+            base = monospacedDigits
+                ? NSFont.monospacedDigitSystemFont(ofSize: targetSize, weight: weight)
+                : NSFont.systemFont(ofSize: targetSize, weight: weight)
+        }
+
+        if italic {
+            let converted = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+            if converted.fontDescriptor.symbolicTraits.contains(.italic) {
+                base = converted
+            } else if let descFont = NSFont(
+                descriptor: base.fontDescriptor.withSymbolicTraits(isBoldWeight ? [.bold, .italic] : .italic),
+                size: base.pointSize
+            ), descFont.fontDescriptor.symbolicTraits.contains(.italic) {
+                base = descFont
+            } else {
+                base = EditorFontResolver.slantedNSFont(from: base)
+            }
+        }
+
+        return base
     }
 
     func swiftUIFont(size: CGFloat? = nil, bold: Bool = false) -> Font {
@@ -49,6 +97,20 @@ enum EditorFontResolver {
     static let systemBodySize: CGFloat = NoteMetrics.body            // 14pt
     static let goalTitleSize: CGFloat = 20.0
     static let synthesizedItalicObliqueness: CGFloat = 0.22
+    static let synthesizedItalicShear: CGFloat = 0.24
+
+    static func slantedNSFont(from font: NSFont, shear: CGFloat = synthesizedItalicShear) -> NSFont {
+        let s = font.pointSize
+        let transform = AffineTransform(
+            m11: s,
+            m12: 0,
+            m21: s * shear,
+            m22: s,
+            tX: 0,
+            tY: 0
+        )
+        return NSFont(descriptor: font.fontDescriptor, textTransform: transform) ?? font
+    }
 
     typealias FontLookup = (String, CGFloat) -> NSFont?
 

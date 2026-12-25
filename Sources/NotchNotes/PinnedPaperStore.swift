@@ -34,6 +34,9 @@ struct PinnedPaper: Identifiable, Codable, Equatable, Sendable {
     var originY: Double
     var rotationDegrees: Double
     var scale: Double
+    /// Editor font style frozen when pinned. Absent (`nil`) in pre-existing archives so already-pinned
+    /// legacy papers open cleanly and preserve their original appearance.
+    var fontStyle: EditorFontStyle?
     /// Maps typed image lookup keys (`id:...`, `path:...`, `embed:...`; backward-compatible with legacy untyped keys)
     /// to snapshot filenames stored inside `PinnedPapers/Images/<paperID>/`.
     var imageFiles: [String: String]
@@ -47,7 +50,7 @@ struct PinnedPaper: Identifiable, Codable, Equatable, Sendable {
     }
 
     var snapshot: PaperSnapshot {
-        PaperSnapshot(markdown: markdown, createdAt: createdAt, style: style)
+        PaperSnapshot(markdown: markdown, createdAt: createdAt, style: style, fontStyle: fontStyle)
     }
 
     init(
@@ -58,6 +61,7 @@ struct PinnedPaper: Identifiable, Codable, Equatable, Sendable {
         origin: CGPoint,
         rotationDegrees: Double,
         scale: Double = 0.88,
+        fontStyle: EditorFontStyle? = nil,
         imageFiles: [String: String] = [:]
     ) {
         self.id = id
@@ -68,6 +72,7 @@ struct PinnedPaper: Identifiable, Codable, Equatable, Sendable {
         self.originY = Double(origin.y)
         self.rotationDegrees = rotationDegrees
         self.scale = scale
+        self.fontStyle = fontStyle
         self.imageFiles = imageFiles
     }
 }
@@ -197,6 +202,7 @@ final class PinnedPaperStore: ObservableObject {
             origin: origin,
             rotationDegrees: rotationDegrees,
             scale: scale,
+            fontStyle: snapshot.fontStyle,
             imageFiles: copiedImages
         )
         var nextPapers = papers
@@ -237,7 +243,8 @@ final class PinnedPaperStore: ObservableObject {
             style: snapshot.style,
             origin: origin,
             rotationDegrees: rotationDegrees,
-            scale: scale
+            scale: scale,
+            fontStyle: snapshot.fontStyle
         )
     }
 

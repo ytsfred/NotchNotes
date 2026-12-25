@@ -58,6 +58,140 @@ private struct DashedDividerLine: Shape {
     }
 }
 
+// MARK: - Paper Typography (Follows EditorFontResolver)
+
+struct PaperFontSet {
+    let resolvedEditorFont: ResolvedEditorFont?
+    let usesLegacyMonospace: Bool
+    private let fontLookup: EditorFontResolver.FontLookup
+
+    init(
+        snapshot: PaperSnapshot,
+        fontLookup: @escaping EditorFontResolver.FontLookup = { NSFont(name: $0, size: $1) }
+    ) {
+        self.fontLookup = fontLookup
+        if let editorFontStyle = snapshot.fontStyle {
+            self.resolvedEditorFont = EditorFontResolver.resolve(style: editorFontStyle, fontLookup: fontLookup)
+            self.usesLegacyMonospace = false
+        } else {
+            self.resolvedEditorFont = nil
+            self.usesLegacyMonospace = (snapshot.style == .receipt)
+        }
+    }
+
+    var isHandwrittenActive: Bool {
+        resolvedEditorFont?.isHandwrittenActive == true
+    }
+
+    private var sizeBump: CGFloat {
+        guard let resolved = resolvedEditorFont, resolved.isHandwrittenActive else { return 0 }
+        return resolved.fontSize - EditorFontResolver.systemBodySize
+    }
+
+    var bodySize: CGFloat {
+        if usesLegacyMonospace { return 13 }
+        return EditorFontResolver.systemBodySize + sizeBump
+    }
+
+    func headingSize(level: Int) -> CGFloat {
+        if usesLegacyMonospace {
+            switch level {
+            case 1: return 17
+            case 2: return 15
+            default: return 14
+            }
+        }
+        switch level {
+        case 1: return 18 + sizeBump
+        case 2: return 16 + sizeBump
+        default: return 14.5 + sizeBump
+        }
+    }
+
+    var quoteSize: CGFloat {
+        max(12, bodySize - 0.5)
+    }
+
+    var footerSize: CGFloat {
+        usesLegacyMonospace ? 11 : (11 + sizeBump)
+    }
+
+    var imageCaptionSize: CGFloat {
+        usesLegacyMonospace ? 11.5 : (11.5 + sizeBump)
+    }
+
+    var inlineCodeSize: CGFloat {
+        max(11.5, bodySize - 1.5)
+    }
+
+    func nsFont(
+        size: CGFloat,
+        weight: NSFont.Weight = .regular,
+        italic: Bool = false,
+        monospacedDigits: Bool = false
+    ) -> NSFont {
+        if let resolved = resolvedEditorFont {
+            return resolved.nsFont(
+                size: size,
+                weight: weight,
+                italic: italic,
+                monospacedDigits: monospacedDigits,
+                fontLookup: fontLookup
+            )
+        }
+        var base: NSFont
+        if usesLegacyMonospace {
+            base = NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+        } else if monospacedDigits {
+            base = NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        } else {
+            base = NSFont.systemFont(ofSize: size, weight: weight)
+        }
+        if italic {
+            let converted = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+            if converted.fontDescriptor.symbolicTraits.contains(.italic) {
+                base = converted
+            } else {
+                base = EditorFontResolver.slantedNSFont(from: base)
+            }
+        }
+        return base
+    }
+
+    func codeNSFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+    }
+
+    func swiftUIFont(
+        size: CGFloat,
+        weight: NSFont.Weight = .regular,
+        italic: Bool = false,
+        monospacedDigits: Bool = false
+    ) -> Font {
+        Font(nsFont(size: size, weight: weight, italic: italic, monospacedDigits: monospacedDigits) as CTFont)
+    }
+
+    func codeSwiftUIFont(size: CGFloat, weight: NSFont.Weight = .regular) -> Font {
+        Font(codeNSFont(size: size, weight: weight) as CTFont)
+    }
+
+    var bodyNSFont: NSFont { nsFont(size: bodySize, weight: .regular) }
+    var boldBodyNSFont: NSFont { nsFont(size: bodySize, weight: .bold) }
+    var italicBodyNSFont: NSFont { nsFont(size: bodySize, weight: .regular, italic: true) }
+    var boldItalicBodyNSFont: NSFont { nsFont(size: bodySize, weight: .bold, italic: true) }
+    var numberedMarkerNSFont: NSFont {
+        nsFont(size: bodySize, weight: isHandwrittenActive ? .regular : .medium, monospacedDigits: true)
+    }
+    var footerNSFont: NSFont { nsFont(size: footerSize, weight: .regular, monospacedDigits: true) }
+    var inlineCodeNSFont: NSFont { codeNSFont(size: inlineCodeSize, weight: .regular) }
+    var codeBlockNSFont: NSFont { codeNSFont(size: 11.5, weight: .regular) }
+    var codeLanguageNSFont: NSFont { codeNSFont(size: 10, weight: .medium) }
+
+    func headingNSFont(level: Int) -> NSFont {
+        nsFont(size: headingSize(level: level), weight: .bold)
+    }
+}
+
 // MARK: - Paper Sheet View
 
 struct PaperSheetView: View {
@@ -67,17 +201,20 @@ struct PaperSheetView: View {
     let width: CGFloat
     let castsExportShadow: Bool
     let imageResolver: (PaperImageReference) -> NSImage?
+    private let fonts: PaperFontSet
 
     init(
         snapshot: PaperSnapshot,
         width: CGFloat = PaperSheetView.defaultWidth,
         castsExportShadow: Bool = false,
+        fontLookup: @escaping EditorFontResolver.FontLookup = { NSFont(name: $0, size: $1) },
         imageResolver: @escaping (PaperImageReference) -> NSImage? = { _ in nil }
     ) {
         self.snapshot = snapshot
         self.width = width
         self.castsExportShadow = castsExportShadow
         self.imageResolver = imageResolver
+        self.fonts = PaperFontSet(snapshot: snapshot, fontLookup: fontLookup)
     }
 
     private var style: PaperStyle { snapshot.style }
@@ -99,11 +236,7 @@ struct PaperSheetView: View {
     }
 
     private var bodyFontSize: CGFloat {
-        style == .receipt ? 13 : 14
-    }
-
-    private var fontDesign: Font.Design {
-        style.usesMonospaceBody ? .monospaced : .default
+        fonts.bodySize
     }
 
     var body: some View {
@@ -212,13 +345,7 @@ struct PaperSheetView: View {
 
     @ViewBuilder
     private func headingView(level: Int, runs: [PaperInlineRun], isFirst: Bool) -> some View {
-        let size: CGFloat = {
-            switch level {
-            case 1: return style == .receipt ? 17 : 18
-            case 2: return style == .receipt ? 15 : 16
-            default: return style == .receipt ? 14 : 14.5
-            }
-        }()
+        let size = fonts.headingSize(level: level)
 
         let isReceiptMainTitle = style == .receipt && (level == 1 || (isFirst && level <= 3))
 
@@ -241,7 +368,7 @@ struct PaperSheetView: View {
     private func todoRow(checked: Bool, indent: Int, runs: [PaperInlineRun]) -> some View {
         HStack(alignment: .top, spacing: 10) {
             todoCheckbox(checked: checked)
-                .padding(.top, style == .receipt ? 2 : 2.5)
+                .padding(.top, fonts.isHandwrittenActive ? 3.0 : (fonts.usesLegacyMonospace ? 2.0 : 2.5))
 
             inlineText(runs, baseSize: bodyFontSize, weight: .regular, strikethroughAll: checked)
                 .lineSpacing(4)
@@ -303,9 +430,9 @@ struct PaperSheetView: View {
     }
 
     private func numberedRow(marker: String, indent: Int, runs: [PaperInlineRun]) -> some View {
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(marker)
-                .font(.system(size: bodyFontSize, weight: .medium, design: fontDesign).monospacedDigit())
+                .font(Font(fonts.numberedMarkerNSFont as CTFont))
                 .foregroundStyle(style.mutedTextColor)
                 .frame(minWidth: 18, alignment: .trailing)
 
@@ -323,7 +450,7 @@ struct PaperSheetView: View {
                 .fill(style.accentColor.opacity(0.80))
                 .frame(width: 2.5)
 
-            inlineText(runs, baseSize: max(12, bodyFontSize - 0.5), weight: .regular)
+            inlineText(runs, baseSize: fonts.quoteSize, weight: .regular)
                 .foregroundStyle(style.mutedTextColor)
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
@@ -339,11 +466,11 @@ struct PaperSheetView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let language, !language.isEmpty {
                 Text(language)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .font(Font(fonts.codeLanguageNSFont as CTFont))
                     .foregroundStyle(style.mutedTextColor)
             }
             Text(code)
-                .font(.system(size: 11.5, weight: .regular, design: .monospaced))
+                .font(Font(fonts.codeBlockNSFont as CTFont))
                 .foregroundStyle(style.textColor.opacity(0.92))
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -373,7 +500,7 @@ struct PaperSheetView: View {
                 Image(systemName: "photo")
                     .font(.system(size: 11))
                 Text(ref.displayName)
-                    .font(.system(size: 11.5, design: fontDesign))
+                    .font(fonts.swiftUIFont(size: fonts.imageCaptionSize))
                     .lineLimit(1)
             }
             .foregroundStyle(style.mutedTextColor)
@@ -401,7 +528,7 @@ struct PaperSheetView: View {
                 Spacer(minLength: 8)
                 Text(snapshot.formattedTime)
             }
-            .font(.system(size: 11, weight: .regular, design: fontDesign).monospacedDigit())
+            .font(Font(fonts.footerNSFont as CTFont))
             .foregroundStyle(style.textColor.opacity(style.footerOpacity))
         }
     }
@@ -409,7 +536,7 @@ struct PaperSheetView: View {
     private func inlineText(
         _ runs: [PaperInlineRun],
         baseSize: CGFloat,
-        weight: Font.Weight,
+        weight: NSFont.Weight,
         strikethroughAll: Bool = false
     ) -> Text {
         var combined = AttributedString()
@@ -418,32 +545,32 @@ struct PaperSheetView: View {
             switch run {
             case let .text(str):
                 part = AttributedString(str)
-                part.font = .system(size: baseSize, weight: weight, design: fontDesign)
+                part.font = fonts.swiftUIFont(size: baseSize, weight: weight)
             case let .bold(str):
                 part = AttributedString(str)
-                part.font = .system(size: baseSize, weight: .bold, design: fontDesign)
+                part.font = fonts.swiftUIFont(size: baseSize, weight: .bold)
             case let .italic(str):
                 part = AttributedString(str)
-                part.font = .system(size: baseSize, weight: weight, design: fontDesign).italic()
+                part.font = fonts.swiftUIFont(size: baseSize, weight: weight, italic: true)
             case let .boldItalic(str):
                 part = AttributedString(str)
-                part.font = .system(size: baseSize, weight: .bold, design: fontDesign).italic()
+                part.font = fonts.swiftUIFont(size: baseSize, weight: .bold, italic: true)
             case let .strikethrough(str):
                 part = AttributedString(str)
-                part.font = .system(size: baseSize, weight: weight, design: fontDesign)
+                part.font = fonts.swiftUIFont(size: baseSize, weight: weight)
                 part.strikethroughStyle = .single
                 part.foregroundColor = style.mutedTextColor
             case let .highlight(str):
                 part = AttributedString(str)
-                part.font = .system(size: baseSize, weight: weight, design: fontDesign)
+                part.font = fonts.swiftUIFont(size: baseSize, weight: weight)
                 part.backgroundColor = style.highlightBackgroundColor
             case let .code(str):
                 part = AttributedString(" \(str) ")
-                part.font = .system(size: max(11.5, baseSize - 1), weight: .regular, design: .monospaced)
+                part.font = fonts.codeSwiftUIFont(size: max(11.5, baseSize - 1.5), weight: .regular)
                 part.backgroundColor = style.codeBackgroundColor
             case let .link(label, _):
                 part = AttributedString(label)
-                part.font = .system(size: baseSize, weight: weight, design: fontDesign)
+                part.font = fonts.swiftUIFont(size: baseSize, weight: weight)
                 part.foregroundColor = style.linkColor
                 part.underlineStyle = .single
             }

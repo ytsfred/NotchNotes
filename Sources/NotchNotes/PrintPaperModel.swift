@@ -120,10 +120,6 @@ enum PaperStyle: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
-    var usesMonospaceBody: Bool {
-        self == .receipt
-    }
-
     var hasZigzagEdges: Bool {
         self == .receipt
     }
@@ -482,17 +478,26 @@ struct PaperSnapshot: Sendable {
     let markdown: String
     let createdAt: Date
     let style: PaperStyle
+    /// Editor font style frozen at print time. `nil` is reserved for legacy pinned papers
+    /// archived before font-following was introduced so they retain their original appearance.
+    let fontStyle: EditorFontStyle?
     let blocks: [PaperBlock]
 
-    init(markdown: String, createdAt: Date = Date(), style: PaperStyle) {
+    init(
+        markdown: String,
+        createdAt: Date = Date(),
+        style: PaperStyle,
+        fontStyle: EditorFontStyle? = .handwritten
+    ) {
         self.markdown = markdown
         self.createdAt = createdAt
         self.style = style
+        self.fontStyle = fontStyle
         self.blocks = PaperMarkdownParser.parseBlocks(markdown)
     }
 
     func withStyle(_ nextStyle: PaperStyle) -> PaperSnapshot {
-        PaperSnapshot(markdown: markdown, createdAt: createdAt, style: nextStyle)
+        PaperSnapshot(markdown: markdown, createdAt: createdAt, style: nextStyle, fontStyle: fontStyle)
     }
 
     var formattedDate: String {

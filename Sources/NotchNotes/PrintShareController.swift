@@ -54,8 +54,9 @@ struct PrintSlotGeometry: Equatable, Sendable {
 private final class PrintPreviewPanel: NSPanel {
     var targetFrame: NSRect?
     var onEscape: (() -> Void)?
+    var allowsKeyFocus = true
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { allowsKeyFocus }
     override var canBecomeMain: Bool { false }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
@@ -80,11 +81,13 @@ private final class PrintPreviewStageView: NSView {
 
     let slotView = PrintSlotOverlayView()
     let laneClipView = FlippedContainerView()
+    let sheetPositionView = FlippedContainerView()
     let sheetTransformView = FlippedContainerView()
     let actionBarContainer = FlippedContainerView()
     let toastContainer = FlippedContainerView()
 
     var hitTestTargetViews: [NSView] = []
+    var onLayout: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -92,9 +95,14 @@ private final class PrintPreviewStageView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.masksToBounds = false
 
+        laneClipView.clipsToBounds = true
         laneClipView.wantsLayer = true
         laneClipView.layer?.backgroundColor = NSColor.clear.cgColor
         laneClipView.layer?.masksToBounds = true
+
+        sheetPositionView.wantsLayer = true
+        sheetPositionView.layer?.backgroundColor = NSColor.clear.cgColor
+        sheetPositionView.layer?.masksToBounds = false
 
         sheetTransformView.wantsLayer = true
         sheetTransformView.layer?.backgroundColor = NSColor.clear.cgColor
@@ -108,11 +116,17 @@ private final class PrintPreviewStageView: NSView {
         toastContainer.layer?.backgroundColor = NSColor.clear.cgColor
         toastContainer.layer?.masksToBounds = false
 
-        laneClipView.addSubview(sheetTransformView)
+        sheetPositionView.addSubview(sheetTransformView)
+        laneClipView.addSubview(sheetPositionView)
         addSubview(laneClipView)
         addSubview(slotView)
         addSubview(actionBarContainer)
         addSubview(toastContainer)
+    }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
     }
 
     @available(*, unavailable)
@@ -408,6 +422,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     private let settingsStore: AppSettingsStore
     private let imageStore: LocalImageStore
     private let allowsWindowPresentation: Bool
+    private let allowsKeyFocus: Bool
     private let reduceMotionProvider: () -> Bool
 
     var onPinRequested: ((PaperSnapshot, DisplayMetrics, CGPoint) throws -> Void)?
@@ -463,7 +478,17 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     var slotPillFrameForTesting: CGRect? { stageView?.slotView.currentPillFrame }
     var slotPillOpacityForTesting: Float? { stageView?.slotView.currentPillOpacity }
     var sheetShadowOffsetForTesting: CGSize? { stageView?.sheetTransformView.layer?.shadowOffset }
-    var sheetFrameInStageForTesting: CGRect? { stageView?.sheetTransformView.frame }
+    var sheetShadowOpacityForTesting: Float? { stageView?.sheetTransformView.layer?.shadowOpacity }
+    var isSheetHiddenForTesting: Bool { stageView?.sheetTransformView.isHidden ?? true }
+    var sheetFrameInStageForTesting: CGRect? {
+        guard let stage = stageView else { return nil }
+        return stage.sheetPositionView.convert(stage.sheetTransformView.frame, to: stage)
+    }
+    var sheetVisibleHeightBelowSlotForTesting: CGFloat {
+        guard let stage = stageView, let slot = slotGeometry, !stage.sheetTransformView.isHidden else { return 0 }
+        let sheetInStage = stage.sheetPositionView.convert(stage.sheetTransformView.frame, to: stage)
+        return max(0, sheetInStage.maxY - slot.expandedHeight)
+    }
     var isActionBarVisibleForTesting: Bool {
         guard let bar = stageView?.actionBarContainer else { return false }
         return !bar.isHidden && bar.alphaValue > 0.01
@@ -500,6 +525,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     func applyTransitionStateForTesting(from previousPhase: PrintFeedPhase) {
         guard let m = motion else { return }
         if previousPhase != .tearing && (m.phase == .tearing || m.phase == .settled) {
+            stageView?.laneClipView.clipsToBounds = false
             stageView?.laneClipView.layer?.masksToBounds = false
             if let slot = slotGeometry, let stage = stageView {
                 stage.slotView.apply(
@@ -521,11 +547,13 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         settingsStore: AppSettingsStore,
         imageStore: LocalImageStore,
         allowsWindowPresentation: Bool = true,
+        allowsKeyFocus: Bool = true,
         reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     ) {
         self.settingsStore = settingsStore
         self.imageStore = imageStore
         self.allowsWindowPresentation = allowsWindowPresentation
+        self.allowsKeyFocus = allowsKeyFocus
         self.reduceMotionProvider = reduceMotionProvider
         super.init()
     }
@@ -540,7 +568,12 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         sessionToken = UUID()
 
         let style = settingsStore.printPaperStyle
-        let snapshot = PaperSnapshot(markdown: markdown, createdAt: createdAt, style: style)
+        let snapshot = PaperSnapshot(
+            markdown: markdown,
+            createdAt: createdAt,
+            style: style,
+            fontStyle: settingsStore.editorFontStyle
+        )
         currentSnapshot = snapshot
         currentDisplay = display
 
@@ -590,6 +623,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             defer: false
         )
         previewPanel.targetFrame = panelFrame
+        previewPanel.allowsKeyFocus = allowsKeyFocus
         previewPanel.isOpaque = false
         previewPanel.backgroundColor = .clear
         previewPanel.hasShadow = false
@@ -625,9 +659,16 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             height: stageHeight - slot.laneTopY
         )
 
-        // Sheet transform container (top-center anchor for natural tilt on tear-off)
-        stage.sheetTransformView.frame = NSRect(
+        // Position + rotation containers (position via NSView.frame so AppKit layout never resets initial offset;
+        // rotation via sheetTransformView.layer.transform around top-center during tear-off/settle).
+        stage.sheetPositionView.frame = NSRect(
             x: laneX,
+            y: feedMotion.paperTranslationY,
+            width: PaperSheetView.defaultWidth,
+            height: viewportHeight
+        )
+        stage.sheetTransformView.frame = NSRect(
+            x: 0,
             y: 0,
             width: PaperSheetView.defaultWidth,
             height: viewportHeight
@@ -641,20 +682,26 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
         stage.actionBarContainer.isHidden = true
 
         stage.hitTestTargetViews = [stage.sheetTransformView, stage.actionBarContainer]
+        stage.onLayout = { [weak self] in
+            guard let self, let m = self.motion else { return }
+            self.applyMotionTransform(m)
+        }
 
         self.panel = previewPanel
         self.stageView = stage
 
-        previewPanel.setFrame(panelFrame, display: true)
-
         if reduceMotion {
             feedMotion.start()
             self.motion = feedMotion
-            stage.laneClipView.layer?.masksToBounds = false
             applyMotionTransform(feedMotion)
             showActionBar(animated: false)
             previewPanel.alphaValue = 0
-            previewPanel.makeKeyAndOrderFront(nil)
+            previewPanel.setFrame(panelFrame, display: true)
+            if allowsKeyFocus {
+                previewPanel.makeKeyAndOrderFront(nil)
+            } else {
+                previewPanel.orderFrontRegardless()
+            }
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.22
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -663,11 +710,16 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
             return
         }
 
-        // Start hidden inside the slot, then widen slot -> begin 2.5s line-by-line feed
-        stage.laneClipView.layer?.masksToBounds = true
+        // Start completely hidden above the clipped slot mouth BEFORE the first display/orderFront,
+        // then widen slot -> begin 2.5s line-by-line feed.
         applyMotionTransform(feedMotion)
+        previewPanel.setFrame(panelFrame, display: false)
         previewPanel.alphaValue = 1
-        previewPanel.makeKeyAndOrderFront(nil)
+        if allowsKeyFocus {
+            previewPanel.makeKeyAndOrderFront(nil)
+        } else {
+            previewPanel.orderFrontRegardless()
+        }
 
         let openSlotAndFeed = DispatchWorkItem { [weak self] in
             guard let self, self.panel === previewPanel, let stage = self.stageView else { return }
@@ -717,14 +769,17 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let savedTransform = stage.sheetTransformView.layer?.transform ?? CATransform3DIdentity
         stage.sheetTransformView.layer?.transform = CATransform3DIdentity
         let laneX = round((stage.bounds.width - PaperSheetView.defaultWidth) / 2)
-        stage.sheetTransformView.frame = NSRect(x: laneX, y: 0, width: PaperSheetView.defaultWidth, height: viewportHeight)
+        let currentY = motion?.paperTranslationY ?? 0
+        stage.sheetPositionView.frame = NSRect(x: laneX, y: currentY, width: PaperSheetView.defaultWidth, height: viewportHeight)
+        stage.sheetTransformView.frame = NSRect(x: 0, y: 0, width: PaperSheetView.defaultWidth, height: viewportHeight)
         configureSheetShadow(on: stage.sheetTransformView, style: nextStyle)
         buildPaperView(in: stage.sheetTransformView, snapshot: updated, viewportSize: paperViewportSize, fullHeight: measuredHeight)
-        stage.sheetTransformView.layer?.transform = savedTransform
         CATransaction.commit()
+        if let m = motion {
+            applyMotionTransform(m)
+        }
 
         rebuildActionBar(in: stage, style: nextStyle)
         positionActionBar(in: stage)
@@ -850,6 +905,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
 
         // When transitioning from pauseBeforeTear -> tearing, release top clip & retract slot!
         if previousPhase != .tearing && m.phase == .tearing {
+            stageView?.laneClipView.clipsToBounds = false
             stageView?.laneClipView.layer?.masksToBounds = false
             if let slot = slotGeometry, let stage = stageView {
                 stage.slotView.apply(
@@ -872,20 +928,69 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
     }
 
     private func applyMotionTransform(_ m: PrintFeedMotion) {
-        guard let sheetView = stageView?.sheetTransformView, let layer = sheetView.layer else { return }
-        let bounds = sheetView.bounds
-        // Pivot at top-center (matching prototype's transform-origin: 50% 0)
-        let centerX = bounds.width / 2
-        let radians = m.rotationDegrees * .pi / 180.0
+        guard let stage = stageView else { return }
+        let posView = stage.sheetPositionView
+        let sheetView = stage.sheetTransformView
+        guard let sheetLayer = sheetView.layer else { return }
 
-        var transform = CATransform3DIdentity
-        transform = CATransform3DTranslate(transform, centerX, m.paperTranslationY, 0)
-        transform = CATransform3DRotate(transform, radians, 0, 0, 1)
-        transform = CATransform3DTranslate(transform, -centerX, 0, 0)
+        let shouldClip = m.isClippingTopEdge || (!m.reduceMotion && m.phase == .idle)
+        if stage.laneClipView.clipsToBounds != shouldClip {
+            stage.laneClipView.clipsToBounds = shouldClip
+        }
+        if stage.laneClipView.layer?.masksToBounds != shouldClip {
+            stage.laneClipView.layer?.masksToBounds = shouldClip
+        }
+
+        let laneX = round((stage.bounds.width - paperViewportSize.width) / 2)
+        let targetPosFrame = NSRect(
+            x: laneX,
+            y: m.paperTranslationY,
+            width: paperViewportSize.width,
+            height: paperViewportSize.height
+        )
+
+        let visibleInLane = paperViewportSize.height + m.paperTranslationY
+        let slotOverlap = max(0, (slotGeometry?.expandedHeight ?? 0) - (slotGeometry?.laneTopY ?? 0))
+        let visibleBelowSlot = max(0, visibleInLane - slotOverlap)
+        let shouldHideSheet = !m.reduceMotion && (m.phase == .idle || visibleInLane <= 0.01)
+
+        let targetShadowOpacity: Float
+        if shouldHideSheet {
+            targetShadowOpacity = 0
+        } else if m.phase == .feeding {
+            let ramp = min(max(visibleBelowSlot / 20.0, 0), 1)
+            targetShadowOpacity = Float(0.24 * ramp)
+        } else {
+            targetShadowOpacity = 0.24
+        }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.transform = transform
+
+        if posView.frame != targetPosFrame {
+            posView.frame = targetPosFrame
+        }
+        let targetSheetFrame = NSRect(origin: .zero, size: paperViewportSize)
+        if sheetView.frame != targetSheetFrame {
+            sheetView.frame = targetSheetFrame
+        }
+        if sheetView.isHidden != shouldHideSheet {
+            sheetView.isHidden = shouldHideSheet
+        }
+        sheetLayer.shadowOpacity = targetShadowOpacity
+
+        if abs(m.rotationDegrees) > 0.0001 {
+            let centerX = sheetView.bounds.width / 2
+            let radians = m.rotationDegrees * .pi / 180.0
+            var transform = CATransform3DIdentity
+            transform = CATransform3DTranslate(transform, centerX, 0, 0)
+            transform = CATransform3DRotate(transform, radians, 0, 0, 1)
+            transform = CATransform3DTranslate(transform, -centerX, 0, 0)
+            sheetLayer.transform = transform
+        } else if !CATransform3DIsIdentity(sheetLayer.transform) {
+            sheetLayer.transform = CATransform3DIdentity
+        }
+
         CATransaction.commit()
     }
 
@@ -1736,7 +1841,8 @@ final class PinnedPaperManager {
             createdAt: snapshot.createdAt,
             style: snapshot.style,
             origin: suggestedScreenOrigin ?? .zero,
-            rotationDegrees: 0
+            rotationDegrees: 0,
+            fontStyle: snapshot.fontStyle
         )
     }
 
