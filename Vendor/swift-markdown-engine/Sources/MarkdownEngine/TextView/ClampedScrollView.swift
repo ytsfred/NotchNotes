@@ -19,18 +19,40 @@ final class ClampedScrollView: NSScrollView {
     /// Saved at the start of every live-resize (including spurious one-click resizes triggered by edge-cursor clicks) so the position is restored when the resize ends. Without this, NSScrollView's default top-anchor-during-resize would jolt a bottom-anchored user back up by hundreds of points on a single edge click.
     private var scrollYBeforeLiveResize: CGFloat?
     private var isRefreshingContentHeight = false
+    private var needsContentHeightRefresh = true
+    private var lastRefreshedWidth: CGFloat = -1
+    private(set) var fullDocumentLayoutCount = 0
+
+    func markContentHeightDirty() {
+        needsContentHeightRefresh = true
+    }
+
+    func markContentHeightSettled(forWidth width: CGFloat) {
+        needsContentHeightRefresh = false
+        lastRefreshedWidth = width
+    }
+
+    func refreshContentHeightIfNeeded() {
+        refreshContentHeight()
+    }
 
     private func refreshContentHeight() {
         guard !isRefreshingContentHeight,
               let textView = documentView as? NativeTextView else { return }
+        let currentWidth = contentView.bounds.width
+        let widthChanged = abs(currentWidth - lastRefreshedWidth) > 0.5
+        guard needsContentHeightRefresh || widthChanged else { return }
         isRefreshingContentHeight = true
         defer { isRefreshingContentHeight = false }
         // TextKit can finish wrapping after the initial sizing pass. Refresh
-        // the cached height before it is used to constrain a scroll offset.
+        // the cached height once per content/width change before constraining scroll.
         if let layoutManager = textView.textLayoutManager {
+            fullDocumentLayoutCount += 1
             layoutManager.ensureLayout(for: layoutManager.documentRange)
         }
         textView.recalcOverscroll(for: self)
+        needsContentHeightRefresh = false
+        lastRefreshedWidth = currentWidth
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -63,16 +85,19 @@ final class ClampedScrollView: NSScrollView {
 
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
+        markContentHeightDirty()
         if let y = scrollYBeforeLiveResize {
             contentView.scroll(to: NSPoint(x: contentView.bounds.origin.x, y: y))
             reflectScrolledClipView(contentView)
-            clampToInsets()
+            clampToInsets(refreshLayout: true)
         }
         scrollYBeforeLiveResize = nil
     }
 
-    func clampToInsets() {
-        refreshContentHeight()
+    func clampToInsets(refreshLayout: Bool = false) {
+        if refreshLayout {
+            refreshContentHeight()
+        }
         guard let doc = documentView else { return }
         let minY = -contentInsets.top
         // Use the real content height (not the inflated frame) so small

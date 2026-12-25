@@ -101,7 +101,7 @@ enum MarkdownCommand: CaseIterable, Identifiable {
 
 @MainActor
 final class EditorInteractionState: ObservableObject {
-    @Published private(set) var isDraggingSelection = false
+    private(set) var isDraggingSelection = false
     let scrollPositionStore = MarkdownScrollPositionStore()
     var onSelectionChange: ((NSRange) -> Void)?
     var onEditorSnapshotChange: (((text: String, selectedRange: NSRange, hasMarkedText: Bool)) -> Void)?
@@ -1268,9 +1268,17 @@ final class EditorInteractionState: ObservableObject {
         observeEditorNotifications(in: freshTextView)
     }
 
-    private func resetDragState() {
+    func isBoundToLiveTextView(in window: NSWindow?) -> Bool {
+        guard let textView, let textWindow = textView.window else { return false }
+        if let window, textWindow !== window { return false }
+        return textView.superview != nil && !pendingFocus && pendingSelectionRange == nil
+    }
+
+    func resetDragState() {
         didStartInEditor = false
-        isDraggingSelection = false
+        if isDraggingSelection {
+            isDraggingSelection = false
+        }
     }
 
     private func contains(_ event: NSEvent) -> Bool {
@@ -1296,6 +1304,9 @@ struct EditorFocusBinder: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        if state.isBoundToLiveTextView(in: view.window) {
+            return
+        }
         bind(from: view)
     }
 

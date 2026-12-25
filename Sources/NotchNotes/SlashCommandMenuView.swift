@@ -352,6 +352,14 @@ final class SlashCommandPopupController {
         notificationObservers.forEach(NotificationCenter.default.removeObserver(_:))
     }
 
+    private struct RenderedMenuSignature: Equatable {
+        let language: AppLanguage
+        let theme: NotchTheme
+        let height: CGFloat
+    }
+
+    private var lastRenderedSignature: RenderedMenuSignature?
+
     private func observeChanges() {
         slashSession.$activeMatch
             .combineLatest(
@@ -359,6 +367,9 @@ final class SlashCommandPopupController {
                 slashSession.$isComposingMarkedText,
                 settingsStore.$language
             )
+            .removeDuplicates { lhs, rhs in
+                lhs.0 == rhs.0 && lhs.1 == rhs.1 && lhs.2 == rhs.2 && lhs.3 == rhs.3
+            }
             .dropFirst()
             .sink { [weak self] _ in
                 self?.scheduleSync()
@@ -366,6 +377,7 @@ final class SlashCommandPopupController {
             .store(in: &cancellables)
 
         settingsStore.$theme
+            .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
                 self?.scheduleSync()
@@ -373,10 +385,15 @@ final class SlashCommandPopupController {
             .store(in: &cancellables)
 
         editorInteractionState.onViewportScroll = { [weak self] in
-            self?.sync()
+            guard let self, self.slashSession.isPresented || self.panel.isVisible else { return }
+            self.sync()
         }
         editorInteractionState.onSlashSessionDidUpdate = { [weak self] in
-            self?.syncAndVerifyNextTick()
+            guard let self else { return }
+            guard self.slashSession.isPresented || self.panel.isVisible || self.lastPlacement != nil else {
+                return
+            }
+            self.syncAndVerifyNextTick()
         }
         editorInteractionState.onEditorFocusLost = { [weak self] in
             self?.hide()
@@ -455,39 +472,59 @@ final class SlashCommandPopupController {
         lastPlacement = placement
 
         let theme = settingsStore.theme
+        let language = settingsStore.language
         if panel.appearance?.name != theme.appearanceName {
             panel.appearance = NSAppearance(named: theme.appearanceName)
         }
-        hostingView.rootView = SlashCommandMenuView(
-            session: slashSession,
-            language: settingsStore.language,
+        let nextSignature = RenderedMenuSignature(
+            language: language,
             theme: theme,
-            usesSystemWindowShadow: true,
-            explicitHeight: placement.size.height
-        ) { [weak self] item in
-            guard let self else { return }
-            _ = self.editorInteractionState.commitSlashCommand(
-                item,
-                slashSession: self.slashSession,
-                fallbackText: self.store.text
-            )
+            height: placement.size.height
+        )
+        let didRebuildRootView = lastRenderedSignature != nextSignature
+        if didRebuildRootView {
+            lastRenderedSignature = nextSignature
+            hostingView.rootView = SlashCommandMenuView(
+                session: slashSession,
+                language: language,
+                theme: theme,
+                usesSystemWindowShadow: true,
+                explicitHeight: placement.size.height
+            ) { [weak self] item in
+                guard let self else { return }
+                _ = self.editorInteractionState.commitSlashCommand(
+                    item,
+                    slashSession: self.slashSession,
+                    fallbackText: self.store.text
+                )
+            }
         }
 
+        let wasVisible = panel.isVisible
+        let sizeChanged = panel.frame.size != placement.frame.size
         if panel.frame != placement.frame {
             panel.setFrame(placement.frame, display: allowsWindowPresentation)
         }
-        hostingView.frame = NSRect(origin: .zero, size: placement.frame.size)
+        let targetContentFrame = NSRect(origin: .zero, size: placement.frame.size)
+        if hostingView.frame != targetContentFrame {
+            hostingView.frame = targetContentFrame
+        }
 
         guard allowsWindowPresentation else { return }
 
         if let parentWindow, panel.parent !== parentWindow {
             parentWindow.addChildWindow(panel, ordered: .above)
         }
-        panel.orderFrontRegardless()
-        panel.invalidateShadow()
+        if !wasVisible {
+            panel.orderFrontRegardless()
+        }
+        if !wasVisible || sizeChanged || didRebuildRootView {
+            panel.invalidateShadow()
+        }
     }
 
     func hide() {
+        guard lastPlacement != nil || panel.parent != nil || panel.isVisible else { return }
         lastPlacement = nil
         if let currentParent = panel.parent {
             currentParent.removeChildWindow(panel)

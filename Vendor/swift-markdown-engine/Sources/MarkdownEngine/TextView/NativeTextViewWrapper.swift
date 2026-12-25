@@ -242,8 +242,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             guard let scrollView, let textView, let coordinator else { return }
             // Refresh code-block overlays only on real viewport width changes, not on TextKit height-only echoes during typing.
             let newWidth = scrollView.contentView.bounds.width
-            if abs(newWidth - lastObservedViewportWidth) > 0.5 {
+            let widthChanged = abs(newWidth - lastObservedViewportWidth) > 0.5
+            if widthChanged {
                 lastObservedViewportWidth = newWidth
+                scrollView.markContentHeightDirty()
                 coordinator.didEnsureLayoutForCurrentDocument = false
                 coordinator.updateCodeBlockSelection(textView: textView)
             }
@@ -252,7 +254,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             // changes echo back here and re-trigger recalcOverscroll, causing a
             // 149pt height oscillation after clicks.
             guard abs(textView.frame.height - scrollView.contentView.bounds.height) > 1 else { return }
-            textView.recalcOverscroll(for: scrollView)
+            textView.recalcOverscroll(for: scrollView, useCachedBaseHeight: !widthChanged)
             scrollView.clampToInsets()
         }
         let boundsObserver = NotificationCenter.default.addObserver(
@@ -342,6 +344,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         )
         if textView.textContainerInset != desiredTextInset {
             textView.textContainerInset = desiredTextInset
+            (nsView as? ClampedScrollView)?.markContentHeightDirty()
         }
         // Refresh services/theme when the embedder hands us a new configuration
         // (e.g. when the available wiki-link targets change). Cheap pointer-/
@@ -366,9 +369,16 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
             context.coordinator.configuration = configuration
             (nsView.documentView as? NativeTextView)?.configuration = configuration
         }
-        textView.isEditable = isEditable
-        textView.isSelectable = isEditable
-        textView.insertionPointColor = isEditable ? context.coordinator.configuration.theme.bodyText : .clear
+        if textView.isEditable != isEditable {
+            textView.isEditable = isEditable
+        }
+        if textView.isSelectable != isEditable {
+            textView.isSelectable = isEditable
+        }
+        let targetCaretColor = isEditable ? context.coordinator.configuration.theme.bodyText : .clear
+        if textView.insertionPointColor != targetCaretColor {
+            textView.insertionPointColor = targetCaretColor
+        }
         let fontChanged = (context.coordinator.fontName != fontName) || (context.coordinator.fontSize != fontSize)
         if let pendingInlineReplacement {
             if pendingInlineReplacement.documentId == documentId,
@@ -411,8 +421,6 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         textView.font = font
         if let tv = nsView.documentView as? NativeTextView {
             tv.baseFont = font
-            tv.recalcOverscroll(for: nsView)
-            (nsView as? ClampedScrollView)?.clampToInsets()
         }
 
         // Sync coordinator's font fields BEFORE the rebuild so the helper
@@ -426,6 +434,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         )
         if let tv = nsView.documentView as? NativeTextView {
             tv.recalcOverscroll(for: nsView)
+            (nsView as? ClampedScrollView)?.markContentHeightDirty()
             (nsView as? ClampedScrollView)?.clampToInsets()
         }
         if let restoredScrollY {

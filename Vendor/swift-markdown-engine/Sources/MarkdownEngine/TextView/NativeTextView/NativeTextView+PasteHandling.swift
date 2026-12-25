@@ -85,11 +85,21 @@ extension NativeTextView {
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func hasPastableTextFileURL(pasteboard: NSPasteboard) -> Bool {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        guard let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] else {
+            return false
+        }
+        return urls.contains { url in
+            url.isFileURL && Self.pastableTextExtensions.contains(url.pathExtension.lowercased())
+        }
+    }
+
     override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         if item.action == #selector(paste(_:)) {
             let pasteboard = NSPasteboard.general
             if PasteboardImageReader.canPasteImage(from: pasteboard) { return true }
-            if textFromPastedFileURL(pasteboard: pasteboard) != nil { return true }
+            if hasPastableTextFileURL(pasteboard: pasteboard) { return true }
         }
         return super.validateUserInterfaceItem(item)
     }

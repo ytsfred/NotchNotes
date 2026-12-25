@@ -6,8 +6,8 @@ import Foundation
 final class NotebookWorkspaceState: ObservableObject {
     @Published var isShelfDropTargeted = false
     @Published var isDraggingShelfItem = false
-    @Published var isPreviewingShelfItem = false
-    @Published var isPresentingModalPanel = false
+    var isPreviewingShelfItem = false
+    var isPresentingModalPanel = false
 }
 
 @MainActor
@@ -92,7 +92,9 @@ final class FileShelfStore: ObservableObject {
         }.value
 
         guard items.contains(where: { $0.id == item.id }) else { return }
-        availabilityByID[item.id] = isAvailable
+        if self.isAvailable(item) != isAvailable {
+            availabilityByID[item.id] = isAvailable
+        }
     }
 
     private func save() {

@@ -97,28 +97,43 @@ public struct ImageEmbedReference: Sendable {
 /// stays correct even when the embedder swaps out its data source.
 final class EmbeddedImageCache {
     static let shared = EmbeddedImageCache()
-    private init() {}
 
-    private var cache: [String: NSImage] = [:]
+    private let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+    private var missingKeys: Set<String> = []
     private var lastFingerprint: AnyHashable?
+
+    private init() {}
 
     func image(for reference: ImageEmbedReference, services: MarkdownEditorServices) -> NSImage? {
         let currentFingerprint = services.images.fingerprint()
         if currentFingerprint != lastFingerprint {
-            cache.removeAll()
+            cache.removeAllObjects()
+            missingKeys.removeAll(keepingCapacity: true)
             lastFingerprint = currentFingerprint
         }
 
         let cacheKey = reference.nodeID?.uuidString ?? reference.name
-        if let cached = cache[cacheKey] {
+        let nsKey = cacheKey as NSString
+        if let cached = cache.object(forKey: nsKey) {
             return cached
         }
-
-        guard let image = services.images.image(for: reference.providerRequest) else {
+        if missingKeys.contains(cacheKey) {
             return nil
         }
 
-        cache[cacheKey] = image
+        guard let image = services.images.image(for: reference.providerRequest) else {
+            if missingKeys.count >= 128 {
+                missingKeys.removeAll(keepingCapacity: true)
+            }
+            missingKeys.insert(cacheKey)
+            return nil
+        }
+
+        cache.setObject(image, forKey: nsKey)
         return image
     }
 }

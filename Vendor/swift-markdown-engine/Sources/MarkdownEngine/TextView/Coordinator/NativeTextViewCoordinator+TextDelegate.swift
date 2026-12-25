@@ -45,7 +45,7 @@ extension NativeTextViewCoordinator {
         return result
     }
 
-    private func activeHeadingFontIfNeeded(in textView: NSTextView) -> NSFont? {
+    func activeHeadingFontIfNeeded(in textView: NSTextView) -> NSFont? {
         let nsText = textView.string as NSString
         guard nsText.length > 0 else { return nil }
         let caret = min(textView.selectedRange().location, nsText.length)
@@ -184,6 +184,7 @@ extension NativeTextViewCoordinator {
         if let bottomTextView = tv as? NativeTextView,
            let scrollView = tv.enclosingScrollView {
             bottomTextView.recalcOverscroll(for: scrollView, debugTag: "textDidChange")
+            (scrollView as? ClampedScrollView)?.markContentHeightDirty()
             (scrollView as? ClampedScrollView)?.clampToInsets()
         }
         previousActiveTokenIndices = activeTokenIndices
@@ -192,6 +193,7 @@ extension NativeTextViewCoordinator {
     public func textViewDidChangeSelection(_ notification: Notification) {
         guard let tv = notification.object as? NSTextView else { return }
         if isWritingToolsActive { return }
+        if tv.hasMarkedText() { return }
         let selRange = tv.selectedRange()
         let currentEventType = NSApp.currentEvent?.type
         // Mouse-/Wake-Fokus auf Link: kein Preview, erst Navigation. Gilt für alle Nicht-Key-Events.

@@ -420,6 +420,13 @@ final class NotePageSnapshotCache {
             return image
         }
 
+        defer {
+            // Unmount GoalPageView immediately so the hidden offscreen host does not
+            // remain subscribed to GoalStore/AppSettingsStore during live editing.
+            host.rootView = AnyView(EmptyView())
+            host.layoutSubtreeIfNeeded()
+        }
+
         if let appearance {
             var result: NSImage?
             appearance.performAsCurrentDrawingAppearance {

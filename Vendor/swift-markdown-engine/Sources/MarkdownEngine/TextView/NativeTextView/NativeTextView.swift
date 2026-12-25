@@ -69,6 +69,7 @@ final class NativeTextView: NSTextView {
             || selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))),
            hasMarkedText() {
             unmarkText()
+            didChangeText()
             return
         }
         super.doCommand(by: selector)
@@ -114,19 +115,21 @@ final class NativeTextView: NSTextView {
         notifyEditingDisplayState()
     }
 
-    // AppKit doesn't fire textDidChange for setMarkedText mutations, so Apple's inline-prediction inserts the completion with base typingAttributes and heading lines flicker to body font; restyle the paragraph here to reapply heading font.
+    // AppKit doesn't fire textDidChange for setMarkedText mutations, so Apple's inline-prediction inserts the completion with base typingAttributes and heading lines flicker to body font; apply only the heading font to markedRange without destructively restyling the paragraph or wiping IME attributes.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         notifyEditingDisplayState()
         guard hasMarkedText(),
-              let coord = delegate as? NativeTextViewCoordinator else { return }
+              let coord = delegate as? NativeTextViewCoordinator,
+              let headingFont = coord.activeHeadingFontIfNeeded(in: self),
+              let storage = textStorage else { return }
         let marked = markedRange()
-        guard marked.location != NSNotFound, marked.length > 0 else { return }
-        let nsText = self.string as NSString
-        let paragraph = nsText.paragraphRange(for: marked)
-        let line = nsText.substring(with: nsText.lineRange(for: NSRange(location: paragraph.location, length: 0)))
-        guard line.hasPrefix("#") else { return }
-        coord.restyleParagraphs([paragraph], in: self)
+        guard marked.location != NSNotFound,
+              marked.length > 0,
+              NSMaxRange(marked) <= storage.length else { return }
+        storage.beginEditing()
+        storage.addAttribute(.font, value: headingFont, range: marked)
+        storage.endEditing()
     }
 
     deinit { caretIndicatorObservation?.invalidate() }

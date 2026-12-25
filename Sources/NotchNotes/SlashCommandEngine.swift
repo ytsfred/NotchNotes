@@ -841,7 +841,9 @@ final class SlashCommandSession: ObservableObject {
 
     func update(text: String, selectedRange: NSRange, hasMarkedText: Bool = false) {
         let nsText = text as NSString
-        isComposingMarkedText = hasMarkedText
+        if isComposingMarkedText != hasMarkedText {
+            isComposingMarkedText = hasMarkedText
+        }
 
         // Clear dismissed slash tracking once that `/` is deleted or displaced.
         if let dismissedLocation = dismissedSlashLocation {
@@ -885,27 +887,41 @@ final class SlashCommandSession: ObservableObject {
         let previousMatch = activeMatch
         let items = SlashCommandEngine.filterItems(query: match.query, items: availableItems)
 
-        activeMatch = match
-        filteredItems = items
+        if activeMatch != match {
+            activeMatch = match
+        }
+        if filteredItems != items {
+            filteredItems = items
+        }
 
+        let nextSelectedIndex: Int
         if items.isEmpty {
-            selectedIndex = 0
+            nextSelectedIndex = 0
         } else if previousMatch?.slashLocation == match.slashLocation,
                   previousMatch?.query == match.query {
-            selectedIndex = min(max(selectedIndex, 0), items.count - 1)
+            nextSelectedIndex = min(max(selectedIndex, 0), items.count - 1)
         } else {
-            selectedIndex = 0
+            nextSelectedIndex = 0
+        }
+        if selectedIndex != nextSelectedIndex {
+            selectedIndex = nextSelectedIndex
         }
     }
 
     func moveUp() {
         guard isPresented else { return }
-        selectedIndex = (selectedIndex - 1 + filteredItems.count) % filteredItems.count
+        let next = (selectedIndex - 1 + filteredItems.count) % filteredItems.count
+        if selectedIndex != next {
+            selectedIndex = next
+        }
     }
 
     func moveDown() {
         guard isPresented else { return }
-        selectedIndex = (selectedIndex + 1) % filteredItems.count
+        let next = (selectedIndex + 1) % filteredItems.count
+        if selectedIndex != next {
+            selectedIndex = next
+        }
     }
 
     func dismiss() {
@@ -917,7 +933,9 @@ final class SlashCommandSession: ObservableObject {
 
     func reset() {
         dismissedSlashLocation = nil
-        isComposingMarkedText = false
+        if isComposingMarkedText {
+            isComposingMarkedText = false
+        }
         clearActiveState()
     }
 
@@ -973,8 +991,14 @@ final class SlashCommandSession: ObservableObject {
     }
 
     private func clearActiveState() {
-        activeMatch = nil
-        filteredItems = []
-        selectedIndex = 0
+        if activeMatch != nil {
+            activeMatch = nil
+        }
+        if !filteredItems.isEmpty {
+            filteredItems = []
+        }
+        if selectedIndex != 0 {
+            selectedIndex = 0
+        }
     }
 }

@@ -17,10 +17,20 @@ import UniformTypeIdentifiers
 /// embedders that want to validate a pasteboard before invoking
 /// ``NativeTextViewWrapper/onPasteImage``.
 public enum PasteboardImageReader {
-    /// Returns `true` when the pasteboard carries either an image file URL
-    /// or raw image data the engine can decode.
+    /// Returns `true` when the pasteboard advertises either an image file URL
+    /// or an image pasteboard type, without decoding or materializing lazy data.
     public static func canPasteImage(from pasteboard: NSPasteboard) -> Bool {
-        imageFileURL(from: pasteboard) != nil || imageData(from: pasteboard) != nil
+        if pasteboard.availableType(from: [.png, .tiff]) != nil {
+            return true
+        }
+        if let types = pasteboard.types {
+            for type in types {
+                if let utType = UTType(type.rawValue), utType.conforms(to: .image) {
+                    return true
+                }
+            }
+        }
+        return imageFileURL(from: pasteboard) != nil
     }
 
     /// First file URL on the pasteboard whose extension maps to an image

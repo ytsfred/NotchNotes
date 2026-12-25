@@ -14,8 +14,9 @@ import AppKit
 
 extension NativeTextViewCoordinator {
     func updateCodeBlockSelection(textView: NSTextView, tokens: [MarkdownToken]? = nil) {
+        guard let onCodeBlockSelectionChange else { return }
         guard let textContainer = textView.textContainer else {
-            onCodeBlockSelectionChange?([])
+            onCodeBlockSelectionChange([])
             return
         }
 
@@ -24,7 +25,7 @@ extension NativeTextViewCoordinator {
                 .filter { $0.element.kind == .codeBlock }
                 .map { (index: $0.offset, token: $0.element) }
         } else if cachedCodeBlockTokens.isEmpty {
-            onCodeBlockSelectionChange?([])
+            onCodeBlockSelectionChange([])
             return
         }
 
@@ -52,6 +53,6 @@ extension NativeTextViewCoordinator {
             )
         }
 
-        onCodeBlockSelectionChange?(selections)
+        onCodeBlockSelectionChange(selections)
     }
 }

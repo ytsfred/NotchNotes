@@ -314,8 +314,8 @@ struct NotebookView: View {
     @ObservedObject var fileShelfStore: FileShelfStore
     @ObservedObject var workspaceState: NotebookWorkspaceState
     @ObservedObject var drawerState: DrawerState
-    @ObservedObject var editorInteractionState: EditorInteractionState
-    @ObservedObject var slashSession: SlashCommandSession
+    let editorInteractionState: EditorInteractionState
+    let slashSession: SlashCommandSession
     let layout: NotchLayout
     var onResetFloatingHeight: (() -> Void)? = nil
     var onShareNote: (() -> Void)? = nil
@@ -778,20 +778,41 @@ enum RightToolbarIconMetrics {
     }
 }
 
-private struct SettingsMenu: View {
-    @ObservedObject var store: NoteStore
+private struct SettingsMenu: View, Equatable {
+    let store: NoteStore
     @ObservedObject var settingsStore: AppSettingsStore
-    @ObservedObject var workspaceState: NotebookWorkspaceState
-    let currentExpandedSize: NSSize
-    var isCompactWidth: Bool = false
+    let settingsStoreID: ObjectIdentifier
+    let workspaceState: NotebookWorkspaceState
+    let storagePath: String
+    let isUsingCustomStorageDirectory: Bool
+    let isCompactWidth: Bool
+    let expandedSizeProvider: () -> NSSize
     @Environment(\.notchPalette) private var palette
     @Environment(\.toolbarPreviewHoverTarget) private var previewHoverTarget
     @State private var isHovering = false
     @State private var cliAlertTitle = ""
     @State private var cliAlertMessage: String?
+    @State private var cachedDisplays: [DisplayOption] = []
+    @State private var cachedDisplaysLanguage: AppLanguage?
+
+    nonisolated static func == (lhs: SettingsMenu, rhs: SettingsMenu) -> Bool {
+        lhs.store === rhs.store
+            && lhs.settingsStoreID == rhs.settingsStoreID
+            && lhs.workspaceState === rhs.workspaceState
+            && lhs.storagePath == rhs.storagePath
+            && lhs.isUsingCustomStorageDirectory == rhs.isUsingCustomStorageDirectory
+            && lhs.isCompactWidth == rhs.isCompactWidth
+    }
 
     private var strings: AppStrings {
         settingsStore.strings
+    }
+
+    private func resolvedDisplays(for language: AppLanguage) -> [DisplayOption] {
+        if cachedDisplaysLanguage == language {
+            return cachedDisplays
+        }
+        return NotchGeometry.displayOptions(language: language)
     }
 
     var body: some View {
@@ -799,7 +820,8 @@ private struct SettingsMenu: View {
         let snapshot = SettingsMenuModel.snapshot(
             settingsStore: settingsStore,
             noteStore: store,
-            language: language
+            language: language,
+            displays: resolvedDisplays(for: language)
         )
         let effectiveHover = isHovering || previewHoverTarget == .settings
         let buttonWidth = RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth)
@@ -910,6 +932,20 @@ private struct SettingsMenu: View {
         .pointingHandCursor()
         .help(strings.settings)
         .accessibilityLabel(strings.settings)
+        .onAppear {
+            let lang = settingsStore.language
+            cachedDisplays = NotchGeometry.displayOptions(language: lang)
+            cachedDisplaysLanguage = lang
+        }
+        .onChange(of: settingsStore.language) { _, newLang in
+            cachedDisplays = NotchGeometry.displayOptions(language: newLang)
+            cachedDisplaysLanguage = newLang
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            let lang = settingsStore.language
+            cachedDisplays = NotchGeometry.displayOptions(language: lang)
+            cachedDisplaysLanguage = lang
+        }
         .background {
             Color.clear
                 .alert(
@@ -966,7 +1002,7 @@ private struct SettingsMenu: View {
                 settingsStore: settingsStore,
                 noteStore: store,
                 workspaceState: workspaceState,
-                currentExpandedSize: currentExpandedSize
+                currentExpandedSize: expandedSizeProvider()
             ) {
                 cliAlertTitle = alert.title
                 cliAlertMessage = alert.message
@@ -986,10 +1022,10 @@ struct MarkdownEditorPanel: View {
     @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
     let imageStore: LocalImageStore
-    @ObservedObject var workspaceState: NotebookWorkspaceState
+    let workspaceState: NotebookWorkspaceState
     @ObservedObject var drawerState: DrawerState
     let editorInteractionState: EditorInteractionState
-    @ObservedObject var slashSession: SlashCommandSession
+    let slashSession: SlashCommandSession
     let size: CGSize
     let drawerSize: NSSize
     var onResetFloatingHeight: (() -> Void)? = nil
@@ -1053,7 +1089,7 @@ private struct NoteSwipePageStage: View {
     @ObservedObject var drawerState: DrawerState
     @ObservedObject var swipeState: NoteSwipePresentationState
     let editorInteractionState: EditorInteractionState
-    @ObservedObject var slashSession: SlashCommandSession
+    let slashSession: SlashCommandSession
     let size: CGSize
 
     @Environment(\.notchPalette) private var palette
@@ -1176,7 +1212,7 @@ private struct PageStageCaptureAnchor: NSViewRepresentable {
 struct MarkdownShortcutToolbar: View {
     @ObservedObject var store: NoteStore
     @ObservedObject var settingsStore: AppSettingsStore
-    @ObservedObject var workspaceState: NotebookWorkspaceState
+    let workspaceState: NotebookWorkspaceState
     @ObservedObject var drawerState: DrawerState
     let editorInteractionState: EditorInteractionState
     let drawerSize: NSSize
@@ -1195,7 +1231,7 @@ struct MarkdownShortcutToolbar: View {
     }
 
     var isShareEnabled: Bool {
-        !isGoalPage && !store.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isGoalPage && store.text.contains { !$0.isWhitespace }
     }
 
     var showsHeightResetButton: Bool {
@@ -1301,11 +1337,20 @@ struct MarkdownShortcutToolbar: View {
             SettingsMenu(
                 store: store,
                 settingsStore: settingsStore,
+                settingsStoreID: ObjectIdentifier(settingsStore),
                 workspaceState: workspaceState,
-                currentExpandedSize: drawerSize,
-                isCompactWidth: isCompactRightBar
+                storagePath: store.displayStoragePath,
+                isUsingCustomStorageDirectory: store.isUsingCustomStorageDirectory,
+                isCompactWidth: isCompactRightBar,
+                expandedSizeProvider: { [drawerState] in
+                    if drawerState.isPinned, let floating = drawerState.floatingSize {
+                        return floating
+                    }
+                    return drawerSize
+                }
             )
-                .fixedSize()
+            .equatable()
+            .fixedSize()
         }
         .frame(maxHeight: .infinity, alignment: .center)
         .padding(.horizontal, 12)
@@ -1530,7 +1575,6 @@ private extension NotebookView {
 
 struct CompactNotchView: View {
     let focusTimer: FocusTimer
-    let todayAnimationCoordinator = TodayAnimationCoordinator()
     let layout: NotchLayout
     @ObservedObject var settingsStore: AppSettingsStore
     @ObservedObject var drawerState: DrawerState

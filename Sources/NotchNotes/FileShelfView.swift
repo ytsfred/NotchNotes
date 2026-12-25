@@ -88,7 +88,9 @@ struct FileShelfView: View {
         .animation(.spring(response: 0.32, dampingFraction: 0.82), value: store.items)
         .onPreferenceChange(FileShelfItemFramePreferenceKey.self) { frames in
             Task { @MainActor in
-                itemFrames = frames
+                if itemFrames != frames {
+                    itemFrames = frames
+                }
             }
         }
         .onChange(of: store.items.map(\.id)) { _, itemIDs in
@@ -308,7 +310,7 @@ private struct FileShelfItemFramePreferenceKey: PreferenceKey {
 private struct FileShelfChip: View {
     let item: FileShelfItem
     @ObservedObject var store: FileShelfStore
-    @ObservedObject var workspaceState: NotebookWorkspaceState
+    let workspaceState: NotebookWorkspaceState
     let language: AppLanguage
     let isSelected: Bool
     let onSelect: (NSEvent.ModifierFlags) -> Void

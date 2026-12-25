@@ -20,13 +20,19 @@ extension NativeTextView {
     func recalcOverscroll(
         for scrollView: NSScrollView,
         targetWidth: CGFloat? = nil,
+        useCachedBaseHeight: Bool = false,
         debugTag: String = "?"
     ) {
         _ = debugTag
         scrollView.contentInsets.bottom = 0
 
         let lineHeight = layoutBridgeDefaultLineHeight(for: self.baseFont, using: layoutBridge)
-        let measured = measuredBaseContentHeight(minimumHeight: lineHeight)
+        let measured: CGFloat
+        if useCachedBaseHeight && baseContentHeight > 0 {
+            measured = baseContentHeight
+        } else {
+            measured = measuredBaseContentHeight(minimumHeight: lineHeight)
+        }
         let visibleHeight = scrollView.contentView.bounds.height
         let policy = BottomOverscrollPolicy(
             overscrollPercent: overscrollPercent,
@@ -113,12 +119,17 @@ extension NativeTextView {
 
         let widthChanged = abs(newSize.width - frame.size.width) > 0.5
         if widthChanged {
+            (scrollView as? ClampedScrollView)?.markContentHeightDirty()
             isApplyingManagedFrameSize = true
             super.setFrameSize(NSSize(width: newSize.width, height: frame.size.height))
             isApplyingManagedFrameSize = false
         }
 
-        recalcOverscroll(for: scrollView, targetWidth: newSize.width, debugTag: "setFrameSize")
+        recalcOverscroll(
+            for: scrollView,
+            targetWidth: newSize.width,
+            debugTag: "setFrameSize"
+        )
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
@@ -239,6 +250,11 @@ extension NativeTextView {
     /// with `bottomPadding` points of breathing room above the bottom edge.
     func ensureCaretVisible(bottomPadding: CGFloat, topPadding: CGFloat = 12) {
         guard let scrollView = enclosingScrollView else { return }
+        guard let initialCaretRect = caretLineRectInTextView() else { return }
+        if initialCaretRect.maxY + bottomPadding > scrollView.contentView.bounds.maxY
+            || initialCaretRect.maxY + textContainerInset.height > baseContentHeight {
+            (scrollView as? ClampedScrollView)?.refreshContentHeightIfNeeded()
+        }
         recalcOverscroll(for: scrollView, debugTag: "ensureCaretVisible")
         guard let caretRect = caretLineRectInTextView() else { return }
 

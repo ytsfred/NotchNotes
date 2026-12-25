@@ -213,7 +213,7 @@ struct NotchIdlePowerV2Tests {
 
         env.setPressedButtons(1)
         c.handleGlobalMouseDownForTesting(at: extMid, timestamp: env.currentUptime())
-        #expect(c.isMousePollingTimerActive)
+        #expect(!c.isMousePollingTimerActive)
         env.advanceUptime(0.05)
         env.setPressedButtons(0)
         c.handleGlobalMouseUpForTesting(at: extMid, timestamp: env.currentUptime())
@@ -489,13 +489,13 @@ struct NotchIdlePowerV2Tests {
         env.setPointer(startPt)
         env.setPressedButtons(1)
         c.handleGlobalMouseDownForTesting(at: startPt, timestamp: env.currentUptime())
-        #expect(c.isMousePollingTimerActive)
+        #expect(!c.isMousePollingTimerActive)
 
         env.pasteboard.clearContents()
         env.pasteboard.writeObjects([tempFile1 as NSURL])
         env.setPointer(dropPt)
         c.handleGlobalMouseDragged(at: dropPt)
-        c.mousePollingTick(dummyTimer)
+        #expect(c.isMousePollingTimerActive)
         #expect(c.isExpanded)
         #expect(c.workspaceState.isShelfDropTargeted)
         #expect(c.isHotPanelVisibleForTesting, "Drop receiver hotPanel must stay alive during drag")
@@ -643,15 +643,25 @@ struct NotchIdlePowerV2Tests {
         defer { env.cleanup() }
         let c = env.controller
 
-        let mid = NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY)
-        env.setPointer(mid)
+        let startPt = NSPoint(x: env.builtIn.frame.midX, y: env.builtIn.frame.midY)
+        let dropPt = env.fileDropCenter(on: env.builtIn)
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("v2-menubar-stop-\(UUID().uuidString).txt")
+        try "file".write(to: tempFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        env.setPointer(startPt)
         env.setPressedButtons(1)
-        c.handleGlobalMouseDownForTesting(at: mid, timestamp: env.currentUptime())
+        c.handleGlobalMouseDownForTesting(at: startPt, timestamp: env.currentUptime())
+        env.pasteboard.clearContents()
+        env.pasteboard.writeObjects([tempFile as NSURL])
+        env.setPointer(dropPt)
+        c.handleGlobalMouseDragged(at: dropPt)
         #expect(c.isMousePollingTimerActive)
 
-        // Switching to .menuBar while collapsed must stop polling synchronously during the setting change.
+        // Switching to .menuBar while file-drag polling is active must stop polling synchronously.
         env.settings.triggerMode = .menuBar
-        #expect(!c.isMousePollingTimerActive, "Switching to .menuBar while collapsed must stop mousePollingTimer immediately")
+        #expect(!c.isMousePollingTimerActive, "Switching to .menuBar must stop mousePollingTimer immediately")
         #expect(!c.isNotchGlobalMouseMovedMonitorActive)
         #expect(!c.isNotchLocalMouseMovedMonitorActive)
     }

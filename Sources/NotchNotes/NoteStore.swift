@@ -34,12 +34,19 @@ final class NoteStore: ObservableObject {
         let index: Int
     }
 
+    private final class DefaultsBox: @unchecked Sendable {
+        let value: UserDefaults
+        init(_ value: UserDefaults) { self.value = value }
+    }
+
     private let defaults: UserDefaults
     var recoveryDefaults: UserDefaults { defaults }
     private(set) var archiveURL: URL?
     private let persistenceQueue = DispatchQueue(label: "io.github.oiloil.NotchNotes.persistence")
     private var pendingSave: DispatchWorkItem?
     private var isDirty = false
+    private var hasPendingSelectionChanges = false
+    private var selectionByTabID: [UUID: NSRange] = [:]
     private var recentlyDeletedNote: DeletedNote?
 
     init(
@@ -55,6 +62,7 @@ final class NoteStore: ObservableObject {
         let initialState = Self.loadStateSynchronized(defaults: defaults, archiveURL: resolvedArchiveURL)
         tabs = initialState.tabs
         activeTabID = initialState.activeTabID
+        seedSelections(from: initialState.tabs)
 
         if resolvedArchiveURL == nil || !FileManager.default.fileExists(atPath: resolvedArchiveURL!.path) {
             persistNow()
@@ -133,7 +141,16 @@ final class NoteStore: ObservableObject {
         }
 
         let wasActive = id == activeTabID
-        recentlyDeletedNote = DeletedNote(tab: tabs.remove(at: removedIndex), index: removedIndex)
+        var removedTab = tabs.remove(at: removedIndex)
+        let savedRange = clampedRange(
+            selectionByTabID[id] ?? NSRange(location: removedTab.selectionLocation ?? 0, length: removedTab.selectionLength ?? 0),
+            text: removedTab.text
+        )
+        removedTab.selectionLocation = savedRange.location
+        removedTab.selectionLength = savedRange.length
+        selectionByTabID.removeValue(forKey: id)
+        titleCache.removeValue(forKey: id)
+        recentlyDeletedNote = DeletedNote(tab: removedTab, index: removedIndex)
         if wasActive {
             let nextIndex = min(removedIndex, tabs.count - 1)
             activeTabID = tabs[nextIndex].id
@@ -172,6 +189,13 @@ final class NoteStore: ObservableObject {
             insertionIndex = min(max(recentlyDeletedNote.index, pinnedCount), tabs.count)
         }
         tabs.insert(recentlyDeletedNote.tab, at: insertionIndex)
+        selectionByTabID[recentlyDeletedNote.tab.id] = clampedRange(
+            NSRange(
+                location: recentlyDeletedNote.tab.selectionLocation ?? 0,
+                length: recentlyDeletedNote.tab.selectionLength ?? 0
+            ),
+            text: recentlyDeletedNote.tab.text
+        )
         activeTabID = recentlyDeletedNote.tab.id
         self.recentlyDeletedNote = nil
         scheduleSave()
@@ -187,13 +211,12 @@ final class NoteStore: ObservableObject {
     func updateSelection(for id: UUID, range: NSRange) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let clamped = clampedRange(range, text: tabs[index].text)
-        guard tabs[index].selectionLocation != clamped.location
-                || tabs[index].selectionLength != clamped.length else {
+        let current = selectionRange(for: id)
+        guard current.location != clamped.location || current.length != clamped.length else {
             return
         }
-        tabs[index].selectionLocation = clamped.location
-        tabs[index].selectionLength = clamped.length
-        scheduleSave()
+        selectionByTabID[id] = clamped
+        hasPendingSelectionChanges = true
     }
 
     func selectionRange(for id: UUID) -> NSRange {
@@ -201,10 +224,9 @@ final class NoteStore: ObservableObject {
             return NSRange(location: 0, length: 0)
         }
 
-        return clampedRange(
-            NSRange(location: tab.selectionLocation ?? 0, length: tab.selectionLength ?? 0),
-            text: tab.text
-        )
+        let stored = selectionByTabID[id]
+            ?? NSRange(location: tab.selectionLocation ?? 0, length: tab.selectionLength ?? 0)
+        return clampedRange(stored, text: tab.text)
     }
 
     func title(for id: UUID, language: AppLanguage = .english) -> String {
@@ -242,7 +264,7 @@ final class NoteStore: ObservableObject {
     func flush(waitForDisk: Bool = true) {
         pendingSave?.cancel()
         pendingSave = nil
-        if isDirty {
+        if isDirty || hasPendingSelectionChanges {
             persistNow()
         }
         if waitForDisk {
@@ -253,7 +275,7 @@ final class NoteStore: ObservableObject {
     func flushAsync() async {
         pendingSave?.cancel()
         pendingSave = nil
-        guard isDirty else {
+        guard isDirty || hasPendingSelectionChanges else {
             await withCheckedContinuation { continuation in
                 persistenceQueue.async {
                     continuation.resume()
@@ -263,19 +285,23 @@ final class NoteStore: ObservableObject {
         }
 
         let savedAt = Date()
-        let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: savedAt)
+        let snapshot = PersistedNotes(tabs: persistedTabsSnapshot(), activeTabID: activeTabID, savedAt: savedAt)
         isDirty = false
+        hasPendingSelectionChanges = false
 
-        guard let archiveData = try? JSONEncoder().encode(snapshot) else { return }
-        NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaults)
-
-        guard let targetArchiveURL = archiveURL else { return }
+        let defaultsBox = DefaultsBox(defaults)
+        let targetArchiveURL = archiveURL
         await withCheckedContinuation { continuation in
             persistenceQueue.async {
-                do {
-                    try NoteStorage.writeArchiveFileLocked(archiveData, to: targetArchiveURL)
-                } catch {
-                    // UserDefaults remains the compatible recovery copy.
+                if let archiveData = try? JSONEncoder().encode(snapshot) {
+                    NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaultsBox.value)
+                    if let targetArchiveURL {
+                        do {
+                            try NoteStorage.writeArchiveFileLocked(archiveData, to: targetArchiveURL)
+                        } catch {
+                            // UserDefaults remains the compatible recovery copy.
+                        }
+                    }
                 }
                 continuation.resume()
             }
@@ -361,11 +387,13 @@ final class NoteStore: ObservableObject {
                     pendingSave?.cancel()
                     pendingSave = nil
                     isDirty = false
+                    hasPendingSelectionChanges = false
                     recentlyDeletedNote = nil
                     archiveURL = targetArchiveURL
                     storageDirectoryURL = validatedDirectory
                     tabs = normalizedSnapshot.tabs
                     activeTabID = resolvedActiveID
+                    seedSelections(from: normalizedSnapshot.tabs)
 
                     NoteStorage.setCustomDataDirectoryURL(
                         shouldPersistCustom ? validatedDirectory : nil, in: defaults
@@ -380,7 +408,7 @@ final class NoteStore: ObservableObject {
                         previousDirectoryURL: previousDirectoryURL
                     )
                 } else {
-                    let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
+                    let snapshot = PersistedNotes(tabs: persistedTabsSnapshot(), activeTabID: activeTabID, savedAt: Date())
                     let archiveData = try JSONEncoder().encode(snapshot)
                     if FileManager.default.fileExists(atPath: validatedDirectory.appendingPathComponent("pinned-papers.json").path) {
                         throw StorageDirectoryError.migrationFailed("目标已有独立的 pinned-papers.json，请选择其他目录")
@@ -410,6 +438,7 @@ final class NoteStore: ObservableObject {
                     pendingSave?.cancel()
                     pendingSave = nil
                     isDirty = false
+                    hasPendingSelectionChanges = false
                     archiveURL = targetArchiveURL
                     storageDirectoryURL = validatedDirectory
 
@@ -444,26 +473,35 @@ final class NoteStore: ObservableObject {
         pendingSave = nil
         persistenceQueue.sync {}
         guard let archiveURL else { throw StorageDirectoryError.defaultDirectoryUnavailable }
+        let currentTabs = persistedTabsSnapshot()
         do {
             try NoteStorage.withExclusiveFileLock(for: archiveURL) {
                 if FileManager.default.fileExists(atPath: archiveURL.path) {
                     let saved = try NoteStorage.readArchiveSnapshot(at: archiveURL)
-                    if saved.tabs == tabs, saved.activeTabID == activeTabID { return }
+                    if saved.tabs == currentTabs, saved.activeTabID == activeTabID { return }
                     if !isDirty {
-                        // Only retry a failed async write when our recovery copy is newer.
-                        guard let local = NoteStorage.loadLatestSnapshot(defaults: defaults, archiveURL: nil),
-                              local.tabs == tabs, local.activeTabID == activeTabID, local.savedAt > saved.savedAt else {
-                            throw StorageDirectoryError.migrationFailed("原文件已变更，请退出并重新打开刘海笔记后再切换目录。文件位置 " + archiveURL.path)
+                        let onlySelectionDiffers = hasPendingSelectionChanges
+                            && saved.activeTabID == activeTabID
+                            && Self.tabsMatchContent(saved.tabs, currentTabs)
+                        if !onlySelectionDiffers {
+                            // Only retry a failed async write when our recovery copy is newer.
+                            guard let local = NoteStorage.loadLatestSnapshot(defaults: defaults, archiveURL: nil),
+                                  Self.tabsMatchContent(local.tabs, currentTabs),
+                                  local.activeTabID == activeTabID,
+                                  local.savedAt > saved.savedAt else {
+                                throw StorageDirectoryError.migrationFailed("原文件已变更，请退出并重新打开刘海笔记后再切换目录。文件位置 " + archiveURL.path)
+                            }
                         }
                     }
                 }
-                let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: Date())
+                let snapshot = PersistedNotes(tabs: currentTabs, activeTabID: activeTabID, savedAt: Date())
                 let data = try JSONEncoder().encode(snapshot)
                 try data.write(to: archiveURL, options: .atomic)
                 guard try Data(contentsOf: archiveURL) == data else { throw CocoaError(.fileWriteUnknown) }
                 NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: data, defaults: defaults)
             }
             isDirty = false
+            hasPendingSelectionChanges = false
         } catch let error as StorageDirectoryError {
             throw error
         } catch {
@@ -488,10 +526,42 @@ final class NoteStore: ObservableObject {
         let latest = Self.loadStateSynchronized(defaults: defaults, archiveURL: archiveURL)
         if tabs != latest.tabs {
             tabs = latest.tabs
+            seedSelections(from: latest.tabs)
+            hasPendingSelectionChanges = false
         }
         if activeTabID != latest.activeTabID {
             activeTabID = latest.activeTabID
         }
+    }
+
+    private func seedSelections(from sourceTabs: [NoteTab]) {
+        selectionByTabID.removeAll(keepingCapacity: true)
+        for tab in sourceTabs {
+            selectionByTabID[tab.id] = clampedRange(
+                NSRange(location: tab.selectionLocation ?? 0, length: tab.selectionLength ?? 0),
+                text: tab.text
+            )
+        }
+    }
+
+    private func persistedTabsSnapshot() -> [NoteTab] {
+        tabs.map { tab in
+            var copy = tab
+            let range = selectionRange(for: tab.id)
+            copy.selectionLocation = range.location
+            copy.selectionLength = range.length
+            return copy
+        }
+    }
+
+    private static func tabsMatchContent(_ lhs: [NoteTab], _ rhs: [NoteTab]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.id != b.id || a.text != b.text || a.createdAt != b.createdAt || a.isPinned != b.isPinned {
+                return false
+            }
+        }
+        return true
     }
 
     private var activeIndex: Int {
@@ -500,10 +570,9 @@ final class NoteStore: ObservableObject {
 
     private func clampSelection(for id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        let range = NSRange(location: tabs[index].selectionLocation ?? 0, length: tabs[index].selectionLength ?? 0)
-        let clamped = clampedRange(range, text: tabs[index].text)
-        tabs[index].selectionLocation = clamped.location
-        tabs[index].selectionLength = clamped.length
+        let range = selectionByTabID[id]
+            ?? NSRange(location: tabs[index].selectionLocation ?? 0, length: tabs[index].selectionLength ?? 0)
+        selectionByTabID[id] = clampedRange(range, text: tabs[index].text)
     }
 
     private func clampedRange(_ range: NSRange, text: String) -> NSRange {
@@ -528,14 +597,16 @@ final class NoteStore: ObservableObject {
 
     private func persistNow() {
         isDirty = false
+        hasPendingSelectionChanges = false
         let savedAt = Date()
-        let snapshot = PersistedNotes(tabs: tabs, activeTabID: activeTabID, savedAt: savedAt)
+        let snapshot = PersistedNotes(tabs: persistedTabsSnapshot(), activeTabID: activeTabID, savedAt: savedAt)
+        let defaultsBox = DefaultsBox(defaults)
+        let targetArchiveURL = archiveURL
 
-        guard let archiveData = try? JSONEncoder().encode(snapshot) else { return }
-        NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaults)
-
-        guard let targetArchiveURL = archiveURL else { return }
         persistenceQueue.async {
+            guard let archiveData = try? JSONEncoder().encode(snapshot) else { return }
+            NoteStorage.writeDefaultsSnapshot(snapshot, archiveData: archiveData, defaults: defaultsBox.value)
+            guard let targetArchiveURL else { return }
             do {
                 try NoteStorage.writeArchiveFileLocked(archiveData, to: targetArchiveURL)
             } catch {

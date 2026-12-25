@@ -114,9 +114,27 @@ enum EditorFontResolver {
 
     typealias FontLookup = (String, CGFloat) -> NSFont?
 
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var defaultResolvedCache: [EditorFontStyle: ResolvedEditorFont] = [:]
+
+    static func resolve(style: EditorFontStyle) -> ResolvedEditorFont {
+        cacheLock.lock()
+        if let cached = defaultResolvedCache[style] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
+        let resolved = resolve(style: style, fontLookup: { NSFont(name: $0, size: $1) })
+        cacheLock.lock()
+        defaultResolvedCache[style] = resolved
+        cacheLock.unlock()
+        return resolved
+    }
+
     static func resolve(
         style: EditorFontStyle,
-        fontLookup: FontLookup = { NSFont(name: $0, size: $1) }
+        fontLookup: FontLookup
     ) -> ResolvedEditorFont {
         switch style {
         case .system:

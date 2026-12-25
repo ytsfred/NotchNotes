@@ -14,6 +14,7 @@ final class FocusTimer: NSObject, ObservableObject {
     private let chime: () -> Void
     private let confirmStopTimeout: TimeInterval
     private var ticker: AnyCancellable?
+    private var isSystemAsleep = false
     private var confirmResetWorkItem: DispatchWorkItem?
     private var startedAt: Date?
     private var accumulated: TimeInterval = 0
@@ -128,8 +129,22 @@ final class FocusTimer: NSObject, ObservableObject {
         }
     }
 
+    func setSystemAsleep(_ asleep: Bool) {
+        guard isSystemAsleep != asleep else { return }
+        isSystemAsleep = asleep
+        if asleep {
+            ticker = nil
+        } else if active && !finished && !paused {
+            refresh()
+            if active && !finished && !paused {
+                schedule()
+            }
+        }
+    }
+
     private func schedule() {
-        ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+        guard !isSystemAsleep else { return }
+        ticker = Timer.publish(every: 0.5, tolerance: 0.1, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.refresh() }
     }
 
