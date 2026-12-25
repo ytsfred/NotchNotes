@@ -16,7 +16,14 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 rev="${1:-HEAD}"
 count="${2:-200}"
 root=$(mktemp -d /tmp/NotchSnap.XXXXXXXX)
-trap 'rm -rf "$root"' EXIT
+bid="local.snapprobe.$(uuidgen)"
+cleanup() {
+    defaults delete "${bid}.prefs" 2>/dev/null || true
+    defaults delete "${bid}" 2>/dev/null || true
+    rm -f "$HOME/Library/Preferences/${bid}.prefs.plist" "$HOME/Library/Preferences/${bid}.plist"
+    rm -rf "$root"
+}
+trap cleanup EXIT
 
 if [[ "$rev" == "WORKTREE" ]]; then
     tar -cf - Package.swift Package.resolved Vendor Sources Tests | tar -xf - -C "$root"
@@ -37,7 +44,6 @@ fi
 app="$root/SnapProbe.app/Contents"
 mkdir -p "$app/MacOS" "$root/data"
 cp "$bin" "$app/MacOS/SnapProbe"
-bid="local.snapprobe.$(uuidgen)"
 cat > "$app/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>${bid}</string>
