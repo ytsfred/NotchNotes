@@ -205,11 +205,14 @@ final class EditorInteractionState: ObservableObject {
         refreshTextView(searchingIn: rootView)
     }
 
-    func measuredContentHeight(searchingIn rootView: NSView? = nil) -> CGFloat? {
+    /// 量正文高度（含上下留白）。刘海态和悬浮态的留白不同，切换瞬间编辑器还带着旧留白，
+    /// 所以按目标形态的 `verticalInset` 换算。
+    func measuredContentHeight(verticalInset: CGFloat, searchingIn rootView: NSView? = nil) -> CGFloat? {
         if let rootView {
             refreshTextView(searchingIn: rootView)
         }
-        return textView?.markdownMeasuredContentHeight(minimumHeight: 22)
+        guard let textView, let measured = textView.markdownMeasuredContentHeight(minimumHeight: 22) else { return nil }
+        return measured + (verticalInset - textView.textContainerInset.height) * 2
     }
 
     func refreshScrollableGeometry(searchingIn rootView: NSView? = nil) {

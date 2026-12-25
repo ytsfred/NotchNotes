@@ -3,12 +3,25 @@ import MarkdownEngine
 import NotchNotesCore
 import SwiftUI
 
+/// 笔记正文四周的留白。刘海面板高度固定、短笔记下面空得多，所以上边距放大，别让文字贴着顶上的圆点；
+/// 悬浮窗和贴边面板的高度跟着内容走，保持紧凑。
+enum NoteTextInsets {
+    static let horizontal: CGFloat = 28
+    static let notchVertical: CGFloat = 32
+    static let floatingVertical: CGFloat = 14
+
+    static func vertical(isPinned: Bool) -> CGFloat {
+        isPinned ? floatingVertical : notchVertical
+    }
+}
+
 @MainActor
 private enum WarmInkEditorConfigCache {
     private struct Key: Hashable {
         let language: AppLanguage
         let theme: NotchTheme
         let maxImageWidth: Int
+        let verticalInset: CGFloat
         let imageStoreID: ObjectIdentifier
     }
 
@@ -18,13 +31,15 @@ private enum WarmInkEditorConfigCache {
         language: AppLanguage,
         theme: NotchTheme,
         editorWidth: CGFloat,
+        verticalInset: CGFloat,
         imageStore: LocalImageStore
     ) -> MarkdownEditorConfiguration {
-        let clampedWidth = max(240, Int((editorWidth - 36).rounded()))
+        let clampedWidth = max(240, Int((editorWidth - NoteTextInsets.horizontal * 2).rounded()))
         let key = Key(
             language: language,
             theme: theme,
             maxImageWidth: clampedWidth,
+            verticalInset: verticalInset,
             imageStoreID: ObjectIdentifier(imageStore)
         )
         if let existing = cache[key] {
@@ -62,7 +77,7 @@ private enum WarmInkEditorConfigCache {
             ),
             dragSelection: DragSelectionPolicy(movementThreshold: 8, edgeTriggerDistance: 8, scrollStepPerTick: 4, ticksPerSecond: 30),
             scrollers: .vertical,
-            textInsets: TextInsets(horizontal: 20, vertical: 14)
+            textInsets: TextInsets(horizontal: NoteTextInsets.horizontal, vertical: verticalInset)
         )
         if cache.count > 24 {
             cache.removeAll(keepingCapacity: true)
@@ -980,7 +995,8 @@ struct MarkdownEditorPanel: View {
                     language: settingsStore.language,
                     theme: settingsStore.theme,
                     fontStyle: settingsStore.editorFontStyle,
-                    editorSize: CGSize(width: size.width, height: editorHeight)
+                    editorSize: CGSize(width: size.width, height: editorHeight),
+                    verticalInset: NoteTextInsets.vertical(isPinned: drawerState.isPinned)
                 )
                 .frame(width: size.width, height: editorHeight)
                 .zIndex(1)
@@ -1584,6 +1600,7 @@ struct MarkdownNoteEditor: View {
     var theme: NotchTheme = .dark
     var fontStyle: EditorFontStyle = .handwritten
     let editorSize: CGSize
+    let verticalInset: CGFloat
     @Environment(\.notchPalette) private var palette
     /// The theme and font the text view is drawn with. They trail live settings while an input
     /// method is composing, because restyling would cancel the composition.
@@ -1625,8 +1642,8 @@ struct MarkdownNoteEditor: View {
                 Text(AppStrings(language: language).startTypingPlaceholder)
                     .font(resolvedFont.swiftUIFont(size: resolvedFont.isHandwrittenActive ? resolvedFont.fontSize : 14.5))
                     .foregroundStyle(palette.placeholderText)
-                    .padding(.horizontal, 19)
-                    .padding(.vertical, 14)
+                    .padding(.horizontal, NoteTextInsets.horizontal - 1)
+                    .padding(.vertical, verticalInset)
                     .allowsHitTesting(false)
             }
         }
@@ -1683,6 +1700,7 @@ struct MarkdownNoteEditor: View {
             language: language,
             theme: editorTheme ?? theme,
             editorWidth: editorSize.width,
+            verticalInset: verticalInset,
             imageStore: imageStore
         )
     }

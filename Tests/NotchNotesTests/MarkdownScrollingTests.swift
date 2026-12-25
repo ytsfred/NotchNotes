@@ -73,7 +73,7 @@ final class MarkdownScrollingTests: XCTestCase {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
             let currentEditor = try XCTUnwrap(panel.contentView.flatMap(find))
             let currentScroll = try XCTUnwrap(currentEditor.enclosingScrollView)
-            for step in 0..<20 {
+            for step in 0..<30 {
                 let down = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -5, wheel2: 0, wheel3: 0))
                 down.setIntegerValueField(.scrollWheelEventScrollPhase, value: step == 0 ? 1 : 2)
                 currentEditor.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: down)))

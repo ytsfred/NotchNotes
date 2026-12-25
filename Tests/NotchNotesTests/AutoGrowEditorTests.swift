@@ -268,6 +268,49 @@ struct AutoGrowEditorTests {
         #expect(abs(c.currentDrawerFrame.height - baselineFrame.height) <= 1, "Re-opening did not return to baseline height")
     }
 
+    // MARK: - 2b. 正文留白：刘海态离圆点更远，悬浮窗不因此变高
+
+    @Test func noteTextSitsLowerInNotchPanelButKeepsCompactTopInFloatingPanel() async throws {
+        let env = try makeEnv(initialText: "说到底，做任何助手 agent，抢的都是上下文", preset: .medium)
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        await spin(120)
+        let docked = try #require(findEditor(in: c.drawerPanel))
+        #expect(docked.textContainerInset == NSSize(width: 28, height: 32))
+        #expect(abs(c.currentDrawerFrame.height - 408) <= 1, "短笔记不该把刘海面板撑高")
+
+        c.setPinned(true, animated: false)
+        await spin(200)
+        let floating = try #require(findEditor(in: c.drawerPanel))
+        #expect(floating.textContainerInset == NSSize(width: 28, height: 14))
+    }
+
+    @Test func detachingFromNotchMeasuresFloatingHeightWithFloatingInsets() async throws {
+        let text = (1...12).map { "第 \($0) 行" }.joined(separator: "\n")
+        let env = try makeEnv(initialText: text, preset: .medium)
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: true)
+        await spin(120)
+        c.setPinned(true, animated: false)
+        let heightRightAfterDetach = c.currentDrawerFrame.height
+        await spin(250)
+        let tv = try #require(findEditor(in: c.drawerPanel))
+        let measured = tv.measuredBaseContentHeight(minimumHeight: 22)
+        let chrome = NoteDotsStyle.floatingTopInset
+            + NotebookContentLayoutMetrics.toolbarHeight
+            + NotebookContentLayoutMetrics.editorSpacing
+            + NotebookContentLayoutMetrics.markdownSeparatorHeight
+            + NotebookContentLayoutMetrics.markdownToolbarHeight
+        let expected = ceil(chrome + measured + 36)
+        #expect(tv.textContainerInset.height == 14)
+        #expect(abs(c.currentDrawerFrame.height - expected) <= 2, "\(c.currentDrawerFrame.height) vs \(expected)")
+        #expect(abs(heightRightAfterDetach - expected) <= 2, "切换瞬间 \(heightRightAfterDetach) vs \(expected)")
+    }
+
     // MARK: - 3. Floating Panel Manual Baseline, Screen Bottom Safety, Reset Button, Never Persisted
 
     @Test func floatingPanelRespectsManualBaselineScreenBottomAndResetButton() async throws {

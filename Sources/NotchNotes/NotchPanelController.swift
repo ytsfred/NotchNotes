@@ -890,8 +890,13 @@ final class NotchPanelController: NSObject {
     static let floatingMaxManualHeight: CGFloat = 860
     /// ~2 lines of breathing room (2 × 25pt paragraph pitch) below the active caret line.
     static let autoGrowBottomPadding: CGFloat = 50
-    /// Extra height added on top of `measuredBaseContentHeight` (which already includes 14pt bottom inset).
-    static let autoGrowBottomExtraAboveInset: CGFloat = 36
+    /// Extra height below the today page's measured content.
+    static let autoGrowGoalPageBottomExtra: CGFloat = 36
+    /// Extra height on top of `measuredBaseContentHeight`, which already includes the bottom text inset,
+    /// so the total room below the last line stays `autoGrowBottomPadding`.
+    static func autoGrowNoteBottomExtra(isPinned: Bool) -> CGFloat {
+        autoGrowBottomPadding - NoteTextInsets.vertical(isPinned: isPinned)
+    }
     static let autoGrowScreenHeightFraction: CGFloat = 0.70
     static let autoGrowBottomScreenMargin: CGFloat = 12
     private let startsEventMonitoring: Bool
@@ -3280,8 +3285,16 @@ final class NotchPanelController: NSObject {
         if drawerState.isShowingGoalPage {
             baseContentHeight = estimatedGoalPageContentHeight(containerWidth: targetWidth)
         } else {
-            let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
-            let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: targetWidth)
+            let verticalInset = NoteTextInsets.vertical(isPinned: isPinned)
+            let measuredTextHeight = editorInteractionState.measuredContentHeight(
+                verticalInset: verticalInset,
+                searchingIn: hostingView
+            )
+            let estimatedHeight = estimatedTextHeight(
+                for: store.text,
+                containerWidth: targetWidth,
+                verticalInset: verticalInset
+            )
             if let measuredTextHeight, abs(current.width - targetWidth) <= 2 {
                 baseContentHeight = max(measuredTextHeight, 44)
             } else {
@@ -3289,8 +3302,11 @@ final class NotchPanelController: NSObject {
             }
         }
 
+        let bottomExtra = drawerState.isShowingGoalPage
+            ? Self.autoGrowGoalPageBottomExtra
+            : Self.autoGrowNoteBottomExtra(isPinned: isPinned)
         let desiredEditorHeight = max(
-            baseContentHeight + Self.autoGrowBottomExtraAboveInset,
+            baseContentHeight + bottomExtra,
             NotebookContentLayoutMetrics.minimumTextEditorHeight
         )
         let rawDesiredHeight = ceil(chromeHeight + desiredEditorHeight)
@@ -3439,8 +3455,15 @@ final class NotchPanelController: NSObject {
         if drawerState.isShowingGoalPage {
             contentHeight = estimatedGoalPageContentHeight(containerWidth: width)
         } else {
-            let measuredTextHeight = editorInteractionState.measuredContentHeight(searchingIn: hostingView)
-            let estimatedHeight = estimatedTextHeight(for: store.text, containerWidth: width)
+            let measuredTextHeight = editorInteractionState.measuredContentHeight(
+                verticalInset: NoteTextInsets.floatingVertical,
+                searchingIn: hostingView
+            )
+            let estimatedHeight = estimatedTextHeight(
+                for: store.text,
+                containerWidth: width,
+                verticalInset: NoteTextInsets.floatingVertical
+            )
             if let measuredTextHeight, abs(drawerPanel.frame.width - width) <= 2 {
                 contentHeight = max(measuredTextHeight, 44)
             } else {
@@ -3450,7 +3473,10 @@ final class NotchPanelController: NSObject {
 
         let maxAutoHeight = floor(display.visibleFrame.height * Self.autoGrowScreenHeightFraction)
         let baseline = manualFloatingBaselineHeight ?? Self.floatingMinHeight
-        let desired = ceil(chromeHeight + contentHeight + Self.autoGrowBottomExtraAboveInset)
+        let bottomExtra = drawerState.isShowingGoalPage
+            ? Self.autoGrowGoalPageBottomExtra
+            : Self.autoGrowNoteBottomExtra(isPinned: true)
+        let desired = ceil(chromeHeight + contentHeight + bottomExtra)
         return min(max(desired, baseline), max(baseline, maxAutoHeight))
     }
 
@@ -3501,9 +3527,12 @@ final class NotchPanelController: NSObject {
         return metrics.topPadding + heroBlockHeight + metrics.restTopMargin + restRowsHeight + addRowHeight + metrics.footerReservedHeight
     }
 
-    private func estimatedTextHeight(for text: String, containerWidth: CGFloat) -> CGFloat {
-        let horizontalInset: CGFloat = 36
-        let usableWidth = max(160, containerWidth - horizontalInset)
+    private func estimatedTextHeight(
+        for text: String,
+        containerWidth: CGFloat,
+        verticalInset: CGFloat
+    ) -> CGFloat {
+        let usableWidth = max(160, containerWidth - NoteTextInsets.horizontal * 2)
         let avgCharWidth: CGFloat = 13.5
         let charsPerLine = max(12, Int(usableWidth / avgCharWidth))
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -3513,7 +3542,7 @@ final class NotchPanelController: NSObject {
             totalVisualLines += max(1, Int(ceil(Double(count) / Double(charsPerLine))))
         }
         let lineHeight: CGFloat = 25
-        return CGFloat(max(1, totalVisualLines)) * lineHeight + 28
+        return CGFloat(max(1, totalVisualLines)) * lineHeight + verticalInset * 2
     }
 
     private func scheduleAutoGrow(allowShrink: Bool, ensureCaretVisible: Bool) {
