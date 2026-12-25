@@ -57,7 +57,7 @@ struct BottomBarSnapshotTests {
         settings.language = .chinese
         settings.appearanceMode = mode
 
-        let timer = FocusTimer(focusMinutes: 25, now: now, chime: {})
+        let timer = FocusTimer(now: now, chime: {})
         return Fixture(
             store: store,
             goalStore: goalStore,

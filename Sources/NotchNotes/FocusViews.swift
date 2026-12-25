@@ -62,7 +62,7 @@ struct FocusNotch: View {
 }
 
 /// Bottom-bar control:
-/// - Idle: timer icon starts immediately (default 25 min); adjacent small number selects 15 / 25 / 45.
+/// - Idle: timer icon starts a 25-minute focus round immediately.
 /// - Active: frameless progress ring + remaining time (click toggles pause/resume) + faint × (two-step stop confirmation).
 struct FocusMenu: View {
     @ObservedObject var timer: FocusTimer
@@ -73,7 +73,6 @@ struct FocusMenu: View {
     @Environment(\.notchPalette) private var palette
     @Environment(\.toolbarPreviewHoverTarget) private var previewHoverTarget
     @State private var isHoveringStart = false
-    @State private var isHoveringDuration = false
     @State private var isHoveringLive = false
     @State private var isHoveringToggle = false
     @State private var isHoveringStop = false
@@ -105,96 +104,35 @@ struct FocusMenu: View {
 
     private var idleControl: some View {
         let startHovered = isHoveringStart || previewHoverTarget == .focusStart
-        return HStack(spacing: 0) {
-            Button {
-                timer.selectDuration(settings.focusMinutes)
-                timer.start()
-            } label: {
-                Image(systemName: "timer")
-                    .symbolRenderingMode(.monochrome)
-                    .font(.system(size: RightToolbarIconMetrics.focusIdleFontSize, weight: RightToolbarIconMetrics.iconWeight))
-                    .foregroundStyle(
-                        palette.foreground(
-                            startHovered
-                                ? RightToolbarIconMetrics.hoverForegroundOpacity
-                                : RightToolbarIconMetrics.restingForegroundOpacity
-                        )
+        return Button {
+            timer.start()
+        } label: {
+            Image(systemName: "timer")
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: RightToolbarIconMetrics.focusIdleFontSize, weight: RightToolbarIconMetrics.iconWeight))
+                .foregroundStyle(
+                    palette.foreground(
+                        startHovered
+                            ? RightToolbarIconMetrics.hoverForegroundOpacity
+                            : RightToolbarIconMetrics.restingForegroundOpacity
                     )
-                    .drawingGroup()
-                    .frame(
-                        width: RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth),
-                        height: RightToolbarIconMetrics.buttonSize
-                    )
-                    .background(
-                        RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
-                            .fill(startHovered ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { isHoveringStart = $0 }
-            .pointingHandCursor()
-            .contextMenu {
-                durationMenuItems
-            }
-            .help(strings.startFocus + " · " + strings.minutes(settings.focusMinutes))
-            .accessibilityLabel(strings.startFocus + " " + strings.minutes(settings.focusMinutes))
-
-            Menu {
-                durationMenuItems
-            } label: {
-                durationPillLabel
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .onHover { isHoveringDuration = $0 }
-            .pointingHandCursor()
-            .help(strings.focusDurationHelp)
-            .accessibilityLabel(strings.focusDurationHelp + " " + strings.minutes(settings.focusMinutes))
+                )
+                .drawingGroup()
+                .frame(
+                    width: RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth),
+                    height: RightToolbarIconMetrics.buttonSize
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
+                        .fill(startHovered ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
+                )
+                .contentShape(Rectangle())
         }
-        .frame(height: RightToolbarIconMetrics.buttonSize)
-    }
-
-    private var durationPillLabel: some View {
-        HStack(spacing: 1) {
-            Text("\(settings.focusMinutes)")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-            Image(systemName: "chevron.down")
-                .font(.system(size: 6.5, weight: .bold))
-                .opacity(0.70)
-        }
-        .foregroundStyle(
-            palette.foreground(
-                isHoveringDuration
-                    ? RightToolbarIconMetrics.hoverForegroundOpacity
-                    : 0.62
-            )
-        )
-        .padding(.leading, 1)
-        .padding(.trailing, isCompactWidth ? 2 : 4)
-        .frame(height: RightToolbarIconMetrics.buttonSize)
-        .background(
-            RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
-                .fill(isHoveringDuration ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
-        )
-        .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private var durationMenuItems: some View {
-        ForEach(FocusTimer.durationPresets, id: \.self) { minutes in
-            Button {
-                settings.focusMinutes = minutes
-                timer.selectDuration(minutes)
-            } label: {
-                if settings.focusMinutes == minutes {
-                    Label(strings.minutes(minutes), systemImage: "checkmark")
-                } else {
-                    Text(strings.minutes(minutes))
-                }
-            }
-        }
+        .buttonStyle(.plain)
+        .onHover { isHoveringStart = $0 }
+        .pointingHandCursor()
+        .help(strings.startFocus + " · " + strings.minutes(FocusTimer.focusMinutes))
+        .accessibilityLabel(strings.startFocus + " " + strings.minutes(FocusTimer.focusMinutes))
     }
 
     // MARK: - Running / Paused

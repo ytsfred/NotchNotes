@@ -80,7 +80,7 @@ struct FocusTimerRenderSnapshots {
         settings.appearanceMode = mode
         settings.editorFontStyle = .handwritten
 
-        let timer = FocusTimer(focusMinutes: settings.focusMinutes, now: now, chime: {})
+        let timer = FocusTimer(now: now, chime: {})
         return Fixture(
             store: store,
             goalStore: goalStore,

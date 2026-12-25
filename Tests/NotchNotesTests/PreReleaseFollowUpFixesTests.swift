@@ -139,7 +139,7 @@ struct PreReleaseFollowUpFixesTests {
     @Test func restOverlayRebuildsForPluggedAndUnpluggedDisplaysWhilePreservingCountdownAndSkipHoldProgress() async throws {
         _ = NSApplication.shared
         var now = Date(timeIntervalSince1970: 10_000)
-        let timer = FocusTimer(focusMinutes: 15, now: { now }, chime: {})
+        let timer = FocusTimer(now: { now }, chime: {})
         defer { timer.stop() }
 
         let builtInFrame = NSRect(x: 0, y: 0, width: 1512, height: 982)
@@ -159,7 +159,7 @@ struct PreReleaseFollowUpFixesTests {
         )
 
         timer.start()
-        now += 15 * 60
+        now += 25 * 60
         timer.refresh()
         try await Task.sleep(for: .milliseconds(50))
 
@@ -214,7 +214,7 @@ struct PreReleaseFollowUpFixesTests {
     @Test func restOverlayPreservesFinishedButtonStateAcrossDisplayUnplug() async throws {
         _ = NSApplication.shared
         var now = Date(timeIntervalSince1970: 20_000)
-        let timer = FocusTimer(focusMinutes: 15, now: { now }, chime: {})
+        let timer = FocusTimer(now: { now }, chime: {})
         defer { timer.stop() }
 
         let bigExternalFrame = NSRect(x: 0, y: 0, width: 3840, height: 2160)
@@ -235,7 +235,7 @@ struct PreReleaseFollowUpFixesTests {
         )
 
         timer.start()
-        now += 15 * 60
+        now += 25 * 60
         timer.refresh()
         now += 5 * 60
         timer.refresh()

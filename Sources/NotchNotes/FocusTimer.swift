@@ -1,22 +1,14 @@
 import AppKit
 import Combine
 
-/// An independent Pomodoro timer: selectable 15 / 25 / 45-minute focus followed by a 5-minute rest.
+/// An independent Pomodoro timer: 25-minute focus followed by a 5-minute rest.
 @MainActor
 final class FocusTimer: NSObject, ObservableObject {
     static let wingWidth: CGFloat = 96
-    static let durationPresets = [15, 25, 45]
-    static let defaultFocusMinutes = 25
+    static let focusMinutes = 25
     static let restMinutes = 5
     static let defaultConfirmStopTimeout: TimeInterval = 3.5
     static let tomato = "🍅"
-
-    static func resolvedFocusMinutes(_ value: Int?) -> Int {
-        guard let value, durationPresets.contains(value) else {
-            return defaultFocusMinutes
-        }
-        return value
-    }
 
     private let now: () -> Date
     private let chime: () -> Void
@@ -27,8 +19,6 @@ final class FocusTimer: NSObject, ObservableObject {
     private var accumulated: TimeInterval = 0
     private var duration: TimeInterval = 0
 
-    /// Selected focus duration in minutes (15, 25, or 45).
-    @Published private(set) var focusMinutes: Int
     /// True from the first focus round until the timer is stopped, rest included.
     @Published private(set) var active = false
     @Published private(set) var resting = false
@@ -49,22 +39,13 @@ final class FocusTimer: NSObject, ObservableObject {
     var clock: String { String(format: "%02d:%02d", seconds / 60, seconds % 60) }
 
     init(
-        focusMinutes: Int = defaultFocusMinutes,
         now: @escaping () -> Date = Date.init,
         chime: @escaping () -> Void = { NSSound(named: "Glass")?.play() },
         confirmStopTimeout: TimeInterval = defaultConfirmStopTimeout
     ) {
-        self.focusMinutes = Self.resolvedFocusMinutes(focusMinutes)
         self.now = now
         self.chime = chime
         self.confirmStopTimeout = max(0.05, confirmStopTimeout)
-    }
-
-    func selectDuration(_ minutes: Int) {
-        let resolved = Self.resolvedFocusMinutes(minutes)
-        if focusMinutes != resolved {
-            focusMinutes = resolved
-        }
     }
 
     func start() {
@@ -79,7 +60,7 @@ final class FocusTimer: NSObject, ObservableObject {
     private func begin(rest: Bool) {
         cancelStopConfirmation()
         resting = rest
-        duration = Double((rest ? Self.restMinutes : focusMinutes) * 60)
+        duration = Double((rest ? Self.restMinutes : Self.focusMinutes) * 60)
         accumulated = 0
         finished = false
         paused = false

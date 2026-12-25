@@ -1203,14 +1203,6 @@ final class NotchPanelController: NSObject {
             self?.scheduleAutoGrow(allowShrink: !hasMarkedText, ensureCaretVisible: true)
         }
         let activeFocusTimer = self.focusTimer
-        activeFocusTimer.selectDuration(settingsStore.focusMinutes)
-        settingsStore.$focusMinutes
-            .dropFirst()
-            .removeDuplicates()
-            .sink { [weak self] minutes in
-                self?.focusTimer.selectDuration(minutes)
-            }
-            .store(in: &settingsCancellables)
         Publishers.CombineLatest(activeFocusTimer.$active, activeFocusTimer.$resting)
             .map { $0 && $1 }
             .removeDuplicates()

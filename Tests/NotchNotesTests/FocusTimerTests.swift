@@ -44,7 +44,6 @@ struct FocusTimerTests {
             launchAtLoginController: FocusTestLaunchAtLoginStub()
         )
         let timer = FocusTimer(
-            focusMinutes: settings.focusMinutes,
             now: now,
             chime: chime,
             confirmStopTimeout: confirmStopTimeout
@@ -85,7 +84,7 @@ struct FocusTimerTests {
     @Test func defaultDurationIsTwentyFiveAndPausesWithoutLosingTime() {
         var now = Date(timeIntervalSince1970: 100)
         let timer = FocusTimer(now: { now }, chime: {})
-        #expect(timer.focusMinutes == 25)
+        #expect(FocusTimer.focusMinutes == 25)
         timer.start()
         #expect(timer.clock == "25:00" && timer.active && !timer.resting && !timer.paused)
 
@@ -110,11 +109,10 @@ struct FocusTimerTests {
         var now = Date(timeIntervalSince1970: 1_000)
         var alerts = 0
         let timer = FocusTimer(now: { now }, chime: { alerts += 1 })
-        timer.selectDuration(15)
         timer.start()
-        #expect(timer.clock == "15:00")
+        #expect(timer.clock == "25:00")
 
-        now += 15 * 60 + 3
+        now += 25 * 60 + 3
         timer.refresh()
         timer.refresh()
         #expect(alerts == 1)
@@ -130,11 +128,11 @@ struct FocusTimerTests {
         timer.refresh()
         #expect(alerts == 2 && timer.active && timer.resting && timer.finished && timer.clock == "00:00")
 
-        // Choice 1: "再来一个番茄" starts with current selected duration (15 min) and keeps rounds.
+        // Choice 1: "再来一个番茄" starts another 25-minute round and keeps rounds.
         timer.repeatFocus()
-        #expect(timer.active && !timer.resting && !timer.finished && timer.clock == "15:00")
+        #expect(timer.active && !timer.resting && !timer.finished && timer.clock == "25:00")
         #expect(timer.rounds == 1)
-        now += 15 * 60
+        now += 25 * 60
         timer.refresh()
         #expect(alerts == 3 && timer.resting && timer.rounds == 2)
 
@@ -147,51 +145,69 @@ struct FocusTimerTests {
         #expect(!timer.active && !timer.resting && !timer.finished && timer.rounds == 0)
     }
 
-    // MARK: - 2. Duration Memory & Invalid Fallback
+    // MARK: - 2. Legacy Stored Focus Minutes Ignored & Fixed 25-Minute Duration
 
-    @Test func durationPreferencePersistsValidPresetsAndFallsBackToTwentyFiveOnMissingOrInvalid() throws {
+    @Test func legacyStoredFocusMinutesAreIgnoredAndAlwaysRunTwentyFiveWithoutAffectingOtherSettings() throws {
         let suite = "NotchNotesTests.FocusDuration.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        func makeSettings() -> AppSettingsStore {
-            AppSettingsStore(
+        // Persist unrelated user preferences first.
+        let baseline = AppSettingsStore(
+            defaults: defaults,
+            launchAtLoginController: FocusTestLaunchAtLoginStub(),
+            systemAppearanceIsDark: true
+        )
+        baseline.triggerMode = .click
+        baseline.appearanceMode = .light
+        baseline.language = .korean
+        baseline.editorFontStyle = .system
+
+        let legacyValues: [Any] = [15, 45, 0, -15, 25.5, "45", "invalid", true]
+        for legacy in legacyValues {
+            defaults.set(legacy, forKey: "notchNotes.focusMinutes")
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("FocusLegacy-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+
+            let settings = AppSettingsStore(
                 defaults: defaults,
-                launchAtLoginController: FocusTestLaunchAtLoginStub()
+                launchAtLoginController: FocusTestLaunchAtLoginStub(),
+                systemAppearanceIsDark: true
             )
+            // Other settings remain completely intact.
+            #expect(settings.triggerMode == .click)
+            #expect(settings.appearanceMode == .light)
+            #expect(settings.language == .korean)
+            #expect(settings.editorFontStyle == .system)
+
+            var now = Date(timeIntervalSince1970: 2_000)
+            var chimes = 0
+            let controller = NotchPanelController(
+                store: NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json")),
+                settingsStore: settings,
+                fileShelfStore: FileShelfStore(defaults: defaults),
+                editorInteractionState: EditorInteractionState(),
+                slashSession: SlashCommandSession(),
+                startsIPCServer: false,
+                startsEventMonitoring: false,
+                focusTimer: FocusTimer(now: { now }, chime: { chimes += 1 })
+            )
+            defer { controller.focusTimer.stop() }
+
+            controller.focusTimer.start()
+            #expect(controller.focusTimer.clock == "25:00", "Expected 25:00 when legacy key was \(legacy)")
+            #expect(controller.focusTimer.seconds == 1500)
+
+            now += 15 * 60
+            controller.focusTimer.refresh()
+            #expect(!controller.focusTimer.resting && controller.focusTimer.clock == "10:00")
+
+            now += 10 * 60
+            controller.focusTimer.refresh()
+            #expect(chimes == 1 && controller.focusTimer.resting && controller.focusTimer.clock == "05:00")
         }
-
-        // Missing value -> 25
-        let initial = makeSettings()
-        #expect(initial.focusMinutes == 25)
-
-        // Valid presets 15, 45, 25 persist across restarts
-        for preset in [15, 45, 25] {
-            initial.focusMinutes = preset
-            let reloaded = makeSettings()
-            #expect(reloaded.focusMinutes == preset)
-        }
-
-        // Direct assignment of invalid value falls back to 25
-        initial.focusMinutes = 99
-        #expect(initial.focusMinutes == 25)
-        #expect(makeSettings().focusMinutes == 25)
-
-        // Corrupted / unrecognized persisted values all fall back to 25
-        let invalidValues: [Any] = [0, -15, 10, 30, 60, 25.5, "45", "invalid", true]
-        for bad in invalidValues {
-            defaults.set(bad, forKey: AppSettingsStore.focusMinutesKey)
-            let reloaded = makeSettings()
-            #expect(reloaded.focusMinutes == 25, "Expected fallback to 25 for stored value: \(bad)")
-        }
-
-        // FocusTimer also guards against invalid values directly
-        let timer = FocusTimer(focusMinutes: 999, chime: {})
-        #expect(timer.focusMinutes == 25)
-        timer.selectDuration(45)
-        #expect(timer.focusMinutes == 45)
-        timer.selectDuration(12)
-        #expect(timer.focusMinutes == 25)
     }
 
     // MARK: - 3. Two-Step Stop Confirmation & Auto-Recovery

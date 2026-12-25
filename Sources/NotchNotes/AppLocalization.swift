@@ -72,7 +72,6 @@ struct AppStrings: Sendable {
     var focusStop: String { localized(zh: "结束计时", en: "End Timer", ko: "타이머 종료") }
     var focusConfirmStop: String { localized(zh: "结束?", en: "End?", ko: "종료?") }
     var focusConfirmStopHelp: String { localized(zh: "再点一次确认结束", en: "Click again to end timer", ko: "다시 클릭하여 종료 확인") }
-    var focusDurationHelp: String { localized(zh: "切换番茄钟时长", en: "Change Focus Duration", ko: "집중 시간 변경") }
     var focusClickToPause: String { localized(zh: "点击暂停", en: "Click to Pause", ko: "클릭하여 일시 정지") }
     var focusClickToResume: String { localized(zh: "点击继续", en: "Click to Resume", ko: "클릭하여 계속") }
     var focusAgain: String { localized(zh: "再来一个番茄", en: "One More Round", ko: "한 번 더 집중") }

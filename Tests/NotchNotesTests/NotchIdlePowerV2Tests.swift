@@ -875,7 +875,7 @@ struct NotchIdlePowerV2Tests {
     @Test func pomodoroStartWhileExpandedAndRestDismissingPrintPreviewKeepCleanMonitorAndTimerState() async throws {
         // 1. Hover mode: stationary pointer in the Pomodoro wing opens via schedulePointerReevaluation when started.
         var clock = Date(timeIntervalSince1970: 1_700_000_000)
-        let hoverTimer = FocusTimer(focusMinutes: 15, now: { clock }, chime: {})
+        let hoverTimer = FocusTimer(now: { clock }, chime: {})
         let env = try makeEnv(triggerMode: .hover, focusTimer: hoverTimer)
         defer { env.cleanup() }
         let c = env.controller
@@ -910,7 +910,7 @@ struct NotchIdlePowerV2Tests {
         await waitUntil { !c.isExpanded }
         #expect(!c.isMousePollingTimerActive)
 
-        clock = clock.addingTimeInterval(Double(c.focusTimer.focusMinutes * 60) + 1)
+        clock = clock.addingTimeInterval(Double(FocusTimer.focusMinutes * 60) + 1)
         c.focusTimer.refresh()
         await waitUntil { c.focusTimer.resting && !c.printPreviewController.isPresenting }
         #expect(c.focusTimer.resting)

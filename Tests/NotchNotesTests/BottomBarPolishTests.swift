@@ -57,7 +57,7 @@ struct BottomBarPolishTests {
         settings.language = language
         settings.appearanceMode = mode
 
-        let timer = FocusTimer(focusMinutes: settings.focusMinutes, now: now, chime: {})
+        let timer = FocusTimer(now: now, chime: {})
         return Fixture(
             store: store,
             goalStore: goalStore,
@@ -340,23 +340,38 @@ struct BottomBarPolishTests {
     @Test func rightSideIconsHaveUnifiedVisualHeightAndVerticalAlignment() throws {
         let fixture = try makeFixture(text: "测试内容", mode: .dark, language: .chinese)
         defer { fixture.cleanup() }
-        // Floating 580pt shows all 4 right-side icon groups: heightReset, share, focus(timer + 25⌄), gear.
+        // Floating 580pt shows all 4 right-side icons evenly spaced at 24pt width + 2pt gap:
+        // heightReset [466, 490], share [492, 516], timer [518, 542], gear [544, 568].
         let rendered = try renderToolbar(fixture: fixture, width: 580, isPinned: true, isRightEdgeDocked: false)
 
-        // From right edge (padding 12pt), gear occupies [580 - 12 - 24, 580 - 12] = [544, 568].
-        // Share & heightReset sit to the left of FocusMenu; check optical height & vertical centerline of gear and share.
         let gearSlot = CGRect(x: 580 - 12 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
-        let gearBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: gearSlot).bounds)
+        let timerSlot = CGRect(x: 580 - 12 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
+        let shareSlot = CGRect(x: 580 - 12 - 24 - 2 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
+        let heightResetSlot = CGRect(x: 580 - 12 - 24 - 2 - 24 - 2 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
 
-        // Also render unpinned 580pt (no heightReset) and locate the share icon in [440, 495].
+        let gearBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: gearSlot).bounds)
+        let timerBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: timerSlot).bounds)
+        let shareBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: shareSlot).bounds)
+        let heightResetBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: heightResetSlot).bounds)
+
+        // Check even horizontal spacing between consecutive icon centers (each slot is 24 + 2 = 26pt apart).
+        #expect(abs((gearBox.midX - timerBox.midX) - 26) <= 2.5, "Gear/timer spacing uneven: \(gearBox.midX - timerBox.midX)")
+        #expect(abs((timerBox.midX - shareBox.midX) - 26) <= 2.5, "Timer/share spacing uneven: \(timerBox.midX - shareBox.midX)")
+        #expect(abs((shareBox.midX - heightResetBox.midX) - 26) <= 2.5, "Share/heightReset spacing uneven: \(shareBox.midX - heightResetBox.midX)")
+
+        // Also render unpinned 580pt (no heightReset) and verify share, timer, gear align cleanly.
         let unpinned = try renderToolbar(fixture: fixture, width: 580, isPinned: false, isRightEdgeDocked: false)
         let unpinnedGearBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: gearSlot).bounds)
-        let shareRegion = CGRect(x: 450, y: 2, width: 42, height: unpinned.boundsSize.height - 4)
-        let shareBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: shareRegion).bounds)
+        let unpinnedTimerBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: timerSlot).bounds)
+        let unpinnedShareBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: shareSlot).bounds)
 
-        // Gear and share should share closely matched optical height and vertical centerline.
-        #expect(abs(gearBox.height - shareBox.height) <= 3.0, "Gear height \(gearBox.height) vs share height \(shareBox.height) visually mismatched")
-        #expect(abs(unpinnedGearBox.midY - shareBox.midY) <= 1.5, "Gear midY \(unpinnedGearBox.midY) vs share midY \(shareBox.midY) misaligned")
+        // Gear, timer, and share should share closely matched optical height and vertical centerline.
+        #expect(abs(gearBox.height - unpinnedShareBox.height) <= 3.0, "Gear height \(gearBox.height) vs share height \(unpinnedShareBox.height) visually mismatched")
+        #expect(abs(gearBox.height - unpinnedTimerBox.height) <= 3.0, "Gear height \(gearBox.height) vs timer height \(unpinnedTimerBox.height) visually mismatched")
+        #expect(abs(unpinnedGearBox.midY - unpinnedShareBox.midY) <= 1.5, "Gear midY \(unpinnedGearBox.midY) vs share midY \(unpinnedShareBox.midY) misaligned")
+        #expect(abs(unpinnedGearBox.midY - unpinnedTimerBox.midY) <= 1.5, "Gear midY \(unpinnedGearBox.midY) vs timer midY \(unpinnedTimerBox.midY) misaligned")
+        #expect(abs((unpinnedGearBox.midX - unpinnedTimerBox.midX) - 26) <= 2.5)
+        #expect(abs((unpinnedTimerBox.midX - unpinnedShareBox.midX) - 26) <= 2.5)
     }
 
     // MARK: - Requirement 3: Right-edge docked hides height-reset button
@@ -400,8 +415,8 @@ struct BottomBarPolishTests {
         defer { fixture.cleanup() }
         let rendered = try renderToolbar(fixture: fixture, width: 580, isPinned: false)
 
-        // Character count sits between the formatting group (ends ~244) and share icon (around ~465 in unpinned 580).
-        let countSearchRect = CGRect(x: 340, y: 6, width: 125, height: 22)
+        // Character count sits between the formatting group (ends ~244) and share icon (starts at 492 in unpinned 580).
+        let countSearchRect = CGRect(x: 340, y: 6, width: 150, height: 22)
         let scaleX = CGFloat(rendered.bitmap.pixelsWide) / rendered.boundsSize.width
         let scaleY = CGFloat(rendered.bitmap.pixelsHigh) / rendered.boundsSize.height
         let bg = try #require(rendered.bitmap.colorAt(x: 2, y: 2))
