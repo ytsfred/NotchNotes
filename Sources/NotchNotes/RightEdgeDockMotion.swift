@@ -124,6 +124,17 @@ struct RightEdgeDockMotion: Equatable, Sendable {
         }
     }
 
+    mutating func beginCollapse(fromProgress initialProgress: Double) {
+        let clamped = min(max(initialProgress, 0.0), 1.0)
+        if clamped <= Self.positionEpsilon {
+            snapCollapsed()
+            return
+        }
+        progress = clamped
+        velocity = 0.0
+        phase = .collapsing
+    }
+
     mutating func snapRevealed() {
         phase = .revealed
         progress = 1.0

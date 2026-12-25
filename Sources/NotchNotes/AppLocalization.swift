@@ -102,6 +102,14 @@ struct AppStrings: Sendable {
         localized(zh: "钉住 / 取消钉住窗口", en: "Toggle Pin Window", ko: "창 고정 전환")
     }
 
+    var floatWindowMenu: String {
+        localized(zh: "悬浮窗口", en: "Float Window", ko: "플로팅 창")
+    }
+
+    var returnToNotchMenu: String {
+        localized(zh: "回归刘海", en: "Return to Notch", ko: "노치로 복귀")
+    }
+
     var pinnedBadge: String {
         localized(zh: "已钉住", en: "Pinned", ko: "고정됨")
     }

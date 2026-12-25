@@ -142,9 +142,14 @@ final class NotchPanel: NSPanel, NSWindowDelegate {
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 (self as NSWindow).animator().setFrame(frame, display: true)
             } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
+                let finish: @MainActor () -> Void = {
                     guard let self, self.placementGeneration == expectedGeneration else { return }
                     self.isProgrammaticResize = false
+                }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated(finish)
+                } else {
+                    DispatchQueue.main.async { MainActor.assumeIsolated(finish) }
                 }
             }
         } else {
@@ -408,6 +413,7 @@ final class EdgeSlideContainerView: NSView {
     }
 
     private static let peelSnapBackAnimationKey = "edgePeelSnapBack"
+    private static let notchSuctionAnimationKey = "notchSuction"
 
     var currentLayerTransform: CATransform3D {
         slideContentView.layer?.transform ?? CATransform3DIdentity
@@ -415,6 +421,45 @@ final class EdgeSlideContainerView: NSView {
 
     var hasActivePeelSnapBackAnimation: Bool {
         slideContentView.layer?.animation(forKey: Self.peelSnapBackAnimationKey) != nil
+    }
+
+    func animateNotchSuction(duration: TimeInterval = 0.18) {
+        guard let layer = slideContentView.layer else { return }
+        let bounds = slideContentView.bounds
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        // Anchor suction toward top-center (non-flipped AppKit coordinates: top = maxY).
+        let anchorX = bounds.midX
+        let anchorY = bounds.maxY
+        var target = CATransform3DIdentity
+        target = CATransform3DTranslate(target, anchorX, anchorY, 0)
+        target = CATransform3DScale(target, 0.42, 0.24, 1.0)
+        target = CATransform3DTranslate(target, -anchorX, -anchorY, 0)
+
+        let from = layer.presentation()?.transform ?? CATransform3DIdentity
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: Self.notchSuctionAnimationKey)
+        layer.transform = target
+        CATransaction.commit()
+
+        let anim = CABasicAnimation(keyPath: "transform")
+        anim.fromValue = NSValue(caTransform3D: from)
+        anim.toValue = NSValue(caTransform3D: target)
+        anim.duration = duration
+        anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        anim.isRemovedOnCompletion = true
+        layer.add(anim, forKey: Self.notchSuctionAnimationKey)
+    }
+
+    func clearNotchSuctionAnimation() {
+        guard let layer = slideContentView.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeAnimation(forKey: Self.notchSuctionAnimationKey)
+        if !CATransform3DEqualToTransform(layer.transform, CATransform3DIdentity) && currentTranslationX == 0 {
+            layer.transform = CATransform3DIdentity
+        }
+        CATransaction.commit()
     }
 
     func configureEdgeInsets(leading: CGFloat, vertical: CGFloat, layoutImmediately: Bool = true) {
@@ -924,6 +969,7 @@ final class NotchPanelController: NSObject {
     var nativeWindowDragHandlerForTesting: ((NSWindow, NSEvent) -> Void)?
     private(set) var floatingDragFinalizeCountForTesting = 0
     private var noteSwipeStateMachine = NoteSwipeStateMachine()
+    private var didEmitSwipeBoundaryHaptic = false
     let notePageSnapshotCache = NotePageSnapshotCache()
     private var swipeDisplayLink: CADisplayLink?
     private var lastSwipeDisplayLinkTimestamp: CFTimeInterval?
@@ -936,6 +982,7 @@ final class NotchPanelController: NSObject {
     private var heightAnimWidth: CGFloat = 0
     private var heightAnimIsRightEdge: Bool = false
     private var pendingAutoGrowAfterSwipe = false
+    private var pendingAutoGrowAfterEdgeReveal = false
     var usesManualSwipeClockForTesting = false
     var simulatesLiveHeightAnimationForTesting = false
     private var isTrackingBackgroundMove = false {
@@ -1440,7 +1487,9 @@ final class NotchPanelController: NSObject {
         isExpanded = true
         isRevealedForFileDrag = false
         drawerState.dockedHeight = nil
+        edgeSlideContainerView?.clearNotchSuctionAnimation()
         let didRebuildDrawer = rebuildContentIfNeeded(layout: layout)
+        drawerPanel.hasShadow = dockedNotchHasShadow
         drawerPanel.placeAtNotch(drawerFrame(for: layout, on: display))
         if didRebuildDrawer {
             hostingView?.layoutSubtreeIfNeeded()
@@ -1465,6 +1514,10 @@ final class NotchPanelController: NSObject {
         }
         hotPanel.orderOut(nil)
         setDrawerExpanded(true, animated: animated)
+        if !drawerState.isShowingGoalPage, !editorInteractionState.isBoundToLiveTextView(in: drawerPanel) {
+            hostingView?.layoutSubtreeIfNeeded()
+            editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
+        }
         syncNotchIdleMonitoring()
         if startsEventMonitoring {
             DispatchQueue.main.async { [weak self] in
@@ -1576,11 +1629,23 @@ final class NotchPanelController: NSObject {
             hasManualFloatingHeight = false
             manualFloatingBaselineHeight = nil
             drawerState.hasManualFloatingHeight = false
-            resetPinnedPanelAttributes()
-            withAnimation(animated ? .spring(response: 0.22, dampingFraction: 0.88) : nil) {
-                drawerState.floatingSize = nil
-                drawerState.dockedHeight = nil
-                drawerState.isPinned = false
+            let shouldAnimateFlight = animated && startsEventMonitoring && !reduceMotionProvider() && isExpanded && !wasEdgeDocked
+            resetPinnedPanelAttributes(keepShadowDuringMorph: shouldAnimateFlight)
+            if shouldAnimateFlight {
+                drawerState.isMorphingToNotch = true
+                withAnimation(.easeInOut(duration: 0.20)) {
+                    drawerState.floatingSize = nil
+                    drawerState.dockedHeight = nil
+                    drawerState.isPinned = false
+                    drawerState.isMorphingToNotch = false
+                }
+            } else {
+                drawerState.isMorphingToNotch = false
+                withAnimation((animated && !reduceMotionProvider()) ? .spring(response: 0.22, dampingFraction: 0.88) : nil) {
+                    drawerState.floatingSize = nil
+                    drawerState.dockedHeight = nil
+                    drawerState.isPinned = false
+                }
             }
 
             if wasEdgeDocked && !isExpanded {
@@ -1601,23 +1666,33 @@ final class NotchPanelController: NSObject {
                 if didRebuild {
                     hostingView?.layoutSubtreeIfNeeded()
                 }
-                if animated && startsEventMonitoring {
+                if animated && startsEventMonitoring && !reduceMotionProvider() {
                     let expectedPlacement = drawerPanel.prepareAnimatedNotchPlacement(notchTarget)
                     NSAnimationContext.runAnimationGroup { context in
                         context.duration = 0.20
                         context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                         (drawerPanel as NSWindow).animator().setFrame(notchTarget, display: true)
                     } completionHandler: { [weak self] in
-                        Task { @MainActor [weak self] in
+                        let finish: @MainActor () -> Void = {
                             guard let self,
                                   self.isExpanded,
                                   !self.isPinned,
                                   self.drawerPanel.placementGeneration == expectedPlacement else { return }
+                            self.drawerPanel.hasShadow = self.dockedNotchHasShadow
                             self.drawerPanel.placeAtNotch(notchTarget)
+                            if self.dockedNotchHasShadow {
+                                self.drawerPanel.invalidateShadow()
+                            }
                             self.slashPopupController.sync()
+                        }
+                        if Thread.isMainThread {
+                            MainActor.assumeIsolated(finish)
+                        } else {
+                            DispatchQueue.main.async { MainActor.assumeIsolated(finish) }
                         }
                     }
                 } else {
+                    drawerPanel.hasShadow = dockedNotchHasShadow
                     drawerPanel.placeAtNotch(notchTarget)
                     slashPopupController.sync()
                 }
@@ -1666,11 +1741,13 @@ final class NotchPanelController: NSObject {
         drawerPanel.allowsKeyActivation = true
         hotPanel.orderOut(nil)
 
-        withAnimation(animated ? .spring(response: 0.22, dampingFraction: 0.88) : nil) {
+        let shouldAnimateFloat = animated && !reduceMotionProvider()
+        drawerState.isMorphingToNotch = false
+        withAnimation(shouldAnimateFloat ? .easeOut(duration: 0.20) : nil) {
             drawerState.isPinned = true
             drawerState.floatingSize = targetFrame.size
         }
-        applyProgrammaticFloatingFrame(targetFrame, animated: animated && startsEventMonitoring)
+        applyProgrammaticFloatingFrame(targetFrame, animated: shouldAnimateFloat && startsEventMonitoring)
 
         if startsEventMonitoring {
             drawerPanel.orderFrontRegardless()
@@ -1753,6 +1830,9 @@ final class NotchPanelController: NSObject {
         dragSession = nil
         isTrackingBackgroundMove = false
         drawerPanel.isDraggingFloatingWindow = false
+        if drawerState.notchPullProgress != 0 {
+            drawerState.notchPullProgress = 0
+        }
         if wasActive {
             clearNotchSnapHint()
             clearRightEdgeDockHint()
@@ -1878,6 +1958,7 @@ final class NotchPanelController: NSObject {
 
             // Pulled outward from the right edge -> undock smoothly into a floating window with zero jump.
             undockFromRightEdgeDuringDrag(targetContentFrame: candidateFrame)
+            NotchHaptics.perform(.detachToFloating)
             session.isDetached = true
             session.dragAnchorOffset = NSPoint(
                 x: pointer.x - drawerPanel.frame.origin.x,
@@ -1894,8 +1975,16 @@ final class NotchPanelController: NSObject {
                 startPointer: session.startPointer,
                 currentPointer: pointer
             ) else {
+                let pullProgress = min(max(pull / NotchGeometry.dragDetachThreshold, 0), 1)
+                if abs(drawerState.notchPullProgress - pullProgress) > 0.005 {
+                    drawerState.notchPullProgress = pullProgress
+                }
                 dragSession = session
                 return
+            }
+
+            if drawerState.notchPullProgress != 0 {
+                drawerState.notchPullProgress = 0
             }
 
             let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
@@ -1916,6 +2005,7 @@ final class NotchPanelController: NSObject {
             let detachedFrame = NSRect(origin: detachedOrigin, size: targetSize)
 
             enterFloatingMode(targetFrame: detachedFrame, animated: false, isDragging: true)
+            NotchHaptics.perform(.detachToFloating)
             session.isDetached = true
             session.dragAnchorOffset = NSPoint(
                 x: pointer.x - drawerPanel.frame.origin.x,
@@ -1962,6 +2052,11 @@ final class NotchPanelController: NSObject {
         defer { syncNotchIdleMonitoring() }
 
         if !session.isDetached {
+            if drawerState.notchPullProgress != 0 {
+                withAnimation((animated && !reduceMotionProvider()) ? .spring(response: 0.18, dampingFraction: 0.82) : nil) {
+                    drawerState.notchPullProgress = 0
+                }
+            }
             if case let .dockedNotch(pending) = session.origin, let pending {
                 handleTriggerClick(at: pending.point, timestamp: pending.timestamp)
             } else if case .rightEdgeRevealed = session.origin {
@@ -2063,7 +2158,11 @@ final class NotchPanelController: NSObject {
             return
         }
 
+        let changedTarget = rightEdgeDockTargetDisplayID != target.displayID
         rightEdgeDockTargetDisplayID = target.displayID
+        if changedTarget {
+            NotchHaptics.perform(.edgeDockTargetHit)
+        }
         if !drawerState.isRightEdgeDockTargeted {
             drawerState.isRightEdgeDockTargeted = true
         }
@@ -2178,6 +2277,7 @@ final class NotchPanelController: NSObject {
             context.allowsImplicitAnimation = false
             (drawerPanel as NSWindow).animator().alphaValue = 1
         }
+        edgeSlideContainerView?.clearNotchSuctionAnimation()
         drawerPanel.alphaValue = 1
     }
 
@@ -2225,7 +2325,8 @@ final class NotchPanelController: NSObject {
             returnFocusToPreviousApp()
         }
 
-        let currentContentSize = currentDrawerFrame.size
+        let droppedContentFrame = currentDrawerFrame
+        let currentContentSize = droppedContentFrame.size
         let panelSize = NSSize(
             width: max(currentContentSize.width >= Self.floatingMinWidth ? currentContentSize.width : floatingWidth, Self.floatingMinWidth),
             height: max(currentContentSize.height, Self.floatingMinHeight)
@@ -2262,8 +2363,10 @@ final class NotchPanelController: NSObject {
             isExpanded = true
             drawerState.isExpanded = true
             drawerState.isRightEdgeRevealed = true
-            rightEdgeMotion.snapRevealed()
-            rightEdgeMotion.beginCollapse()
+            let overhangRight = max(0, droppedContentFrame.maxX - targetDisplay.frame.maxX)
+            let travelDistance = max(hostFrame.width, 1)
+            let initialProgress = min(max(1.0 - Double(overhangRight / travelDistance), 0.05), 1.0)
+            rightEdgeMotion.beginCollapse(fromProgress: initialProgress)
             applyRightEdgeVisualState()
             if startsEventMonitoring {
                 drawerPanel.orderFrontRegardless()
@@ -2513,11 +2616,16 @@ final class NotchPanelController: NSObject {
                 edgeSlideContainerView?.setTranslationX(0)
                 syncEdgeMouseMovedMonitoring()
                 slashPopupController.sync()
+                if pendingAutoGrowAfterEdgeReveal {
+                    pendingAutoGrowAfterEdgeReveal = false
+                    scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
+                }
             }
         }
     }
 
     private func finishEdgeCollapse() {
+        pendingAutoGrowAfterEdgeReveal = false
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
@@ -2638,6 +2746,7 @@ final class NotchPanelController: NSObject {
         }
         resolvedContentFrame.size.width = clampedWidth
         dockedEdgeDisplayID = nil
+        pendingAutoGrowAfterEdgeReveal = false
         isEdgeHandleHiddenForFullScreen = false
         suppressEdgeHoverReopenUntilExit = false
         activeEdgeCollapseReason = .hoverLeave
@@ -2686,6 +2795,7 @@ final class NotchPanelController: NSObject {
         stopEdgeDisplayLink()
         invalidatePendingFullScreenChecks()
         dockedEdgeDisplayID = nil
+        pendingAutoGrowAfterEdgeReveal = false
         isEdgeHandleHiddenForFullScreen = false
         suppressEdgeHoverReopenUntilExit = false
         activeEdgeCollapseReason = .hoverLeave
@@ -3195,6 +3305,9 @@ final class NotchPanelController: NSObject {
         let changedDisplay = notchSnapTargetDisplayID != target.displayID
         notchSnapTargetDisplayID = target.displayID
         activeHotDisplayID = target.displayID
+        if changedDisplay {
+            NotchHaptics.perform(.snapTargetHit)
+        }
         if !drawerState.isNotchSnapTargeted {
             drawerState.isNotchSnapTargeted = true
         }
@@ -3244,19 +3357,33 @@ final class NotchPanelController: NSObject {
 
         let notchRect = NotchGeometry.activationFrame(for: targetLayout, in: targetFrame)
 
-        if animated && startsEventMonitoring {
+        if animated && startsEventMonitoring && !reduceMotionProvider() {
             presentationGeneration += 1
             let generation = presentationGeneration
+            let currentFrame = drawerPanel.frame
+            // Keep window size constant during snap-back so SwiftUI never crushes text/toolbar into 185x32;
+            // GPU CALayer handles top-center scale suction while the window glides upward and fades out.
+            let suctionFrame = NSRect(
+                x: round(notchRect.midX - currentFrame.width / 2),
+                y: round(notchRect.maxY - currentFrame.height),
+                width: currentFrame.width,
+                height: currentFrame.height
+            )
             drawerPanel.isPinnedFloating = false
+            let expectedPlacement = drawerPanel.prepareAnimatedNotchPlacement(suctionFrame)
+            edgeSlideContainerView?.animateNotchSuction(duration: 0.18)
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 let windowAnimator = (drawerPanel as NSWindow).animator()
-                windowAnimator.setFrame(notchRect, display: true)
+                windowAnimator.setFrame(suctionFrame, display: true)
                 windowAnimator.alphaValue = 0
             } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.presentationGeneration == generation else { return }
+                let finish: @MainActor () -> Void = {
+                    guard let self,
+                          self.presentationGeneration == generation,
+                          self.drawerPanel.placementGeneration == expectedPlacement else { return }
+                    self.edgeSlideContainerView?.clearNotchSuctionAnimation()
                     self.drawerPanel.alphaValue = 1
                     self.finishCollapseToNotch(
                         targetDisplayID: resolvedDisplayID,
@@ -3264,8 +3391,14 @@ final class NotchPanelController: NSObject {
                         targetLayout: targetLayout
                     )
                 }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated(finish)
+                } else {
+                    DispatchQueue.main.async { MainActor.assumeIsolated(finish) }
+                }
             }
         } else {
+            edgeSlideContainerView?.clearNotchSuctionAnimation()
             finishCollapseToNotch(
                 targetDisplayID: resolvedDisplayID,
                 targetFrame: targetFrame,
@@ -3287,9 +3420,12 @@ final class NotchPanelController: NSObject {
         manualFloatingBaselineHeight = nil
         drawerState.hasManualFloatingHeight = false
         drawerState.isPinned = false
+        drawerState.isMorphingToNotch = false
+        drawerState.notchPullProgress = 0
         drawerState.floatingSize = nil
         drawerState.dockedHeight = nil
         drawerState.isNotchSnapTargeted = false
+        edgeSlideContainerView?.clearNotchSuctionAnimation()
         resetPinnedPanelAttributes()
 
         cancelCollapse()
@@ -3443,6 +3579,10 @@ final class NotchPanelController: NSObject {
               !isNativeWindowDragging, !isTrackingBackgroundMove else { return }
         if isNoteSwipeActive {
             pendingAutoGrowAfterSwipe = true
+            return
+        }
+        if isRightEdgeDocked && rightEdgeMotion.isAnimating {
+            pendingAutoGrowAfterEdgeReveal = true
             return
         }
 
@@ -3607,8 +3747,13 @@ final class NotchPanelController: NSObject {
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 (drawerPanel as NSWindow).animator().setFrame(frame, display: true)
             } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
+                let finish: @MainActor () -> Void = {
                     self?.drawerPanel.isProgrammaticResize = false
+                }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated(finish)
+                } else {
+                    DispatchQueue.main.async { MainActor.assumeIsolated(finish) }
                 }
             }
         } else {
@@ -3727,6 +3872,10 @@ final class NotchPanelController: NSObject {
             pendingAutoGrowAfterSwipe = true
             return
         }
+        if isRightEdgeDocked && rightEdgeMotion.isAnimating {
+            pendingAutoGrowAfterEdgeReveal = true
+            return
+        }
         if ensureCaretVisible {
             pendingAutoGrowEnsureCaret = true
         }
@@ -3773,6 +3922,9 @@ final class NotchPanelController: NSObject {
             .dropFirst()
             .sink { [weak self] _ in
                 guard let self, self.isExpanded else { return }
+                if !self.isNoteSwipeActive {
+                    self.schedulePrewarmSwipeNeighbors()
+                }
                 if self.isPinned {
                     self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
                 } else if self.drawerState.dockedHeight != nil {
@@ -3815,6 +3967,9 @@ final class NotchPanelController: NSObject {
             .dropFirst()
             .sink { [weak self] showingToday in
                 guard let self, self.isExpanded else { return }
+                if !self.isNoteSwipeActive {
+                    self.schedulePrewarmSwipeNeighbors()
+                }
                 if showingToday {
                     self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
                 } else if self.isPinned || self.drawerState.dockedHeight != nil {
@@ -3858,7 +4013,11 @@ final class NotchPanelController: NSObject {
         slashPopupController.sync()
     }
 
-    private func resetPinnedPanelAttributes() {
+    private var dockedNotchHasShadow: Bool {
+        settingsStore.theme == .light && !isRightEdgeDocked
+    }
+
+    private func resetPinnedPanelAttributes(keepShadowDuringMorph: Bool = false) {
         drawerPanel.isPinnedFloating = false
         drawerPanel.isDraggingFloatingWindow = false
         drawerPanel.allowsOffscreenPlacement = false
@@ -3872,7 +4031,9 @@ final class NotchPanelController: NSObject {
         drawerPanel.contentMaxSize = unlimited
         drawerPanel.isMovable = false
         drawerPanel.isMovableByWindowBackground = false
-        drawerPanel.hasShadow = false
+        if !keepShadowDuringMorph {
+            drawerPanel.hasShadow = dockedNotchHasShadow
+        }
         drawerPanel.level = .statusBar
         drawerPanel.collectionBehavior = [
             .canJoinAllApplications,
@@ -3958,7 +4119,7 @@ final class NotchPanelController: NSObject {
         }
         setDrawerExpanded(false, animated: animated)
         syncNotchIdleMonitoring()
-        let delay: TimeInterval = animated ? 0.13 : 0
+        let delay: TimeInterval = (animated && !reduceMotionProvider()) ? 0.15 : 0
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             guard !self.isExpanded, self.presentationGeneration == generation else { return }
@@ -4071,6 +4232,7 @@ final class NotchPanelController: NSObject {
         stopHeightDisplayLink()
         notePageSnapshotCache.cancelPrewarm()
         pendingAutoGrowAfterSwipe = false
+        didEmitSwipeBoundaryHaptic = false
         noteSwipeStateMachine.reset()
         drawerState.noteSwipe.resetImmediately()
     }
@@ -4482,6 +4644,7 @@ final class NotchPanelController: NSObject {
         let isNewPhysicalTouch = input.phase.contains(.mayBegin) || input.phase.contains(.began)
         var caughtOffset: CGFloat? = nil
         if isNewPhysicalTouch && canStartNewGesture {
+            didEmitSwipeBoundaryHaptic = false
             stopHeightDisplayLink()
             if drawerState.noteSwipe.isAnimatingSettle {
                 stopSwipeDisplayLink()
@@ -4530,6 +4693,11 @@ final class NotchPanelController: NSObject {
             cancelCollapse()
             cancelEdgeCollapse()
             notePageSnapshotCache.cancelPrewarm()
+            if !didEmitSwipeBoundaryHaptic,
+               ((!hasPrevious && offset > 14) || (!hasNext && offset < -14)) {
+                didEmitSwipeBoundaryHaptic = true
+                NotchHaptics.perform(.swipeBoundary)
+            }
             drawerState.noteSwipe.updateInteractiveOffset(offset) { [weak self] side in
                 self?.snapshotForNeighbor(delta: side)
             }
@@ -4566,6 +4734,7 @@ final class NotchPanelController: NSObject {
 
             let shouldFocus = drawerPanel.isKeyWindow
             if switchNotePage(by: direction, focusAfterSwitch: shouldFocus) {
+                NotchHaptics.perform(.swipeCommit)
                 if isPinned || drawerState.dockedHeight != nil {
                     pendingAutoGrowAfterSwipe = true
                 }
@@ -4600,26 +4769,43 @@ final class NotchPanelController: NSObject {
         if flags == [.option, .command], (code == 123 || code == 124) {
             guard !hasActiveIMEComposition else { return true }
             resetNoteSwipeState()
-            _ = switchNotePage(by: code == 123 ? -1 : 1, focusAfterSwitch: true)
+            if switchNotePage(by: code == 123 ? -1 : 1, focusAfterSwitch: true) {
+                schedulePrewarmSwipeNeighbors()
+            }
             return true
         }
 
         guard !hasActiveIMEComposition else { return false }
+        if flags == .command, characters == "0" {
+            resetNoteSwipeState()
+            drawerState.showGoalPage(store: store, editor: editorInteractionState)
+            schedulePrewarmSwipeNeighbors()
+            return true
+        }
         if flags == .command, let number = Int(characters), (1...9).contains(number),
            store.tabs.indices.contains(number - 1) {
             resetNoteSwipeState()
             drawerState.selectNote(store.tabs[number - 1].id, store: store, editor: editorInteractionState)
+            editorInteractionState.requestFocus(searchingIn: hostingView)
+            schedulePrewarmSwipeNeighbors()
             return true
         }
         guard let highlighted = drawerState.highlightedNoteID, flags.isEmpty else { return false }
         switch code {
         case 125, 126:
-            let index = store.tabs.firstIndex { $0.id == highlighted } ?? 0
-            let count = store.tabs.count
+            let orderedIDs = [GoalPageConstants.dotID] + store.tabs.map(\.id)
+            let index = orderedIDs.firstIndex(of: highlighted) ?? 0
+            let count = orderedIDs.count
             guard count > 0 else { return false }
-            drawerState.highlightedNoteID = store.tabs[(index + (code == 125 ? 1 : -1) + count) % count].id
+            drawerState.highlightedNoteID = orderedIDs[(index + (code == 125 ? 1 : -1) + count) % count]
         case 36, 76:
-            drawerState.selectNote(highlighted, store: store, editor: editorInteractionState)
+            if highlighted == GoalPageConstants.dotID {
+                drawerState.showGoalPage(store: store, editor: editorInteractionState)
+            } else {
+                drawerState.selectNote(highlighted, store: store, editor: editorInteractionState)
+                editorInteractionState.requestFocus(searchingIn: hostingView)
+            }
+            schedulePrewarmSwipeNeighbors()
         case 53:
             return false // Escape is handled after input method composition.
         default:
@@ -4697,6 +4883,10 @@ final class NotchPanelController: NSObject {
         }
         if drawerState.highlightedNoteID != nil {
             drawerState.highlightedNoteID = nil
+            return true
+        }
+        if drawerState.isShowingGoalPage && drawerState.isShowingCompletedTodayList {
+            drawerState.isShowingCompletedTodayList = false
             return true
         }
         if editorInteractionState.hasMarkedText() {
@@ -4907,7 +5097,7 @@ final class NotchPanelController: NSObject {
     }
 
     private func setDrawerExpanded(_ expanded: Bool, animated: Bool) {
-        guard animated else {
+        guard animated && !reduceMotionProvider() else {
             drawerState.isExpanded = expanded
             drawerState.revealProgress = expanded ? 1 : 0
             return
@@ -4915,7 +5105,7 @@ final class NotchPanelController: NSObject {
 
         let animation: Animation = expanded
             ? .spring(response: 0.19, dampingFraction: 0.90)
-            : .easeOut(duration: 0.12)
+            : .spring(response: 0.16, dampingFraction: 1.0)
 
         withAnimation(animation) {
             drawerState.isExpanded = expanded
@@ -5671,6 +5861,12 @@ final class NotchPanelController: NSObject {
         let appearance = NSAppearance(named: theme.appearanceName)
         drawerPanel.appearance = appearance
         edgeHandlePanel.appearance = appearance
+        if !isPinned && !isRightEdgeDocked {
+            drawerPanel.hasShadow = (theme == .light)
+            if drawerPanel.hasShadow && isExpanded {
+                drawerPanel.invalidateShadow()
+            }
+        }
         edgeSlideContainerView?.applyEdgeShadow(
             enabled: isRightEdgeDocked,
             isDark: theme == .dark

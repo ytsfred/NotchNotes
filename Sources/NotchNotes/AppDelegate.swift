@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let legacySleepGuardCleaner = LegacySleepGuardCleaner()
     private var statusItem: NSStatusItem?
     private var statusContextMenu: NSMenu?
+    private var appMenu: NSMenu?
+    private var pinWindowMenuItem: NSMenuItem?
     private var launchAtLoginMenuItem: NSMenuItem?
     private var triggerMenuItems: [NSMenuItem] = []
     private var appearanceMenuItems: [NSMenuItem] = []
@@ -119,10 +121,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func makeAppMenu(strings: AppStrings) -> NSMenu {
-        let appMenu = NSMenu()
+        let menu = NSMenu()
+        menu.delegate = self
         let newItem = NSMenuItem(title: strings.newNoteMenu, action: #selector(newNote), keyEquivalent: "n")
         newItem.target = self
-        appMenu.addItem(newItem)
+        menu.addItem(newItem)
 
         let prevItem = NSMenuItem(
             title: strings.previousNoteMenu,
@@ -131,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         prevItem.keyEquivalentModifierMask = [.command, .option]
         prevItem.target = self
-        appMenu.addItem(prevItem)
+        menu.addItem(prevItem)
 
         let nextItem = NSMenuItem(
             title: strings.nextNoteMenu,
@@ -140,28 +143,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         nextItem.keyEquivalentModifierMask = [.command, .option]
         nextItem.target = self
-        appMenu.addItem(nextItem)
+        menu.addItem(nextItem)
 
         let showItem = NSMenuItem(title: strings.showNotes, action: #selector(showNotes), keyEquivalent: "")
         showItem.target = self
-        appMenu.addItem(showItem)
+        menu.addItem(showItem)
 
-        let pinItem = NSMenuItem(title: strings.pinWindowMenu, action: #selector(togglePinWindow), keyEquivalent: "p")
+        let pinTitle = (panelController?.isPinned == true || panelController?.isRightEdgeDocked == true)
+            ? strings.returnToNotchMenu
+            : strings.floatWindowMenu
+        let pinItem = NSMenuItem(title: pinTitle, action: #selector(togglePinWindow), keyEquivalent: "p")
         pinItem.keyEquivalentModifierMask = [.command, .shift]
         pinItem.target = self
-        appMenu.addItem(pinItem)
+        menu.addItem(pinItem)
+        pinWindowMenuItem = pinItem
 
         let hideItem = NSMenuItem(title: strings.hideNotes, action: #selector(hideNotes), keyEquivalent: "w")
         hideItem.target = self
-        appMenu.addItem(hideItem)
+        menu.addItem(hideItem)
 
-        appMenu.addItem(.separator())
+        menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: strings.quitNotchNotes, action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
-        appMenu.addItem(quitItem)
+        menu.addItem(quitItem)
 
-        return appMenu
+        appMenu = menu
+        return menu
     }
 
     func makeStatusContextMenu(language: AppLanguage? = nil) -> NSMenu {
@@ -380,6 +388,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === appMenu, let pinWindowMenuItem {
+            let isDetached = panelController?.isPinned == true || panelController?.isRightEdgeDocked == true
+            pinWindowMenuItem.title = isDetached ? strings.returnToNotchMenu : strings.floatWindowMenu
+            return
+        }
         if let launchAtLoginMenuItem,
            menu === statusContextMenu || menu.items.contains(where: { $0 === launchAtLoginMenuItem }) {
             activeSettingsStore?.refreshLaunchAtLoginState()

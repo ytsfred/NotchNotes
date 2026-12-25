@@ -359,6 +359,7 @@ final class TodayAnimationCoordinator: ObservableObject {
         // and do NOT pretend success with a tear-off animation.
         guard goalStore.completeTodo(id: item.id) else { return }
         guard goalStore.lastSaveErrorMessage == nil else { return }
+        NotchHaptics.perform(.heroTodoTear)
 
         promotionGeneration += 1
         let gen = promotionGeneration

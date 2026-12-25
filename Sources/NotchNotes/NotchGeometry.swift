@@ -125,7 +125,7 @@ enum NotchGeometry {
     static let edgeHandleHoverWidth: CGFloat = 24
     static let edgeHandleMinHoverHeight: CGFloat = 110
     static let edgeShadowInset: CGFloat = 32
-    static let edgeShadowVerticalInset: CGFloat = 20
+    static let edgeShadowVerticalInset: CGFloat = 28
     static let edgeStayLeftMargin: CGFloat = 16
     static let edgeStayVerticalMargin: CGFloat = 12
 

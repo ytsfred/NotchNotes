@@ -532,6 +532,7 @@ private struct HoldToSkipButton: View {
             .overlay { Capsule().strokeBorder(.white.opacity(0.22)) }
             .contentShape(Capsule())
             .onLongPressGesture(minimumDuration: 1.5, maximumDistance: 40) {
+                NotchHaptics.perform(.restSkipCompleted)
                 skipHoldState.reset()
                 action()
             } onPressingChanged: { pressing in

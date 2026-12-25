@@ -905,6 +905,7 @@ final class PrintPreviewController: NSObject, @preconcurrency NSSharingServicePi
 
         // When transitioning from pauseBeforeTear -> tearing, release top clip & retract slot!
         if previousPhase != .tearing && m.phase == .tearing {
+            NotchHaptics.perform(.printTearOff)
             stageView?.laneClipView.clipsToBounds = false
             stageView?.laneClipView.layer?.masksToBounds = false
             if let slot = slotGeometry, let stage = stageView {

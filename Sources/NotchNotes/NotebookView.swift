@@ -232,7 +232,7 @@ final class DrawerState: ObservableObject {
 
     func showNotes(_ store: NoteStore) {
         commitPendingTodayEditsIfNeeded()
-        highlightedNoteID = store.activeTabID
+        highlightedNoteID = isShowingGoalPage ? GoalPageConstants.dotID : store.activeTabID
     }
 
     func showGoalPage(store: NoteStore, editor: EditorInteractionState) {
@@ -301,6 +301,8 @@ final class DrawerState: ObservableObject {
     @Published var isRightEdgeRevealed = false
     @Published var isRightEdgeDockTargeted = false
     @Published var isWindowDragging = false
+    @Published var notchPullProgress: CGFloat = 0
+    @Published var isMorphingToNotch = false
     var isReorderingTodayTodo = false
     let dotsHover = NoteDotsHoverState()
     let noteSwipe = NoteSwipePresentationState()
@@ -367,6 +369,8 @@ struct NotebookView: View {
         return layout.expandedSize
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         // Preserve the editor and its scroll position across pin changes.
         // Capture the target with this state update. A cached GeometryReader
@@ -378,6 +382,7 @@ struct NotebookView: View {
         let isRightEdgeDocked = drawerState.isRightEdgeDocked
         let isRightEdgeDockTargeted = drawerState.isRightEdgeDockTargeted
         let highlightedNoteID = drawerState.highlightedNoteID
+        let notchPullProgress = drawerState.notchPullProgress
         GeometryReader { proxy in
             let live = (isPinned || (revealProgress >= 0.999 && abs(proxy.size.width - targetSize.width) <= 1))
                 && proxy.size.width > 1
@@ -388,7 +393,8 @@ struct NotebookView: View {
                 isNotchSnapTargeted: isNotchSnapTargeted,
                 isRightEdgeDocked: isRightEdgeDocked,
                 isRightEdgeDockTargeted: isRightEdgeDockTargeted,
-                highlightedNoteID: highlightedNoteID
+                highlightedNoteID: highlightedNoteID,
+                notchPullProgress: notchPullProgress
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -417,11 +423,14 @@ struct NotebookView: View {
         isNotchSnapTargeted: Bool,
         isRightEdgeDocked: Bool,
         isRightEdgeDockTargeted: Bool,
-        highlightedNoteID: UUID?
+        highlightedNoteID: UUID?,
+        notchPullProgress: CGFloat
     ) -> some View {
         let isSnapTargeted = isPinned && !isRightEdgeDocked && isNotchSnapTargeted
         let isEdgeTargeted = isPinned && !isRightEdgeDocked && isRightEdgeDockTargeted
         let isAnyDockTarget = isSnapTargeted || isEdgeTargeted
+        let pullTension = (!isPinned && !reduceMotion) ? min(max(notchPullProgress, 0), 1) : 0
+        let contentDropOffset: CGFloat = (isPinned || reduceMotion) ? 0 : (1 - drawerState.revealProgress) * -8
         let edgeDockedShape = UnevenRoundedRectangle(
             topLeadingRadius: 18,
             bottomLeadingRadius: 18,
@@ -432,6 +441,7 @@ struct NotebookView: View {
         return ZStack(alignment: .top) {
             expandedContent(size: size, isPinned: isPinned)
                 .frame(width: size.width, height: size.height)
+                .offset(y: contentDropOffset)
                 .opacity(expandedContentOpacity)
 
             if highlightedNoteID != nil {
@@ -503,7 +513,10 @@ struct NotebookView: View {
                 revealShape.stroke(rimGradient, lineWidth: 1)
             }
         }
-        .scaleEffect(isAnyDockTarget ? 0.975 : 1.0, anchor: isEdgeTargeted ? .trailing : .top)
+        .scaleEffect(
+            isAnyDockTarget ? 0.975 : (pullTension > 0 ? 1.0 - 0.014 * pullTension : 1.0),
+            anchor: isAnyDockTarget ? (isEdgeTargeted ? .trailing : .top) : .bottom
+        )
         .animation(.spring(response: 0.20, dampingFraction: 0.82), value: isAnyDockTarget)
         .contentShape(Rectangle())
         .allowsHitTesting(drawerState.isExpanded)
@@ -665,7 +678,12 @@ struct NotebookView: View {
     }
 
     private var revealShape: NotchRevealShape {
-        NotchRevealShape(compact: layout.compactSize, progress: drawerState.revealProgress)
+        NotchRevealShape(
+            compact: layout.compactSize,
+            progress: drawerState.revealProgress,
+            hasPhysicalNotch: layout.hasPhysicalNotch,
+            topCornerRadius: drawerState.isMorphingToNotch ? 18 : 0
+        )
     }
 
     private var expandedContentOpacity: CGFloat {
@@ -1504,6 +1522,7 @@ private extension NotebookView {
 
     func goalListRow(height: CGFloat) -> some View {
         let selected = drawerState.isShowingGoalPage
+        let highlighted = drawerState.highlightedNoteID == GoalPageConstants.dotID
         let title = goalStore.heroTodo?.text ?? settingsStore.strings.todayPageTitle
         return Button {
             drawerState.showGoalPage(store: store, editor: editorInteractionState)
@@ -1518,18 +1537,26 @@ private extension NotebookView {
                 if selected {
                     Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
                 }
+                Text("⌘0").font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(selected ? palette.accentText : palette.listSecondaryText)
+                    .opacity(selected ? 1 : palette.listSecondaryOpacity)
             }
             .font(.system(size: 13, weight: selected ? .medium : .regular))
             .padding(.horizontal, 10)
             .frame(height: height)
             .foregroundStyle(selected ? palette.accentText : palette.listText)
-            .background(selected ? palette.listSelectedBackground : .clear,
+            .background(selected ? palette.listSelectedBackground : palette.listHoverBackground.opacity(highlighted ? 1 : 0),
                         in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(title)
         .accessibilityLabel(title)
+        .onHover { inside in
+            if inside && drawerState.highlightedNoteID != nil {
+                drawerState.highlightedNoteID = GoalPageConstants.dotID
+            }
+        }
     }
 
     func noteRow(index: Int, id: UUID, pinned: Bool, height: CGFloat) -> some View {
@@ -1686,6 +1713,7 @@ struct EdgeDockHandleView: View {
     @ObservedObject var focusTimer: FocusTimer
     @ObservedObject var drawerState: DrawerState
     @ObservedObject var settingsStore: AppSettingsStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
     private var palette: NotchVisualPalette { settingsStore.theme.palette }
@@ -1734,10 +1762,11 @@ struct EdgeDockHandleView: View {
             x: -2,
             y: 1
         )
+        .offset(x: (isHovering && !drawerState.isRightEdgeDockTargeted && !reduceMotion) ? -1.5 : 0)
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.14), value: isHovering)
-        .animation(.spring(response: 0.22, dampingFraction: 0.84), value: drawerState.isRightEdgeDockTargeted)
+        .animation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.85), value: isHovering)
+        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.84), value: drawerState.isRightEdgeDockTargeted)
     }
 
     private var borderColor: Color {
@@ -1886,7 +1915,7 @@ struct MarkdownNoteEditor: View {
                 scrollPositionStore: editorInteractionState.scrollPositionStore
             )
             .background {
-                EditorFocusBinder(state: editorInteractionState)
+                EditorFocusBinder(state: editorInteractionState, isExpanded: isExpanded)
             }
 
             if showsPlaceholder {
@@ -1988,18 +2017,38 @@ struct MarkdownNoteEditor: View {
 struct NotchRevealShape: Shape {
     let compact: CGSize
     var progress: CGFloat
+    var hasPhysicalNotch: Bool = true
+    var topCornerRadius: CGFloat = 0
 
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(progress, topCornerRadius) }
+        set {
+            progress = newValue.first
+            topCornerRadius = newValue.second
+        }
     }
 
     func path(in rect: CGRect) -> Path {
         let t = min(max(progress, 0), 1)
-        let width = compact.width + (rect.width - compact.width) * t
-        let height = compact.height + (rect.height - compact.height) * t
+        let startWidth = hasPhysicalNotch ? compact.width : compact.width * 0.72
+        let startHeight: CGFloat = hasPhysicalNotch ? compact.height : 0
+        let width = startWidth + (rect.width - startWidth) * t
+        let height = startHeight + (rect.height - startHeight) * t
+        guard width > 0.01, height > 0.01 else { return Path() }
         let visible = CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: height)
-        return TopAttachedRoundedShape(radius: 12 + 6 * t).path(in: visible)
+        let maxRadius = min(width / 2, height / 2)
+        let bottomRadius = min((hasPhysicalNotch ? 12 : 8) + (hasPhysicalNotch ? 6 : 10) * t, maxRadius)
+        let topRadius = min(max(topCornerRadius, 0), maxRadius)
+        if topRadius <= 0.01 {
+            return TopAttachedRoundedShape(radius: bottomRadius).path(in: visible)
+        }
+        return UnevenRoundedRectangle(
+            topLeadingRadius: topRadius,
+            bottomLeadingRadius: bottomRadius,
+            bottomTrailingRadius: bottomRadius,
+            topTrailingRadius: topRadius,
+            style: .continuous
+        ).path(in: visible)
     }
 }
 

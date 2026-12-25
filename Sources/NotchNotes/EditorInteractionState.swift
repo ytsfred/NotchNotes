@@ -1296,6 +1296,7 @@ final class EditorInteractionState: ObservableObject {
 
 struct EditorFocusBinder: NSViewRepresentable {
     let state: EditorInteractionState
+    var isExpanded: Bool = true
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
