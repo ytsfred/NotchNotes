@@ -764,159 +764,157 @@ private struct SettingsMenu: View {
         let effectiveHover = isHovering || previewHoverTarget == .settings
         let buttonWidth = RightToolbarIconMetrics.buttonWidth(compact: isCompactWidth)
 
-        Image(systemName: "gearshape")
-            .font(.system(size: RightToolbarIconMetrics.settingsFontSize, weight: RightToolbarIconMetrics.iconWeight))
-            .foregroundStyle(
-                palette.foreground(
-                    effectiveHover
-                        ? RightToolbarIconMetrics.hoverForegroundOpacity
-                        : RightToolbarIconMetrics.restingForegroundOpacity
-                )
-            )
-            .frame(width: buttonWidth, height: RightToolbarIconMetrics.buttonSize)
-            .background(
-                RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
-                    .fill(effectiveHover ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
-            )
-            .contentShape(Rectangle())
-            .overlay {
-                Menu {
-                    Text(snapshot.openTriggerHeader)
+        Menu {
+            Text(snapshot.openTriggerHeader)
 
-                    ForEach(snapshot.triggerOptions) { option in
-                        menuOptionButton(option)
-                    }
+            ForEach(snapshot.triggerOptions) { option in
+                menuOptionButton(option)
+            }
 
-                    Divider()
+            Divider()
 
-                    Menu {
-                        ForEach(snapshot.windowSizePresetOptions) { option in
-                            menuOptionButton(option)
-                        }
-
-                        Divider()
-
-                        menuOptionButton(snapshot.customWindowSizeOption)
-                    } label: {
-                        Label(snapshot.windowSizeHeader, systemImage: "aspectratio")
-                    }
-
-                    Menu {
-                        ForEach(snapshot.displayOptions) { option in
-                            menuOptionButton(option)
-                        }
-                        if let disconnectedTitle = snapshot.disconnectedDisplayTitle {
-                            Divider()
-                            Label(disconnectedTitle, systemImage: "checkmark")
-                                .disabled(true)
-                        }
-                    } label: {
-                        Label(snapshot.displayHeader, systemImage: "display")
-                    }
-
-                    Menu {
-                        if let pathHeader = snapshot.storagePathHeader {
-                            Text(pathHeader)
-                            Divider()
-                        }
-
-                        menuOptionButton(snapshot.revealStorageOption)
-                        menuOptionButton(snapshot.changeStorageOption)
-                        menuOptionButton(snapshot.resetStorageOption)
-                    } label: {
-                        Label(snapshot.storageTitle, systemImage: "folder")
-                    }
-
-                    Menu {
-                        ForEach(snapshot.appearanceOptions) { option in
-                            menuOptionButton(option)
-                        }
-                    } label: {
-                        Label(snapshot.appearanceHeader, systemImage: "circle.lefthalf.filled")
-                    }
-
-                    Menu {
-                        ForEach(snapshot.fontOptions) { option in
-                            menuOptionButton(option)
-                        }
-                    } label: {
-                        Label(snapshot.fontHeader, systemImage: snapshot.fontSystemImage)
-                    }
-
-                    Menu {
-                        ForEach(snapshot.languageOptions) { option in
-                            menuOptionButton(option)
-                        }
-                    } label: {
-                        Label(snapshot.languageHeader, systemImage: "globe")
-                    }
-
-                    Divider()
-
-                    menuOptionButton(snapshot.launchAtLoginOption)
-                    menuOptionButton(snapshot.installCLIOption)
-                    menuOptionButton(snapshot.copyAgentSkillOption)
-
-                    Divider()
-
-                    menuOptionButton(snapshot.quitOption)
-                } label: {
-                    Color.clear
-                        .frame(width: buttonWidth, height: RightToolbarIconMetrics.buttonSize)
+            Menu {
+                ForEach(snapshot.windowSizePresetOptions) { option in
+                    menuOptionButton(option)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .opacity(0.01)
+
+                Divider()
+
+                menuOptionButton(snapshot.customWindowSizeOption)
+            } label: {
+                Label(snapshot.windowSizeHeader, systemImage: "aspectratio")
             }
-            .onHover { isHovering = $0 }
-            .pointingHandCursor()
-            .help(strings.settings)
-            .accessibilityLabel(strings.settings)
-            .background {
-                Color.clear
-                    .alert(
-                        strings.couldNotUpdateLaunchAtLoginTitle,
-                        isPresented: Binding(
-                            get: { settingsStore.launchAtLoginErrorMessage != nil },
-                            set: { isPresented in
-                                if !isPresented {
-                                    settingsStore.dismissLaunchAtLoginError()
-                                }
-                            }
-                        )
-                    ) {
-                        if settingsStore.launchAtLoginNeedsApproval {
-                            Button(strings.openSystemSettings) {
-                                settingsStore.openLaunchAtLoginApprovalSettings()
+
+            Menu {
+                ForEach(snapshot.displayOptions) { option in
+                    menuOptionButton(option)
+                }
+                if let disconnectedTitle = snapshot.disconnectedDisplayTitle {
+                    Divider()
+                    Label(disconnectedTitle, systemImage: "checkmark")
+                        .disabled(true)
+                }
+            } label: {
+                Label(snapshot.displayHeader, systemImage: "display")
+            }
+
+            Menu {
+                if let pathHeader = snapshot.storagePathHeader {
+                    Text(pathHeader)
+                    Divider()
+                }
+
+                menuOptionButton(snapshot.revealStorageOption)
+                menuOptionButton(snapshot.changeStorageOption)
+                menuOptionButton(snapshot.resetStorageOption)
+            } label: {
+                Label(snapshot.storageTitle, systemImage: "folder")
+            }
+
+            Menu {
+                ForEach(snapshot.appearanceOptions) { option in
+                    menuOptionButton(option)
+                }
+            } label: {
+                Label(snapshot.appearanceHeader, systemImage: "circle.lefthalf.filled")
+            }
+
+            Menu {
+                ForEach(snapshot.fontOptions) { option in
+                    menuOptionButton(option)
+                }
+            } label: {
+                Label(snapshot.fontHeader, systemImage: snapshot.fontSystemImage)
+            }
+
+            Menu {
+                ForEach(snapshot.languageOptions) { option in
+                    menuOptionButton(option)
+                }
+            } label: {
+                Label(snapshot.languageHeader, systemImage: "globe")
+            }
+
+            Divider()
+
+            menuOptionButton(snapshot.launchAtLoginOption)
+            menuOptionButton(snapshot.installCLIOption)
+            menuOptionButton(snapshot.copyAgentSkillOption)
+
+            Divider()
+
+            menuOptionButton(snapshot.quitOption)
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: RightToolbarIconMetrics.settingsFontSize, weight: RightToolbarIconMetrics.iconWeight))
+                .foregroundStyle(
+                    palette.foreground(
+                        effectiveHover
+                            ? RightToolbarIconMetrics.hoverForegroundOpacity
+                            : RightToolbarIconMetrics.restingForegroundOpacity
+                    )
+                )
+                .frame(width: buttonWidth, height: RightToolbarIconMetrics.buttonSize)
+                .background(
+                    RoundedRectangle(cornerRadius: RightToolbarIconMetrics.cornerRadius, style: .continuous)
+                        .fill(effectiveHover ? palette.ink.opacity(RightToolbarIconMetrics.hoverBackgroundOpacity) : .clear)
+                )
+                .contentShape(Rectangle())
+        }
+        // 图标自己就是菜单按钮，整块可点；别再用透明 Menu 盖在图标上，
+        // 那样实际可点区域会塌成几个像素宽，点不开。
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { isHovering = $0 }
+        .pointingHandCursor()
+        .help(strings.settings)
+        .accessibilityLabel(strings.settings)
+        .background {
+            Color.clear
+                .alert(
+                    strings.couldNotUpdateLaunchAtLoginTitle,
+                    isPresented: Binding(
+                        get: { settingsStore.launchAtLoginErrorMessage != nil },
+                        set: { isPresented in
+                            if !isPresented {
+                                settingsStore.dismissLaunchAtLoginError()
                             }
                         }
-                        Button(strings.ok) {
-                            settingsStore.dismissLaunchAtLoginError()
+                    )
+                ) {
+                    if settingsStore.launchAtLoginNeedsApproval {
+                        Button(strings.openSystemSettings) {
+                            settingsStore.openLaunchAtLoginApprovalSettings()
                         }
-                    } message: {
-                        Text(settingsStore.launchAtLoginErrorMessage ?? "")
                     }
-            }
-            .background {
-                Color.clear
-                    .alert(
-                        cliAlertTitle,
-                        isPresented: Binding(
-                            get: { cliAlertMessage != nil },
-                            set: { isPresented in
-                                if !isPresented {
-                                    cliAlertMessage = nil
-                                }
-                            }
-                        )
-                    ) {
-                        Button(strings.ok) {
-                            cliAlertMessage = nil
-                        }
-                    } message: {
-                        Text(cliAlertMessage ?? "")
+                    Button(strings.ok) {
+                        settingsStore.dismissLaunchAtLoginError()
                     }
-            }
+                } message: {
+                    Text(settingsStore.launchAtLoginErrorMessage ?? "")
+                }
+        }
+        .background {
+            Color.clear
+                .alert(
+                    cliAlertTitle,
+                    isPresented: Binding(
+                        get: { cliAlertMessage != nil },
+                        set: { isPresented in
+                            if !isPresented {
+                                cliAlertMessage = nil
+                            }
+                        }
+                    )
+                ) {
+                    Button(strings.ok) {
+                        cliAlertMessage = nil
+                    }
+                } message: {
+                    Text(cliAlertMessage ?? "")
+                }
+        }
     }
 
     @ViewBuilder

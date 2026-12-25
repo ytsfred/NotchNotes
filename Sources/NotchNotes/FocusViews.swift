@@ -140,21 +140,18 @@ struct FocusMenu: View {
             .help(strings.startFocus + " · " + strings.minutes(settings.focusMinutes))
             .accessibilityLabel(strings.startFocus + " " + strings.minutes(settings.focusMinutes))
 
-            durationPillLabel
-                .overlay {
-                    Menu {
-                        durationMenuItems
-                    } label: {
-                        Color.clear
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .opacity(0.01)
-                }
-                .onHover { isHoveringDuration = $0 }
-                .pointingHandCursor()
-                .help(strings.focusDurationHelp)
-                .accessibilityLabel(strings.focusDurationHelp + " " + strings.minutes(settings.focusMinutes))
+            Menu {
+                durationMenuItems
+            } label: {
+                durationPillLabel
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .onHover { isHoveringDuration = $0 }
+            .pointingHandCursor()
+            .help(strings.focusDurationHelp)
+            .accessibilityLabel(strings.focusDurationHelp + " " + strings.minutes(settings.focusMinutes))
         }
         .frame(height: RightToolbarIconMetrics.buttonSize)
     }
