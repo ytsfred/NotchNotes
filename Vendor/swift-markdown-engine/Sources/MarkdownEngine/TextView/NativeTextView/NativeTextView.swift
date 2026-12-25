@@ -38,6 +38,8 @@ final class NativeTextView: NSTextView {
     // MARK: Editor wiring
     var onPasteImage: ((NSPasteboard) -> String?)?
     var onResignFirstResponder: (() -> Void)?
+    var onEditingDisplayStateChange: ((_ hasVisibleContent: Bool, _ hasMarkedText: Bool) -> Void)?
+    var suppressEditingDisplayStateNotifications: Bool = false
     weak var layoutBridge: LayoutBridge?
     var baseFont: NSFont = NSFont.systemFont(ofSize: NSFont.systemFontSize)
 
@@ -75,6 +77,7 @@ final class NativeTextView: NSTextView {
     override func resignFirstResponder() -> Bool {
         let didResign = super.resignFirstResponder()
         if didResign {
+            notifyEditingDisplayState()
             onResignFirstResponder?()
         }
         return didResign
@@ -90,9 +93,31 @@ final class NativeTextView: NSTextView {
         }
     }
 
+    private func notifyEditingDisplayState() {
+        guard !suppressEditingDisplayStateNotifications else { return }
+        let marked = hasMarkedText()
+        onEditingDisplayStateChange?(!string.isEmpty || marked, marked)
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        notifyEditingDisplayState()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        notifyEditingDisplayState()
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        notifyEditingDisplayState()
+    }
+
     // AppKit doesn't fire textDidChange for setMarkedText mutations, so Apple's inline-prediction inserts the completion with base typingAttributes and heading lines flicker to body font; restyle the paragraph here to reapply heading font.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        notifyEditingDisplayState()
         guard hasMarkedText(),
               let coord = delegate as? NativeTextViewCoordinator else { return }
         let marked = markedRange()

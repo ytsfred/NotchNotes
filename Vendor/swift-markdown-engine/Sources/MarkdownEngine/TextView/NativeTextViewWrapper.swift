@@ -74,6 +74,10 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     public var onCommandSelector: ((Selector) -> Bool)?
     /// Fires when the underlying `NSTextView` resigns first responder.
     public var onResignFirstResponder: (() -> Void)?
+    /// Fires synchronously on `setMarkedText`, `unmarkText`, `insertText`, `didChangeText`, and
+    /// `resignFirstResponder` with `(hasVisibleContent, hasMarkedText)` so embedders can update
+    /// empty-state placeholders within the same screen refresh.
+    public var onEditingDisplayStateChange: ((_ hasVisibleContent: Bool, _ hasMarkedText: Bool) -> Void)?
     /// Optional shared scroll-offset store so scroll positions persist across view unmount/remount
     /// and match offscreen swipe snapshots.
     public var scrollPositionStore: MarkdownScrollPositionStore?
@@ -95,6 +99,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         onCodeBlockSelectionChange: (([CodeBlockSelection]) -> Void)? = nil,
         onCommandSelector: ((Selector) -> Bool)? = nil,
         onResignFirstResponder: (() -> Void)? = nil,
+        onEditingDisplayStateChange: ((_ hasVisibleContent: Bool, _ hasMarkedText: Bool) -> Void)? = nil,
         scrollPositionStore: MarkdownScrollPositionStore? = nil
     ) {
         self._text = text
@@ -113,6 +118,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         self.onCodeBlockSelectionChange = onCodeBlockSelectionChange
         self.onCommandSelector = onCommandSelector
         self.onResignFirstResponder = onResignFirstResponder
+        self.onEditingDisplayStateChange = onEditingDisplayStateChange
         self.scrollPositionStore = scrollPositionStore
     }
 
@@ -215,8 +221,12 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.customizeMenu = customizeMenu
         context.coordinator.onCommandSelector = onCommandSelector
         context.coordinator.onResignFirstResponder = onResignFirstResponder
+        context.coordinator.onEditingDisplayStateChange = onEditingDisplayStateChange
         textView.onResignFirstResponder = { [weak coordinator = context.coordinator] in
             coordinator?.onResignFirstResponder?()
+        }
+        textView.onEditingDisplayStateChange = { [weak coordinator = context.coordinator] hasVisibleContent, hasMarkedText in
+            coordinator?.onEditingDisplayStateChange?(hasVisibleContent, hasMarkedText)
         }
 
         textView.recalcOverscroll(for: scrollView)
@@ -277,6 +287,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.customizeMenu = customizeMenu
         context.coordinator.onCommandSelector = onCommandSelector
         context.coordinator.onResignFirstResponder = onResignFirstResponder
+        context.coordinator.onEditingDisplayStateChange = onEditingDisplayStateChange
 
         let isNodeSwitch = context.coordinator.documentId != documentId
         context.coordinator.scrollPositionStore = scrollPositionStore
@@ -382,7 +393,13 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         if fontChanged {
             context.coordinator.didInitialFormatting = false
         }
+        let nativeTextView = nsView.documentView as? NativeTextView
+        nativeTextView?.suppressEditingDisplayStateNotifications = true
+        defer { nativeTextView?.suppressEditingDisplayStateNotifications = false }
         if isNodeSwitch {
+            if textView.hasMarkedText() {
+                textView.unmarkText()
+            }
             context.coordinator.documentId = documentId
             textView.undoManager?.removeAllActions()
             context.coordinator.didInitialFormatting = false

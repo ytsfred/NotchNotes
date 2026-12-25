@@ -44,6 +44,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var customizeMenu: ((NSMenu, NSTextView, Int) -> Void)?
     public var onCommandSelector: ((Selector) -> Bool)? = nil
     public var onResignFirstResponder: (() -> Void)? = nil
+    public var onEditingDisplayStateChange: ((_ hasVisibleContent: Bool, _ hasMarkedText: Bool) -> Void)? = nil
     var didInitialFormatting: Bool = false
     /// One-shot guard so `updateCodeBlockSelection` only forces a full-document layout once per document.
     var didEnsureLayoutForCurrentDocument: Bool = false

@@ -1084,6 +1084,7 @@ private struct NoteSwipePageStage: View {
                         language: settingsStore.language,
                         theme: settingsStore.theme,
                         fontStyle: settingsStore.editorFontStyle,
+                        isExpanded: drawerState.isExpanded,
                         editorSize: size,
                         verticalInset: NoteTextInsets.vertical(isPinned: drawerState.isPinned)
                     )
@@ -1754,6 +1755,12 @@ struct EdgeDockHandleView: View {
 }
 
 struct MarkdownNoteEditor: View {
+    private struct LiveTextOverride: Equatable {
+        let tabID: UUID
+        let baseStoreText: String
+        let hasVisibleText: Bool
+    }
+
     @ObservedObject var store: NoteStore
     let imageStore: LocalImageStore
     let editorInteractionState: EditorInteractionState
@@ -1761,6 +1768,7 @@ struct MarkdownNoteEditor: View {
     var language: AppLanguage = .english
     var theme: NotchTheme = .dark
     var fontStyle: EditorFontStyle = .handwritten
+    var isExpanded: Bool = true
     let editorSize: CGSize
     let verticalInset: CGFloat
     @Environment(\.notchPalette) private var palette
@@ -1770,9 +1778,26 @@ struct MarkdownNoteEditor: View {
     @State private var editorFontStyle: EditorFontStyle?
     @State private var isWikiLinkActive = false
     @State private var pendingInlineReplacement: InlineReplacementRequest?
+    /// Active tab holding IME marked text; survives delayed async `store.text` syncs.
+    @State private var composingTabID: UUID?
+    /// Synchronous live content state reported directly by `NativeTextView` for the current
+    /// `(activeTabID, store.text)` snapshot so placeholder visibility updates in the same refresh.
+    @State private var liveTextOverride: LiveTextOverride?
 
     private var activeFont: ResolvedEditorFont {
         EditorFontResolver.resolve(style: editorFontStyle ?? fontStyle)
+    }
+
+    private var showsPlaceholder: Bool {
+        if composingTabID == store.activeTabID {
+            return false
+        }
+        if let override = liveTextOverride,
+           override.tabID == store.activeTabID,
+           override.baseStoreText == store.text {
+            return !override.hasVisibleText
+        }
+        return store.text.isEmpty
     }
 
     var body: some View {
@@ -1795,13 +1820,32 @@ struct MarkdownNoteEditor: View {
                 onResignFirstResponder: {
                     editorInteractionState.handleEditorDidResignFirstResponder()
                 },
+                onEditingDisplayStateChange: { hasVisibleContent, hasMarkedText in
+                    let activeID = store.activeTabID
+                    let wasComposing = composingTabID == activeID
+                    let nextComposingID: UUID? = hasMarkedText ? activeID : nil
+                    if composingTabID != nextComposingID {
+                        composingTabID = nextComposingID
+                    }
+                    let nextOverride = LiveTextOverride(
+                        tabID: activeID,
+                        baseStoreText: store.text,
+                        hasVisibleText: hasVisibleContent
+                    )
+                    if liveTextOverride != nextOverride {
+                        liveTextOverride = nextOverride
+                    }
+                    if wasComposing && !hasMarkedText && (editorTheme != theme || editorFontStyle != fontStyle) {
+                        DispatchQueue.main.async { syncEditorAppearance() }
+                    }
+                },
                 scrollPositionStore: editorInteractionState.scrollPositionStore
             )
             .background {
                 EditorFocusBinder(state: editorInteractionState)
             }
 
-            if store.text.isEmpty {
+            if showsPlaceholder {
                 Text(AppStrings(language: language).startTypingPlaceholder)
                     .font(resolvedFont.swiftUIFont(size: resolvedFont.isHandwrittenActive ? resolvedFont.fontSize : 14.5))
                     .foregroundStyle(palette.placeholderText)
@@ -1810,10 +1854,36 @@ struct MarkdownNoteEditor: View {
                     .allowsHitTesting(false)
             }
         }
-        .onChange(of: store.text) { _, _ in
+        .onChange(of: store.activeTabID) { _, _ in
+            composingTabID = nil
+            liveTextOverride = nil
+        }
+        .onChange(of: store.text) { _, newText in
+            if liveTextOverride?.baseStoreText != newText {
+                liveTextOverride = nil
+            }
             if editorTheme != theme || editorFontStyle != fontStyle { syncEditorAppearance() }
         }
         .onAppear { syncEditorAppearance() }
+        .onDisappear {
+            composingTabID = nil
+            liveTextOverride = nil
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if !expanded {
+                if let snapshot = editorInteractionState.currentEditorSnapshot() {
+                    if !snapshot.hasMarkedText {
+                        composingTabID = nil
+                    }
+                    if snapshot.text.isEmpty && !snapshot.hasMarkedText {
+                        liveTextOverride = nil
+                    }
+                } else {
+                    composingTabID = nil
+                    liveTextOverride = nil
+                }
+            }
+        }
         .onChange(of: theme) { _, _ in syncEditorAppearance() }
         .onChange(of: fontStyle) { _, _ in syncEditorAppearance() }
         .onChange(of: slashSession.isComposingMarkedText) { _, _ in
