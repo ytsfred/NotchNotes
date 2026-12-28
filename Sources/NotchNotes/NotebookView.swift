@@ -722,7 +722,7 @@ final class BottomBarRevealGate: ObservableObject {
             return
         }
 
-        if inEntryZone && !hasMarkedText && now() >= suppressedUntil {
+        if inEntryZone && !hasMarkedText {
             scheduleShowIfNeeded()
         } else if !inEntryZone {
             cancelShow()
@@ -804,8 +804,10 @@ final class BottomBarRevealGate: ObservableObject {
 
     private func scheduleShowIfNeeded() {
         guard !isVisible, dwellDeadline == nil else { return }
-        let delay = BottomBarRevealMetrics.showDelaySeconds
-        dwellDeadline = now() + delay
+        let current = now()
+        let targetDeadline = max(current + BottomBarRevealMetrics.showDelaySeconds, suppressedUntil)
+        let delay = max(0, targetDeadline - current)
+        dwellDeadline = targetDeadline
         guard usesScheduledTimers else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -821,6 +823,9 @@ final class BottomBarRevealGate: ObservableObject {
         guard isPointerInEntryZone,
               !hasMarkedText,
               now() >= suppressedUntil else {
+            return
+        }
+        if usesScheduledTimers && (NSEvent.pressedMouseButtons & 1) != 0 {
             return
         }
         cancelHide()

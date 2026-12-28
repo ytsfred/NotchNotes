@@ -465,6 +465,62 @@ struct ReviewFixesReproductionTests {
         #expect(!gate.isVisible, "Scrolling must immediately hide bottom bar")
     }
 
+    @Test func bottomBarRevealsAutomaticallyAfterTypingOrScrollCooldownWhenPointerStaysAtBottom() {
+        var now: TimeInterval = 100
+        let gate = BottomBarRevealGate(now: { now }, usesScheduledTimers: false)
+
+        // Case A: User finishes typing, then moves pointer to bottom 24pt at +0.2s and stops moving.
+        gate.recordUserTyping(hasMarkedText: false)
+        now += 0.2
+        gate.handlePointerEnteredOrMoved(inEntryZone: true, inKeepOpenZone: true, isPrimaryMouseDown: false)
+        #expect(!gate.isVisible)
+
+        // Still inside 1.2s typing suppression -> stays hidden.
+        now = 101.0
+        gate.evaluateTimersForTesting()
+        #expect(!gate.isVisible)
+
+        // Suppression expires at 101.2 -> without moving the mouse again, bar must reveal automatically.
+        now = 101.25
+        gate.evaluateTimersForTesting()
+        #expect(gate.isVisible, "Bottom bar must reveal after typing cooldown without extra mouse movement")
+
+        // Case B: User finishes scrolling, moves pointer to bottom 24pt at +0.1s and stops moving.
+        now = 200
+        gate.recordUserScrolling()
+        #expect(!gate.isVisible)
+        now = 200.1
+        gate.handlePointerEnteredOrMoved(inEntryZone: true, inKeepOpenZone: true, isPrimaryMouseDown: false)
+        now = 200.3
+        gate.evaluateTimersForTesting()
+        #expect(!gate.isVisible)
+        now = 200.5
+        gate.evaluateTimersForTesting()
+        #expect(gate.isVisible, "Bottom bar must reveal after scroll cooldown without extra mouse movement")
+
+        // Case C: Pointer leaves before cooldown ends -> must NOT reveal after cooldown.
+        now = 300
+        gate.recordUserScrolling()
+        now = 300.1
+        gate.handlePointerEnteredOrMoved(inEntryZone: true, inKeepOpenZone: true, isPrimaryMouseDown: false)
+        now = 300.2
+        gate.handlePointerExited()
+        now = 301.0
+        gate.evaluateTimersForTesting()
+        #expect(!gate.isVisible)
+
+        // Case D: User starts clicking/dragging before cooldown ends -> cancels pending reveal.
+        now = 400
+        gate.recordUserScrolling()
+        now = 400.1
+        gate.handlePointerEnteredOrMoved(inEntryZone: true, inKeepOpenZone: true, isPrimaryMouseDown: false)
+        now = 400.2
+        gate.handlePrimaryMouseDownInEditor()
+        now = 401.0
+        gate.evaluateTimersForTesting()
+        #expect(!gate.isVisible)
+    }
+
     // MARK: - Review #5: Menu must hide ⌃⌥T when hotkey registration fails, while still allowing menu click to start Pomodoro
 
     @Test func failedHotkeyRegistrationHidesShortcutInMenuWhileKeepingMenuStartWorking() throws {
