@@ -1139,7 +1139,7 @@ private struct SettingsMenu: View, Equatable {
 /// Pass-through hover sensor pinned along the bottom reveal zone.
 /// Uses `NSTrackingArea` + window-scoped local monitors so clicks, drag-selections, typing,
 /// and scroll wheel gestures pass through unobstructed and immediately suppress the bottom bar.
-private struct BottomBarHoverSensor: NSViewRepresentable {
+struct BottomBarHoverSensor: NSViewRepresentable {
     let isEnabled: Bool
     let gate: BottomBarRevealGate
 
@@ -1228,7 +1228,7 @@ private struct BottomBarHoverSensor: NSViewRepresentable {
         private func installLocalMonitorIfNeeded() {
             guard window != nil, localEventMonitor == nil else { return }
             localEventMonitor = NSEvent.addLocalMonitorForEvents(
-                matching: [.scrollWheel, .keyDown, .leftMouseDown]
+                matching: [.mouseMoved, .scrollWheel, .keyDown, .leftMouseDown]
             ) { [weak self] event in
                 guard let self,
                       self.isEnabled,
@@ -1238,6 +1238,9 @@ private struct BottomBarHoverSensor: NSViewRepresentable {
                     return event
                 }
                 switch event.type {
+                case .mouseMoved:
+                    // A panel move may arrive without a tracking-area enter (e.g. during expansion).
+                    self.handlePointer(locationInWindow: event.locationInWindow)
                 case .scrollWheel:
                     if abs(event.scrollingDeltaY) > 0.1 || abs(event.scrollingDeltaX) > 0.1 {
                         gate.recordUserScrolling()
@@ -1343,6 +1346,9 @@ struct MarkdownEditorPanel: View {
                 gate: revealGate
             )
             .frame(width: size.width, height: BottomBarRevealMetrics.keepOpenZoneHeight)
+            // The zero-spacing content stack centers the unused editor spacing.
+            // Align the sensor with the last pixel without shifting the editor or toolbar.
+            .offset(y: NotebookContentLayoutMetrics.editorSpacing / 2)
             .zIndex(7)
         }
         .frame(width: size.width, height: size.height, alignment: .bottom)

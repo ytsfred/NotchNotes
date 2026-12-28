@@ -352,6 +352,81 @@ struct BottomBarPolishTests {
         #expect(abs(unpinned.naturalFittingSize.width - unpinnedIdle.naturalFittingSize.width) < 0.5)
     }
 
+    @Test func bottomBarTracksPanelMovesAndTheLastPixelWithoutKeyFocus() async throws {
+        enum Placement: CaseIterable { case notch, floating, edge }
+        for placement in Placement.allCases {
+            let fixture = try makeFixture(text: "Test")
+            defer { fixture.cleanup() }
+            let layout = NotchGeometry.layout(
+                screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+                measuredNotchSize: NSSize(width: 185, height: 32),
+                sizePreference: DrawerSizePreference(preset: .custom, customSize: NSSize(width: 460, height: 390))
+            )
+            let size = layout.expandedSize
+            let drawer = fixture.drawer
+            drawer.isExpanded = true
+            drawer.revealProgress = 1
+            drawer.isPinned = placement != .notch
+            drawer.floatingSize = drawer.isPinned ? size : nil
+            drawer.isRightEdgeDocked = placement == .edge
+            drawer.isRightEdgeRevealed = placement == .edge
+            let notebook = NotebookView(
+                store: fixture.store, settingsStore: fixture.settings, imageStore: fixture.imageStore,
+                fileShelfStore: fixture.shelf, workspaceState: fixture.workspace, drawerState: drawer,
+                editorInteractionState: fixture.editor, slashSession: fixture.slash, layout: layout
+            )
+            let panel = NotchPanel(previous: nil)
+            panel.isPinnedFloating = drawer.isPinned
+            if placement == .floating { panel.styleMask.insert(.resizable) }
+            panel.acceptsMouseMovedEvents = true
+            panel.alphaValue = 0
+            panel.hidesOnDeactivate = false
+            panel.isReleasedWhenClosed = false
+            let x = placement == .edge ? NotchGeometry.edgeShadowInset : 0
+            let y = placement == .edge ? NotchGeometry.edgeShadowVerticalInset : 0
+            let container = EdgeSlideContainerView(hostingView: FirstMouseHostingView(rootView: notebook))
+            panel.contentView = container
+            panel.placeAtNotch(NSRect(x: -20000, y: -20000, width: size.width + x, height: size.height + 2 * y))
+            container.configureEdgeInsets(leading: x, vertical: y)
+            panel.orderBack(nil)
+            defer { panel.orderOut(nil) }
+            panel.displayIfNeeded()
+            #expect(!panel.isKeyWindow)
+
+            func findSensor(_ view: NSView) -> BottomBarHoverSensor.TrackingNSView? {
+                if let sensor = view as? BottomBarHoverSensor.TrackingNSView { return sensor }
+                for child in view.subviews {
+                    if let sensor = findSensor(child) { return sensor }
+                }
+                return nil
+            }
+            let sensor = try #require(findSensor(container))
+            let gate = try #require(sensor.gate)
+            func move(_ height: CGFloat) -> NSEvent {
+                NSEvent.mouseEvent(
+                    with: .mouseMoved, location: NSPoint(x: x + size.width / 2, y: y + height),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+                )!
+            }
+            // A move can reach the panel without a corresponding tracking-area enter.
+            NSApp.sendEvent(move(25))
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(!gate.isVisible, "Outside entry zone in \(placement)")
+            NSApp.sendEvent(move(12))
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(gate.isVisible, "Panel move in \(placement)")
+            NSApp.sendEvent(move(50))
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(!gate.isVisible, "Left the bar in \(placement)")
+            // Check the tracking callback independently, including the final row of pixels.
+            sensor.mouseMoved(with: move(3))
+            sensor.mouseMoved(with: move(0))
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(gate.isVisible, "Bottom edge in \(placement)")
+        }
+    }
+
     @Test func bottomBarIsHiddenByDefaultAndAppearsOnlyWhenRevealed() throws {
         for mode in [AppearanceMode.dark, .light] {
             let fixture = try makeFixture(text: "", mode: mode, language: .chinese)
