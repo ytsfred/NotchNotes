@@ -136,8 +136,7 @@ struct BottomBarSnapshotTests {
         isPinned: Bool,
         isRightEdgeDocked: Bool = false,
         text: String,
-        timerRunning: Bool = false,
-        confirmingStop: Bool = false
+        timerRunning: Bool = false
     ) throws {
         var now = Date(timeIntervalSince1970: 1_000)
         let fixture = try makeFixture(text: text, mode: mode, now: { now })
@@ -157,9 +156,6 @@ struct BottomBarSnapshotTests {
             fixture.drawer.focusTimer.start()
             now += 7 * 60 + 18
             fixture.drawer.focusTimer.refresh()
-            if confirmingStop {
-                fixture.drawer.focusTimer.requestStop()
-            }
         }
 
         let notebook = NotebookView(
@@ -320,28 +316,26 @@ struct BottomBarSnapshotTests {
                 timerRunning: false
             )
 
-            // 6. 窄窗 400pt 刘海 & 420pt 悬浮（计时中 + 结束确认态）
+            // 6. 窄窗 400pt 刘海 & 420pt 悬浮
             try renderPanelAndZoomedBar(
-                name: "08-narrow400-confirm-\(tag)",
+                name: "08-narrow400-\(tag)",
                 directory: directory,
                 mode: mode,
                 width: 400,
                 height: 220,
                 isPinned: false,
                 text: sampleNote,
-                timerRunning: true,
-                confirmingStop: true
+                timerRunning: false
             )
             try renderPanelAndZoomedBar(
-                name: "09-narrow420-floating-confirm-\(tag)",
+                name: "09-narrow420-floating-\(tag)",
                 directory: directory,
                 mode: mode,
                 width: 420,
                 height: 220,
                 isPinned: true,
                 text: sampleNote,
-                timerRunning: true,
-                confirmingStop: true
+                timerRunning: false
             )
             // 7. 每个右侧图标悬停态（高度复位、齿轮）
             let hoverTargets: [(String, ToolbarPreviewHoverTarget?)] = [

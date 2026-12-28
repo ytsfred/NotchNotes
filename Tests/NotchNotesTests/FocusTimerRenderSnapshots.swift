@@ -238,11 +238,10 @@ struct FocusTimerRenderSnapshots {
         fixture.drawer.isPinned = true
         fixture.drawer.isRightEdgeDocked = true
 
-        let size = NotchGeometry.edgeHandleTimingSize
+        let size = NotchGeometry.edgeHandleIdleSize
         let root = ZStack(alignment: .trailing) {
             desk
             EdgeDockHandleView(
-                focusTimer: fixture.drawer.focusTimer,
                 drawerState: fixture.drawer,
                 settingsStore: fixture.settings
             )
@@ -315,18 +314,7 @@ struct FocusTimerRenderSnapshots {
                 }
             }
 
-            // 4. 结束确认 (confirming stop, 480px notch)
-            do {
-                var now = Date(timeIntervalSince1970: 1_000)
-                try renderPanel("04-confirm-stop-\(tag)", directory: directory, mode: mode, now: { now }) { f in
-                    f.drawer.focusTimer.start()
-                    now += 5 * 60
-                    f.drawer.focusTimer.refresh()
-                    f.drawer.focusTimer.requestStop()
-                }
-            }
-
-            // 5. 窄面板 400px 刘海（计时中 + 结束确认）
+            // 4. 窄面板 400px 刘海（计时中）
             do {
                 var now = Date(timeIntervalSince1970: 1_000)
                 try renderPanel("05-narrow400-running-\(tag)", directory: directory, mode: mode, width: 400, height: 320, now: { now }) { f in
@@ -335,32 +323,14 @@ struct FocusTimerRenderSnapshots {
                     f.drawer.focusTimer.refresh()
                 }
             }
-            do {
-                var now = Date(timeIntervalSince1970: 1_000)
-                try renderPanel("06-narrow400-confirm-\(tag)", directory: directory, mode: mode, width: 400, height: 320, now: { now }) { f in
-                    f.drawer.focusTimer.start()
-                    now += 4 * 60 + 10
-                    f.drawer.focusTimer.refresh()
-                    f.drawer.focusTimer.requestStop()
-                }
-            }
 
-            // 6. 悬浮窗 420px（计时中 & 结束确认）
+            // 5. 悬浮窗 420px（计时中）
             do {
                 var now = Date(timeIntervalSince1970: 1_000)
                 try renderPanel("07-floating420-running-\(tag)", directory: directory, mode: mode, width: 420, height: 280, isPinned: true, now: { now }) { f in
                     f.drawer.focusTimer.start()
                     now += 7 * 60 + 30
                     f.drawer.focusTimer.refresh()
-                }
-            }
-            do {
-                var now = Date(timeIntervalSince1970: 1_000)
-                try renderPanel("08-floating420-confirm-\(tag)", directory: directory, mode: mode, width: 420, height: 280, isPinned: true, now: { now }) { f in
-                    f.drawer.focusTimer.start()
-                    now += 7 * 60 + 30
-                    f.drawer.focusTimer.refresh()
-                    f.drawer.focusTimer.requestStop()
                 }
             }
 

@@ -222,10 +222,10 @@ struct LightThemeRenderSnapshots {
         if timing { fixture.drawer.focusTimer.start() }
         fixture.drawer.isPinned = true
         fixture.drawer.isRightEdgeDocked = true
-        let size = timing ? NotchGeometry.edgeHandleTimingSize : NotchGeometry.edgeHandleIdleSize
+        let size = NotchGeometry.edgeHandleIdleSize
         let root = ZStack(alignment: .trailing) {
             desk
-            EdgeDockHandleView(focusTimer: fixture.drawer.focusTimer, drawerState: fixture.drawer, settingsStore: fixture.settings)
+            EdgeDockHandleView(drawerState: fixture.drawer, settingsStore: fixture.settings)
                 .frame(width: size.width, height: size.height)
         }
         .frame(width: 160, height: 140)

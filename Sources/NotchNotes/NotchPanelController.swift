@@ -605,7 +605,6 @@ final class EdgeSlideContainerView: NSView {
 }
 
 struct EdgeDockHandleHostView: View {
-    @ObservedObject var focusTimer: FocusTimer
     @ObservedObject var drawerState: DrawerState
     @ObservedObject var settingsStore: AppSettingsStore
 
@@ -613,16 +612,13 @@ struct EdgeDockHandleHostView: View {
         if drawerState.isRightEdgeDockTargeted {
             return NotchGeometry.edgeHandlePreviewSize
         }
-        return focusTimer.active
-            ? NotchGeometry.edgeHandleTimingSize
-            : NotchGeometry.edgeHandleIdleSize
+        return NotchGeometry.edgeHandleIdleSize
     }
 
     var body: some View {
         ZStack(alignment: .trailing) {
             Color.clear
             EdgeDockHandleView(
-                focusTimer: focusTimer,
                 drawerState: drawerState,
                 settingsStore: settingsStore
             )
@@ -1015,6 +1011,7 @@ final class NotchPanelController: NSObject {
     static let autoGrowBottomScreenMargin: CGFloat = 12
     private let startsEventMonitoring: Bool
     private var focusOverlay: FocusOverlayController?
+    private var focusHotkeyController: FocusHotkeyController?
     private let pointerLocationProvider: () -> NSPoint
     private let pressedMouseButtonsProvider: () -> Int
     private let uptimeProvider: () -> TimeInterval
@@ -1160,12 +1157,9 @@ final class NotchPanelController: NSObject {
 
     var currentEdgeHandleFrame: NSRect {
         if isRightEdgeDocked, let display = resolvedDockedEdgeDisplay() {
-            let size = focusTimer.active
-                ? NotchGeometry.edgeHandleTimingSize
-                : NotchGeometry.edgeHandleIdleSize
             return NotchGeometry.edgeHandleFrame(
                 verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-                size: size,
+                size: NotchGeometry.edgeHandleIdleSize,
                 in: display
             )
         }
@@ -1284,22 +1278,24 @@ final class NotchPanelController: NSObject {
             self?.handleNoteSwipeSettled()
         }
         let activeFocusTimer = self.focusTimer
+        let hotkey = FocusHotkeyController(spec: .defaultToggle) { [weak self] in
+            self?.toggleFocusStartOrStop()
+        }
+        focusHotkeyController = hotkey
         if startsEventMonitoring {
             focusOverlay = FocusOverlayController(
                 timer: activeFocusTimer,
                 strings: { [settingsStore] in settingsStore.strings }
             )
+            hotkey.register()
             settingsStore.startObservingSystemAppearance()
         }
         activeFocusTimer.$active.removeDuplicates().dropFirst().sink { [weak self] active in
             guard let self else { return }
-            if self.isRightEdgeDocked {
-                self.hotPanel.orderOut(nil)
-                self.syncEdgeHandlePanel(timing: active)
-                return
-            }
             self.updateTimerPanel(active: active)
-            self.schedulePointerReevaluation()
+            if !self.isRightEdgeDocked {
+                self.schedulePointerReevaluation()
+            }
         }.store(in: &settingsCancellables)
         if startsEventMonitoring {
             syncNotchIdleMonitoring()
@@ -1480,19 +1476,38 @@ final class NotchPanelController: NSObject {
     }
 
     var focusTimer: FocusTimer { drawerState.focusTimer }
+
+    var focusHotkeyControllerForTesting: FocusHotkeyController? { focusHotkeyController }
+
+    /// Entry-independent start/stop action for menu bar, App menu, and global shortcut.
+    func toggleFocusStartOrStop() {
+        focusTimer.toggleStartOrStop()
+    }
+
+    func toggleFocusPause() {
+        focusTimer.togglePause()
+    }
+
+    func repeatFocus() {
+        focusTimer.repeatFocus()
+    }
+
     private func updateTimerPanel(active: Bool) {
+        guard !isExpanded || isPinned || isRightEdgeDocked else { return }
+        let display: DisplayMetrics?
         if isRightEdgeDocked {
-            hotPanel.orderOut(nil)
-            syncEdgeHandlePanel(timing: active)
-            return
+            display = resolvedDockedEdgeDisplay() ?? resolveDisplay()
+        } else if isPinned {
+            display = displayForFloatingPanel() ?? resolveDisplay()
+        } else {
+            display = resolveDisplay()
         }
-        guard !isExpanded || isPinned else { return }
-        let display = isPinned ? (displayForFloatingPanel() ?? resolveDisplay()) : resolveDisplay()
         let layout = layout(for: display)
         setActiveHotDisplay(display)
         rebuildHotContent(layout: layout)
         hotPanel.placeAtNotch(hotFrame(for: layout, on: display, timing: active))
-        if startsEventMonitoring && settingsStore.triggerMode != .menuBar && (!isPinned || active) {
+        let isDetached = isPinned || isRightEdgeDocked
+        if startsEventMonitoring && settingsStore.triggerMode != .menuBar && (!isDetached || active) {
             hotPanel.orderFrontRegardless()
         } else {
             hotPanel.orderOut(nil)
@@ -2244,7 +2259,11 @@ final class NotchPanelController: NSObject {
         invalidatePendingFullScreenChecks()
         suppressEdgeHoverReopenUntilExit = true
         activeEdgeCollapseReason = .explicit
-        hotPanel.orderOut(nil)
+        if focusTimer.active {
+            updateTimerPanel(active: true)
+        } else {
+            hotPanel.orderOut(nil)
+        }
 
         configureRightEdgeDockedPanelAttributes(for: targetDisplay)
 
@@ -2541,12 +2560,9 @@ final class NotchPanelController: NSObject {
         }
         if rightEdgeMotion.shouldShowHandleWindow {
             if let display = resolvedDockedEdgeDisplay() {
-                let visualSize = focusTimer.active
-                    ? NotchGeometry.edgeHandleTimingSize
-                    : NotchGeometry.edgeHandleIdleSize
                 let hoverFrame = NotchGeometry.edgeHandleHoverFrame(
                     verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-                    visualSize: visualSize,
+                    visualSize: NotchGeometry.edgeHandleIdleSize,
                     in: display
                 )
                 if edgeHandlePanel.frame != hoverFrame {
@@ -2706,7 +2722,7 @@ final class NotchPanelController: NSObject {
         return fallback
     }
 
-    private func syncEdgeHandlePanel(timing: Bool? = nil) {
+    private func syncEdgeHandlePanel() {
         guard isRightEdgeDocked else {
             if rightEdgeDockTargetDisplayID == nil {
                 edgeHandlePanel.orderOut(nil)
@@ -2722,12 +2738,9 @@ final class NotchPanelController: NSObject {
             edgeHandlePanel.orderOut(nil)
             return
         }
-        let visualSize = (timing ?? focusTimer.active)
-            ? NotchGeometry.edgeHandleTimingSize
-            : NotchGeometry.edgeHandleIdleSize
         let hoverFrame = NotchGeometry.edgeHandleHoverFrame(
             verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-            visualSize: visualSize,
+            visualSize: NotchGeometry.edgeHandleIdleSize,
             in: display
         )
         edgeHandlePanel.placeAtNotch(hoverFrame)
@@ -2964,12 +2977,9 @@ final class NotchPanelController: NSObject {
 
     private func isPointInEdgeHandleHoverZone(_ point: NSPoint) -> Bool {
         guard let display = resolvedDockedEdgeDisplay() else { return false }
-        let visualSize = focusTimer.active
-            ? NotchGeometry.edgeHandleTimingSize
-            : NotchGeometry.edgeHandleIdleSize
         let hoverRect = NotchGeometry.edgeHandleHoverFrame(
             verticalCenterRatio: dockedEdgeVerticalCenterRatio,
-            visualSize: visualSize,
+            visualSize: NotchGeometry.edgeHandleIdleSize,
             in: display
         )
         let expandedRight = NSRect(
@@ -4632,7 +4642,6 @@ final class NotchPanelController: NSObject {
 
     private func rebuildEdgeHandleContent() {
         let view = EdgeDockHandleHostView(
-            focusTimer: focusTimer,
             drawerState: drawerState,
             settingsStore: settingsStore
         )
@@ -5490,7 +5499,7 @@ final class NotchPanelController: NSObject {
                 if mode == .menuBar {
                     self.hotPanel.orderOut(nil)
                     self.finishFileDragRevealIfNeeded()
-                } else if !self.isExpanded || (self.isPinned && self.focusTimer.active) {
+                } else if !self.isExpanded || ((self.isPinned || self.isRightEdgeDocked) && self.focusTimer.active) {
                     let display = self.resolveDisplay()
                     let layout = self.layout(for: display)
                     self.setActiveHotDisplay(display)
@@ -6322,6 +6331,7 @@ final class NotchPanelController: NSObject {
             NSEvent.removeMonitor(monitor)
             notchLocalMouseMovedMonitor = nil
         }
+        focusHotkeyController?.unregister()
         ipcServer?.stop()
         ipcServer = nil
         hotPanel.orderOut(nil)

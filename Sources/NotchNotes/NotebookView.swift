@@ -1654,7 +1654,6 @@ struct CompactNotchView: View {
 }
 
 struct EdgeDockHandleView: View {
-    @ObservedObject var focusTimer: FocusTimer
     @ObservedObject var drawerState: DrawerState
     @ObservedObject var settingsStore: AppSettingsStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1664,8 +1663,8 @@ struct EdgeDockHandleView: View {
 
     private var shape: UnevenRoundedRectangle {
         UnevenRoundedRectangle(
-            topLeadingRadius: focusTimer.active && !drawerState.isRightEdgeDockTargeted ? 10 : 9,
-            bottomLeadingRadius: focusTimer.active && !drawerState.isRightEdgeDockTargeted ? 10 : 9,
+            topLeadingRadius: 9,
+            bottomLeadingRadius: 9,
             bottomTrailingRadius: 0,
             topTrailingRadius: 0,
             style: .continuous
@@ -1676,8 +1675,6 @@ struct EdgeDockHandleView: View {
         ZStack {
             if drawerState.isRightEdgeDockTargeted {
                 previewContent
-            } else if focusTimer.active {
-                timerContent
             } else {
                 idleLineContent
             }
@@ -1717,9 +1714,6 @@ struct EdgeDockHandleView: View {
         if drawerState.isRightEdgeDockTargeted {
             return palette.accentText.opacity(0.88)
         }
-        if focusTimer.active {
-            return focusTimer.color(in: palette).opacity(isHovering ? 0.60 : 0.36)
-        }
         return isHovering ? palette.accentText.opacity(0.42) : palette.rimTint.opacity(0.18)
     }
 
@@ -1727,32 +1721,6 @@ struct EdgeDockHandleView: View {
         Capsule(style: .continuous)
             .fill(isHovering ? palette.accentText.opacity(0.88) : palette.rimTint.opacity(0.48))
             .frame(width: 2.5, height: 28)
-    }
-
-    private var timerContent: some View {
-        HStack(spacing: 4) {
-            ZStack {
-                Circle()
-                    .stroke(focusTimer.color(in: palette).opacity(0.25), lineWidth: 1.75)
-                Circle()
-                    .trim(from: 0, to: focusTimer.progress)
-                    .stroke(focusTimer.color(in: palette), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                if focusTimer.paused {
-                    Image(systemName: "pause.fill")
-                        .font(.system(size: 5))
-                }
-            }
-            .frame(width: 10, height: 10)
-
-            Text(focusTimer.clock)
-                .font(.system(size: 11, weight: .bold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .foregroundStyle(focusTimer.color(in: palette))
-        .padding(.leading, 6)
-        .padding(.trailing, 5)
     }
 
     private var previewContent: some View {

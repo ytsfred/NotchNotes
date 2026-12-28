@@ -9,6 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var statusContextMenu: NSMenu?
     private var appMenu: NSMenu?
+    private var appFocusSecondaryMenuItem: NSMenuItem?
+    private var appFocusPrimaryMenuItem: NSMenuItem?
+    private var statusFocusSecondaryMenuItem: NSMenuItem?
+    private var statusFocusPrimaryMenuItem: NSMenuItem?
     private var pinWindowMenuItem: NSMenuItem?
     private var launchAtLoginMenuItem: NSMenuItem?
     private var triggerMenuItems: [NSMenuItem] = []
@@ -28,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     var noteStoreOverrideForTesting: NoteStore?
+    var focusTimerOverrideForTesting: FocusTimer?
 
     private var currentLanguage: AppLanguage {
         activeSettingsStore?.language ?? .english
@@ -164,6 +169,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        let appFocusSecondary = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        let appFocusPrimary = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        configureFocusMenuItems(
+            primary: appFocusPrimary,
+            secondary: appFocusSecondary,
+            timer: activeFocusTimer,
+            strings: strings
+        )
+        menu.addItem(appFocusSecondary)
+        menu.addItem(appFocusPrimary)
+        appFocusSecondaryMenuItem = appFocusSecondary
+        appFocusPrimaryMenuItem = appFocusPrimary
+
+        menu.addItem(.separator())
+
         let quitItem = NSMenuItem(title: strings.quitNotchNotes, action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -186,6 +206,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let newItem = NSMenuItem(title: resolvedStrings.newNoteMenu, action: #selector(newNote), keyEquivalent: "n")
         newItem.target = self
         menu.addItem(newItem)
+
+        menu.addItem(.separator())
+
+        let focusSecondary = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        let focusPrimary = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        configureFocusMenuItems(
+            primary: focusPrimary,
+            secondary: focusSecondary,
+            timer: activeFocusTimer,
+            strings: resolvedStrings
+        )
+        menu.addItem(focusSecondary)
+        menu.addItem(focusPrimary)
+        statusFocusSecondaryMenuItem = focusSecondary
+        statusFocusPrimaryMenuItem = focusPrimary
 
         menu.addItem(.separator())
 
@@ -388,10 +423,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === appMenu, let pinWindowMenuItem {
-            let isDetached = panelController?.isPinned == true || panelController?.isRightEdgeDocked == true
-            pinWindowMenuItem.title = isDetached ? strings.returnToNotchMenu : strings.floatWindowMenu
+        if menu === appMenu {
+            if let pinWindowMenuItem {
+                let isDetached = panelController?.isPinned == true || panelController?.isRightEdgeDocked == true
+                pinWindowMenuItem.title = isDetached ? strings.returnToNotchMenu : strings.floatWindowMenu
+            }
+            if let primary = appFocusPrimaryMenuItem, let secondary = appFocusSecondaryMenuItem {
+                configureFocusMenuItems(
+                    primary: primary,
+                    secondary: secondary,
+                    timer: activeFocusTimer,
+                    strings: strings
+                )
+            }
             return
+        }
+        if let primary = statusFocusPrimaryMenuItem,
+           let secondary = statusFocusSecondaryMenuItem,
+           menu === statusContextMenu || menu.items.contains(where: { $0 === primary }) {
+            configureFocusMenuItems(
+                primary: primary,
+                secondary: secondary,
+                timer: activeFocusTimer,
+                strings: strings
+            )
         }
         if let launchAtLoginMenuItem,
            menu === statusContextMenu || menu.items.contains(where: { $0 === launchAtLoginMenuItem }) {
@@ -481,6 +536,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var activeNoteStore: NoteStore? {
         noteStoreOverrideForTesting ?? panelController?.noteStore
+    }
+
+    private var activeFocusTimer: FocusTimer? {
+        focusTimerOverrideForTesting ?? panelController?.focusTimer
+    }
+
+    private func configureFocusMenuItems(
+        primary: NSMenuItem,
+        secondary: NSMenuItem,
+        timer: FocusTimer?,
+        strings: AppStrings
+    ) {
+        let hotkey = FocusHotkeySpec.defaultToggle
+        if let timer, timer.active {
+            if timer.resting && !timer.finished {
+                secondary.isHidden = true
+                secondary.action = nil
+                secondary.target = nil
+
+                primary.isHidden = false
+                primary.title = strings.focusRestingMenu(timer.clock)
+                primary.action = nil
+                primary.target = nil
+                primary.isEnabled = false
+                primary.keyEquivalent = ""
+                primary.keyEquivalentModifierMask = []
+            } else if timer.resting && timer.finished {
+                secondary.isHidden = false
+                secondary.title = strings.focusAgainMenu
+                secondary.action = #selector(repeatFocusFromMenu)
+                secondary.target = self
+                secondary.isEnabled = true
+                secondary.keyEquivalent = ""
+                secondary.keyEquivalentModifierMask = []
+
+                primary.isHidden = false
+                primary.title = strings.focusEndMenu
+                primary.action = #selector(toggleFocusStartOrStopFromMenu)
+                primary.target = self
+                primary.isEnabled = true
+                primary.keyEquivalent = hotkey.keyEquivalent
+                primary.keyEquivalentModifierMask = hotkey.cocoaModifiers
+            } else {
+                secondary.isHidden = false
+                secondary.title = timer.paused
+                    ? strings.focusResumeMenu(timer.clock)
+                    : strings.focusPauseMenu(timer.clock)
+                secondary.action = #selector(toggleFocusPauseFromMenu)
+                secondary.target = self
+                secondary.isEnabled = true
+                secondary.keyEquivalent = ""
+                secondary.keyEquivalentModifierMask = []
+
+                primary.isHidden = false
+                primary.title = strings.focusEndMenu
+                primary.action = #selector(toggleFocusStartOrStopFromMenu)
+                primary.target = self
+                primary.isEnabled = true
+                primary.keyEquivalent = hotkey.keyEquivalent
+                primary.keyEquivalentModifierMask = hotkey.cocoaModifiers
+            }
+        } else {
+            secondary.isHidden = true
+            secondary.action = nil
+            secondary.target = nil
+
+            primary.isHidden = false
+            primary.title = strings.focusStartMenu
+            primary.action = #selector(toggleFocusStartOrStopFromMenu)
+            primary.target = self
+            primary.isEnabled = true
+            primary.keyEquivalent = hotkey.keyEquivalent
+            primary.keyEquivalentModifierMask = hotkey.cocoaModifiers
+        }
     }
 
     func makeEditMenu(language: AppLanguage? = nil) -> NSMenu {
@@ -657,6 +786,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func hideNotes() {
         panelController?.collapse(animated: true, returnFocus: true)
+    }
+
+    @objc func toggleFocusStartOrStopFromMenu() {
+        if let panelController {
+            panelController.toggleFocusStartOrStop()
+        } else {
+            focusTimerOverrideForTesting?.toggleStartOrStop()
+        }
+    }
+
+    @objc func toggleFocusPauseFromMenu() {
+        if let panelController {
+            panelController.toggleFocusPause()
+        } else {
+            focusTimerOverrideForTesting?.togglePause()
+        }
+    }
+
+    @objc func repeatFocusFromMenu() {
+        if let panelController {
+            panelController.repeatFocus()
+        } else {
+            focusTimerOverrideForTesting?.repeatFocus()
+        }
     }
 
     @objc func selectTriggerModeFromMenu(_ sender: NSMenuItem) {

@@ -119,7 +119,6 @@ enum NotchGeometry {
     static let dragDetachThreshold: CGFloat = 10
     static let edgeUndockPullThreshold: CGFloat = 24
     static let edgeHandleIdleSize = NSSize(width: 12, height: 76)
-    static let edgeHandleTimingSize = NSSize(width: 58, height: 30)
     static let edgeHandlePreviewSize = NSSize(width: 16, height: 92)
     static let edgeHandleHoverMargin: CGFloat = 10
     static let edgeHandleHoverWidth: CGFloat = 24

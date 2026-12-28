@@ -1192,9 +1192,9 @@ struct NotchPanelActivationTests {
         #expect(!c.edgeHandlePanelForTesting.collectionBehavior.contains(.fullScreenAuxiliary))
         #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
 
-        // Pomodoro running expands edge handle to countdown pill; stopping returns to clean hairline.
+        // Pomodoro countdown stays quietly at the top notch, leaving the right-edge note handle a clean hairline.
         c.focusTimer.start()
-        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleTimingSize)
+        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
         c.focusTimer.stop()
         #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
 

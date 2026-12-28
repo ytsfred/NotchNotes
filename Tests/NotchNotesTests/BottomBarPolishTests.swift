@@ -86,7 +86,6 @@ struct BottomBarPolishTests {
         hasManualFloatingHeight: Bool = false,
         timerActive: Bool = false,
         paused: Bool = false,
-        confirmingStop: Bool = false,
         previewHover: ToolbarPreviewHoverTarget? = nil
     ) throws -> RenderedToolbar {
         fixture.drawer.isExpanded = true
@@ -99,9 +98,6 @@ struct BottomBarPolishTests {
             fixture.drawer.focusTimer.start()
             if paused {
                 fixture.drawer.focusTimer.togglePause()
-            }
-            if confirmingStop {
-                fixture.drawer.focusTimer.requestStop()
             }
         } else {
             fixture.drawer.focusTimer.stop()
@@ -606,7 +602,7 @@ struct BottomBarPolishTests {
         ]
         for config in configs {
             for language in [AppLanguage.chinese, .english] {
-                for state in [(false, false, false), (true, false, false), (true, true, false), (true, false, true)] {
+                for state in [(false, false), (true, false), (true, true)] {
                     let fixture = try makeFixture(text: "# 窄窗测试", mode: .dark, language: language)
                     defer { fixture.cleanup() }
                     let rendered = try renderToolbar(
@@ -615,8 +611,7 @@ struct BottomBarPolishTests {
                         isPinned: config.isPinned,
                         isRightEdgeDocked: config.isEdge,
                         timerActive: state.0,
-                        paused: state.1,
-                        confirmingStop: state.2
+                        paused: state.1
                     )
                     #expect(
                         rendered.naturalFittingSize.width <= config.width,

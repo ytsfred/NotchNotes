@@ -29,7 +29,6 @@ struct FocusTimerTests {
     private func makeIsolatedEnv(
         now: @escaping () -> Date = Date.init,
         chime: @escaping () -> Void = {},
-        confirmStopTimeout: TimeInterval = FocusTimer.defaultConfirmStopTimeout,
         displays: [DisplayMetrics]? = nil
     ) throws -> IsolatedEnv {
         let suite = "NotchNotesTests.FocusTimer.\(UUID().uuidString)"
@@ -45,8 +44,7 @@ struct FocusTimerTests {
         )
         let timer = FocusTimer(
             now: now,
-            chime: chime,
-            confirmStopTimeout: confirmStopTimeout
+            chime: chime
         )
         let editor = EditorInteractionState()
         let controller = NotchPanelController(
@@ -209,38 +207,171 @@ struct FocusTimerTests {
         }
     }
 
-    // MARK: - 3. Two-Step Stop Confirmation & Auto-Recovery
+    // MARK: - 3. Entry-Independent Toggle Action, Menu Bar Entry, Global Hotkey & Notch Countdown
 
-    @Test func stopRequiresTwoClicksAndAutoRecoversAfterTimeout() async throws {
-        let timer = FocusTimer(chime: {}, confirmStopTimeout: 0.15)
-        timer.start()
-        #expect(timer.active && !timer.isConfirmingStop)
+    @Test func entryIndependentToggleStartOrStopHandlesAllStatesAndProtectsForcedRest() {
+        var now = Date(timeIntervalSince1970: 3_000)
+        let timer = FocusTimer(now: { now }, chime: {})
+        #expect(!timer.active)
 
-        // First click enters confirming state without stopping.
-        timer.requestStop()
-        #expect(timer.active && timer.isConfirmingStop)
+        // Idle -> starts 25-minute focus round.
+        timer.toggleStartOrStop()
+        #expect(timer.active && !timer.resting && !timer.paused && timer.clock == "25:00")
 
-        // Wait for auto-recovery -> returns to normal running state.
-        let deadline = ContinuousClock.now + .seconds(20)
-        while timer.isConfirmingStop && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        #expect(timer.active && !timer.isConfirmingStop)
+        // Focusing -> stops immediately.
+        timer.toggleStartOrStop()
+        #expect(!timer.active)
 
-        // Pausing cancels pending confirmation.
-        timer.requestStop()
-        #expect(timer.isConfirmingStop)
+        // Paused -> stops immediately.
+        timer.toggleStartOrStop()
+        now += 60
         timer.togglePause()
-        #expect(timer.paused && !timer.isConfirmingStop)
+        #expect(timer.active && timer.paused)
+        timer.toggleStartOrStop()
+        #expect(!timer.active)
 
-        // Two consecutive clicks while paused actually stop the timer.
-        timer.requestStop()
-        #expect(timer.active && timer.paused && timer.isConfirmingStop)
-        timer.requestStop()
-        #expect(!timer.active && !timer.isConfirmingStop)
+        // Forced 5-minute rest -> toggle is a no-op (cannot bypass forced break).
+        timer.toggleStartOrStop()
+        now += 25 * 60 + 1
+        timer.refresh()
+        #expect(timer.active && timer.resting && !timer.finished)
+        timer.toggleStartOrStop()
+        #expect(timer.active && timer.resting && !timer.finished)
 
-        // Default timeout is 3.5 seconds.
-        #expect(FocusTimer.defaultConfirmStopTimeout == 3.5)
+        // Rest finished -> toggle ends the session cleanly.
+        now += 5 * 60 + 1
+        timer.refresh()
+        #expect(timer.active && timer.resting && timer.finished)
+        timer.toggleStartOrStop()
+        #expect(!timer.active && !timer.resting && !timer.finished)
+    }
+
+    @Test func menuBarContextMenuControlsPomodoroInAllLanguagesAndSyncsLive() throws {
+        var now = Date(timeIntervalSince1970: 4_000)
+        let timer = FocusTimer(now: { now }, chime: {})
+        defer { timer.stop() }
+
+        let suite = "NotchNotesTests.FocusMenu.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettingsStore(
+            defaults: defaults,
+            launchAtLoginController: FocusTestLaunchAtLoginStub(),
+            systemAppearanceIsDark: true
+        )
+        let appDelegate = AppDelegate()
+        appDelegate.settingsStoreOverrideForTesting = settings
+        appDelegate.focusTimerOverrideForTesting = timer
+
+        let expectedStart: [(AppLanguage, String, String)] = [
+            (.chinese, "开始番茄钟（25 分钟）", "结束番茄钟"),
+            (.english, "Start Focus Timer (25 min)", "End Focus Timer"),
+            (.korean, "집중 타이머 시작 (25분)", "집중 타이머 종료")
+        ]
+
+        for (lang, startTitle, endTitle) in expectedStart {
+            timer.stop()
+            settings.language = lang
+            let menu = appDelegate.makeStatusContextMenu(language: lang)
+            let startItem = try #require(menu.items.first { $0.title == startTitle })
+            #expect(startItem.keyEquivalent == FocusHotkeySpec.defaultToggle.keyEquivalent)
+            #expect(startItem.keyEquivalentModifierMask == FocusHotkeySpec.defaultToggle.cocoaModifiers)
+            #expect(startItem.isEnabled)
+
+            // Trigger Start from menu -> timer runs 25:00.
+            NSApp.sendAction(startItem.action!, to: startItem.target, from: startItem)
+            #expect(timer.active && !timer.resting && timer.clock == "25:00")
+
+            // menuNeedsUpdate updates to Pause + End.
+            appDelegate.menuNeedsUpdate(menu)
+            #expect(startItem.title == endTitle)
+            let pauseItem = try #require(menu.items.first { !$0.isHidden && $0.action == #selector(AppDelegate.toggleFocusPauseFromMenu) })
+            #expect(pauseItem.title.contains("25:00"))
+
+            // Trigger Pause -> updates to Resume.
+            NSApp.sendAction(pauseItem.action!, to: pauseItem.target, from: pauseItem)
+            #expect(timer.paused)
+            appDelegate.menuNeedsUpdate(menu)
+            #expect(pauseItem.title == AppStrings(language: lang).focusResumeMenu("25:00"))
+
+            // Resume and advance into forced rest -> primary item becomes disabled break status.
+            NSApp.sendAction(pauseItem.action!, to: pauseItem.target, from: pauseItem)
+            now += 25 * 60 + 1
+            timer.refresh()
+            appDelegate.menuNeedsUpdate(menu)
+            #expect(!startItem.isEnabled)
+            #expect(startItem.action == nil)
+            #expect(startItem.title == AppStrings(language: lang).focusRestingMenu("05:00"))
+
+            // Finish rest -> secondary item offers "One More Round", primary offers End.
+            now += 5 * 60 + 1
+            timer.refresh()
+            appDelegate.menuNeedsUpdate(menu)
+            #expect(startItem.isEnabled && startItem.title == endTitle)
+            let repeatItem = try #require(menu.items.first { !$0.isHidden && $0.action == #selector(AppDelegate.repeatFocusFromMenu) })
+            NSApp.sendAction(repeatItem.action!, to: repeatItem.target, from: repeatItem)
+            #expect(timer.active && !timer.resting && timer.clock == "25:00")
+
+            // End from menu -> returns to idle.
+            appDelegate.menuNeedsUpdate(menu)
+            NSApp.sendAction(startItem.action!, to: startItem.target, from: startItem)
+            #expect(!timer.active)
+        }
+    }
+
+    @Test func centralizedFocusHotkeySpecAndControllerDriveToggleAction() throws {
+        let spec = FocusHotkeySpec.defaultToggle
+        #expect(spec.displaySymbol == "⌃⌥T")
+        #expect(spec.keyEquivalent == "t")
+        #expect(spec.cocoaModifiers == [.control, .option])
+
+        let env = try makeIsolatedEnv()
+        defer { env.cleanup() }
+
+        let hotkey = try #require(env.controller.focusHotkeyControllerForTesting)
+        #expect(hotkey.spec == spec)
+        #expect(!hotkey.isRegistered, "Unit tests with startsEventMonitoring=false must never register system hotkeys")
+
+        hotkey.dispatchTrigger()
+        #expect(env.controller.focusTimer.active && env.controller.focusTimer.clock == "25:00")
+        hotkey.dispatchTrigger()
+        #expect(!env.controller.focusTimer.active)
+    }
+
+    @Test func rightEdgeDockedKeepsCountdownQuietlyAtNotchAndHandleClean() throws {
+        let display = DisplayMetrics(
+            displayID: 881,
+            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1512, height: 910),
+            measuredNotchSize: NSSize(width: 185, height: 32),
+            isBuiltIn: true,
+            isMain: true
+        )
+        let env = try makeIsolatedEnv(displays: [display])
+        defer { env.cleanup() }
+        let c = env.controller
+
+        c.expand(animated: false, activate: false)
+        c.setPinned(true, animated: false)
+        c.dockFloatingWindowToRightEdge(displayID: display.displayID, verticalCenterRatio: 0.5, animated: false)
+        #expect(c.isRightEdgeDocked)
+
+        let baseHotWidth = NotchGeometry.layout(
+            screenFrame: display.frame,
+            visibleFrame: display.visibleFrame,
+            measuredNotchSize: display.measuredNotchSize,
+            sizePreference: env.settings.drawerSizePreference
+        ).notchSize.width
+
+        c.toggleFocusStartOrStop()
+        #expect(c.focusTimer.active)
+        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
+        #expect(abs(c.currentHotFrame.width - (baseHotWidth + 2 * FocusTimer.wingWidth)) <= 1.0)
+
+        c.toggleFocusStartOrStop()
+        #expect(!c.focusTimer.active)
+        #expect(c.currentEdgeHandleFrame.size == NotchGeometry.edgeHandleIdleSize)
     }
 
     // MARK: - 4. Decoupling From Notes, Directories, Todos, Panel & Legacy 🍅

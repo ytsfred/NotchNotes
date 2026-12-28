@@ -7,15 +7,12 @@ final class FocusTimer: NSObject, ObservableObject {
     static let wingWidth: CGFloat = 96
     static let focusMinutes = 25
     static let restMinutes = 5
-    static let defaultConfirmStopTimeout: TimeInterval = 3.5
     static let tomato = "🍅"
 
     private let now: () -> Date
     private let chime: () -> Void
-    private let confirmStopTimeout: TimeInterval
     private var ticker: AnyCancellable?
     private var isSystemAsleep = false
-    private var confirmResetWorkItem: DispatchWorkItem?
     private var startedAt: Date?
     private var accumulated: TimeInterval = 0
     private var duration: TimeInterval = 0
@@ -29,8 +26,6 @@ final class FocusTimer: NSObject, ObservableObject {
     @Published private(set) var seconds = 0
     /// Focus rounds finished since the timer was started.
     @Published private(set) var rounds = 0
-    /// True after the first click on the bottom-bar × button, awaiting a second confirming click.
-    @Published private(set) var isConfirmingStop = false
 
     var progress: Double {
         guard duration > 0 else { return 0 }
@@ -41,12 +36,10 @@ final class FocusTimer: NSObject, ObservableObject {
 
     init(
         now: @escaping () -> Date = Date.init,
-        chime: @escaping () -> Void = { NSSound(named: "Glass")?.play() },
-        confirmStopTimeout: TimeInterval = defaultConfirmStopTimeout
+        chime: @escaping () -> Void = { NSSound(named: "Glass")?.play() }
     ) {
         self.now = now
         self.chime = chime
-        self.confirmStopTimeout = max(0.05, confirmStopTimeout)
     }
 
     func start() {
@@ -58,8 +51,19 @@ final class FocusTimer: NSObject, ObservableObject {
         begin(rest: false)
     }
 
+    /// Entry-independent start/stop toggle shared by menu bar, App menu, and global shortcut.
+    /// Forced 5-minute rest cannot be bypassed by toggling; only holding to skip on the rest screen ends it.
+    func toggleStartOrStop() {
+        if !active {
+            start()
+        } else if resting && !finished {
+            return
+        } else {
+            stop()
+        }
+    }
+
     private func begin(rest: Bool) {
-        cancelStopConfirmation()
         resting = rest
         duration = Double((rest ? Self.restMinutes : Self.focusMinutes) * 60)
         accumulated = 0
@@ -72,7 +76,6 @@ final class FocusTimer: NSObject, ObservableObject {
     }
 
     func stop() {
-        cancelStopConfirmation()
         ticker = nil
         startedAt = nil
         accumulated = 0
@@ -85,36 +88,9 @@ final class FocusTimer: NSObject, ObservableObject {
         rounds = 0
     }
 
-    /// Two-step stop confirmation for the bottom bar: first click arms confirmation,
-    /// second click stops the timer; automatically recovers after `confirmStopTimeout`.
-    func requestStop() {
-        guard active, !resting else { return }
-        if isConfirmingStop {
-            stop()
-            return
-        }
-        isConfirmingStop = true
-        confirmResetWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [weak self] in
-            self?.isConfirmingStop = false
-            self?.confirmResetWorkItem = nil
-        }
-        confirmResetWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + confirmStopTimeout, execute: workItem)
-    }
-
-    func cancelStopConfirmation() {
-        confirmResetWorkItem?.cancel()
-        confirmResetWorkItem = nil
-        if isConfirmingStop {
-            isConfirmingStop = false
-        }
-    }
-
     /// Focus can be paused; rest cannot.
     func togglePause() {
         guard active, !resting else { return }
-        cancelStopConfirmation()
         if let startedAt {
             refresh()
             guard active, !resting else { return }
