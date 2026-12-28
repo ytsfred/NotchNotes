@@ -127,65 +127,126 @@ final class NoteStore: ObservableObject {
         return tab
     }
 
-    @discardableResult
-    func insertMigratedTabIfAbsent(id: UUID, text: String, createdAt: Date = Date()) -> Bool {
-        if tabs.contains(where: { $0.id == id }) {
-            return false
-        }
-        let tab = NoteTab(id: id, text: text, createdAt: createdAt)
-        tabs.append(tab)
-        isDirty = true
-        return true
-    }
-
-    func rollbackMigratedTab(id: UUID) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }), tabs.count > 1 else {
-            return
-        }
-        tabs.remove(at: index)
-        selectionByTabID.removeValue(forKey: id)
-        titleCache.removeValue(forKey: id)
-        if activeTabID == id {
-            activeTabID = tabs[0].id
-        }
-    }
-
-    func persistSynchronouslyAndVerify(
-        expectedTabID: UUID,
-        expectedText: String? = nil
-    ) throws {
+    /// Verifies that if `notes.json` exists on disk, it is readable and valid JSON.
+    /// Throws `StorageDirectoryError.corruptedArchive` if an unreadable archive exists,
+    /// ensuring migrations never overwrite or retire legacy data when the primary archive is damaged.
+    func ensureArchiveReadableForMigration() throws {
         pendingSave?.cancel()
         pendingSave = nil
         persistenceQueue.sync {}
         guard let archiveURL else {
             throw StorageDirectoryError.defaultDirectoryUnavailable
         }
-        let snapshot = PersistedNotes(
-            tabs: persistedTabsSnapshot(),
-            activeTabID: activeTabID,
-            savedAt: Date()
-        )
-        let archiveData = try JSONEncoder().encode(snapshot)
-        try NoteStorage.writeArchiveFileLocked(archiveData, to: archiveURL)
-        let verified = try NoteStorage.readArchiveSnapshot(at: archiveURL)
-        let matches = verified.tabs.contains { tab in
-            guard tab.id == expectedTabID else { return false }
-            if let expectedText {
-                return tab.text == expectedText
+        try NoteStorage.withExclusiveFileLock(for: archiveURL) {
+            if FileManager.default.fileExists(atPath: archiveURL.path) {
+                _ = try NoteStorage.readArchiveSnapshot(at: archiveURL)
             }
-            return true
         }
-        guard matches else {
-            throw StorageDirectoryError.migrationFailed("Migrated note verification failed at \(archiveURL.path)")
+    }
+
+    /// Unified locked migration entry:
+    /// 1. Acquires the exclusive file lock for `notes.json`.
+    /// 2. Refuses to write if `notes.json` exists on disk but is unreadable/corrupted.
+    /// 3. Re-reads the latest disk snapshot and `UserDefaults` snapshot inside the same lock so
+    ///    notes written concurrently (e.g. via offline CLI) are never overwritten.
+    /// 4. Merges the migrated tab if absent, atomically writes `notes.json`, reads back to verify,
+    ///    and syncs `UserDefaults` — all before releasing the lock.
+    /// Returns `true` if the migrated tab was newly inserted, `false` if it already existed.
+    @discardableResult
+    func mergeAndPersistMigratedTabSynchronously(
+        id: UUID,
+        text: String,
+        createdAt: Date = Date()
+    ) throws -> Bool {
+        pendingSave?.cancel()
+        pendingSave = nil
+        persistenceQueue.sync {}
+        guard let archiveURL else {
+            throw StorageDirectoryError.defaultDirectoryUnavailable
         }
-        NoteStorage.writeDefaultsSnapshot(
-            snapshot,
-            archiveData: archiveData,
-            defaults: defaults,
-            synchronize: true
-        )
+
+        let fallbackTabs = persistedTabsSnapshot()
+        let fallbackActiveID = activeTabID
+        let (committedSnapshot, didInsert): (PersistedNotes, Bool) = try NoteStorage.withExclusiveFileLock(
+            for: archiveURL
+        ) {
+            let fileManager = FileManager.default
+            let diskSnapshot: PersistedNotes?
+            if fileManager.fileExists(atPath: archiveURL.path) {
+                // Hard stop if the existing notes.json on disk is unreadable/corrupted.
+                diskSnapshot = try NoteStorage.readArchiveSnapshot(at: archiveURL)
+            } else {
+                diskSnapshot = nil
+            }
+
+            _ = defaults.synchronize()
+            let defaultsSnapshot = NoteStorage.loadDefaultsSnapshot(defaults: defaults)
+            let baseSnapshot: PersistedNotes?
+            switch (diskSnapshot, defaultsSnapshot) {
+            case let (disk?, prefs?):
+                baseSnapshot = prefs.savedAt > disk.savedAt ? prefs : disk
+            case let (disk?, nil):
+                baseSnapshot = disk
+            case let (nil, prefs?):
+                baseSnapshot = prefs
+            case (nil, nil):
+                baseSnapshot = nil
+            }
+
+            var mergedTabs = baseSnapshot?.tabs ?? fallbackTabs
+            let baseActiveID = baseSnapshot?.activeTabID ?? fallbackActiveID
+            let alreadyExists = mergedTabs.contains(where: { $0.id == id })
+            let didInsert = !alreadyExists
+            if didInsert {
+                mergedTabs.append(NoteTab(id: id, text: text, createdAt: createdAt))
+            }
+
+            let resolvedActiveID = mergedTabs.contains(where: { $0.id == baseActiveID })
+                ? baseActiveID
+                : (mergedTabs.first?.id ?? id)
+            let nextSavedAt = max(
+                Date(),
+                (baseSnapshot?.savedAt ?? .distantPast).addingTimeInterval(0.001)
+            )
+            let nextSnapshot = PersistedNotes(
+                tabs: mergedTabs,
+                activeTabID: resolvedActiveID,
+                savedAt: nextSavedAt
+            )
+
+            // Always ensure disk contains the merged snapshot and passes read-back verification.
+            let diskAlreadyHasTab = diskSnapshot?.tabs.contains(where: { $0.id == id }) == true
+            if didInsert || !diskAlreadyHasTab {
+                let archiveData = try JSONEncoder().encode(nextSnapshot)
+                try archiveData.write(to: archiveURL, options: .atomic)
+                let verified = try NoteStorage.readArchiveSnapshot(at: archiveURL)
+                let verifiedIDs = Set(verified.tabs.map(\.id))
+                let expectedIDs = Set(mergedTabs.map(\.id))
+                let matchesMigrated = verified.tabs.contains { tab in
+                    guard tab.id == id else { return false }
+                    return didInsert ? tab.text == text : true
+                }
+                guard verifiedIDs == expectedIDs, matchesMigrated else {
+                    throw StorageDirectoryError.migrationFailed("Migrated note verification failed at \(archiveURL.path)")
+                }
+                NoteStorage.writeDefaultsSnapshot(
+                    nextSnapshot,
+                    archiveData: archiveData,
+                    defaults: defaults,
+                    synchronize: true
+                )
+            }
+
+            return (nextSnapshot, didInsert)
+        }
+
+        tabs = committedSnapshot.tabs
+        activeTabID = committedSnapshot.activeTabID
+        seedSelections(from: committedSnapshot.tabs)
+        titleCache.removeAll(keepingCapacity: true)
         isDirty = false
         hasPendingSelectionChanges = false
+        return didInsert
     }
 
     func removeActiveTab() {

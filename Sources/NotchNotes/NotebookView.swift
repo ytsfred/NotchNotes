@@ -69,11 +69,11 @@ enum WarmInkEditorConfigCache {
                 lineHeightExtraSpacing: 0
             ),
             overscroll: OverscrollPolicy(
-                percent: 0.25,
-                maxPoints: 56,
-                minPoints: 56,
-                activationStartFraction: 0.95,
-                activationRangeFraction: 0.05
+                percent: 0.28,
+                maxPoints: 84,
+                minPoints: 76,
+                activationStartFraction: 0.78,
+                activationRangeFraction: 0.12
             ),
             dragSelection: DragSelectionPolicy(movementThreshold: 8, edgeTriggerDistance: 8, scrollStepPerTick: 4, ticksPerSecond: 30),
             scrollers: .vertical,
@@ -658,8 +658,217 @@ extension EnvironmentValues {
 }
 
 enum BottomBarRevealMetrics {
-    static let hoverZoneHeight: CGFloat = 40
+    /// Narrow bottom edge strip that starts the dwell timer when the bar is hidden,
+    /// avoiding accidental triggers while clicking text near the bottom.
+    static let entryZoneHeight: CGFloat = 24
+    /// Full height kept active while the bar is already visible.
+    static let keepOpenZoneHeight: CGFloat = 38
+    static let hoverZoneHeight: CGFloat = keepOpenZoneHeight
+    /// Brief dwell before fading in so quick moves down to click/select bottom lines never get hijacked.
+    static let showDelaySeconds: TimeInterval = 0.28
     static let hideDelaySeconds: TimeInterval = 0.14
+    /// Suppress reveal while actively typing or scrolling so the bar never covers active input.
+    static let typingSuppressSeconds: TimeInterval = 1.2
+    static let scrollSuppressSeconds: TimeInterval = 0.45
+}
+
+/// Coordinates bottom-bar hover dwell, drag/scroll/typing suppression, and menu keep-open state.
+@MainActor
+final class BottomBarRevealGate: ObservableObject {
+    @Published private(set) var isVisible = false
+
+    private let now: () -> TimeInterval
+    private let usesScheduledTimers: Bool
+    private var isPointerInEntryZone = false
+    private var isPointerInKeepOpenZone = false
+    private var isMenuTracking = false
+    private var hasMarkedText = false
+    private var suppressedUntil: TimeInterval = -.infinity
+    private var dwellDeadline: TimeInterval?
+    private var hideDeadline: TimeInterval?
+    private var showWorkItem: DispatchWorkItem?
+    private var hideWorkItem: DispatchWorkItem?
+
+    init(
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        usesScheduledTimers: Bool = true
+    ) {
+        self.now = now
+        self.usesScheduledTimers = usesScheduledTimers
+    }
+
+    func handlePointerEnteredOrMoved(
+        inEntryZone: Bool,
+        inKeepOpenZone: Bool,
+        isPrimaryMouseDown: Bool
+    ) {
+        isPointerInEntryZone = inEntryZone
+        isPointerInKeepOpenZone = inKeepOpenZone
+
+        if isPrimaryMouseDown {
+            cancelShow()
+            if !isMenuTracking {
+                hideImmediately()
+            }
+            return
+        }
+
+        if isVisible {
+            if inKeepOpenZone || isMenuTracking {
+                cancelHide()
+            } else {
+                scheduleHide()
+            }
+            return
+        }
+
+        if inEntryZone && !hasMarkedText && now() >= suppressedUntil {
+            scheduleShowIfNeeded()
+        } else if !inEntryZone {
+            cancelShow()
+        }
+    }
+
+    func handlePointerExited() {
+        isPointerInEntryZone = false
+        isPointerInKeepOpenZone = false
+        cancelShow()
+        if isVisible && !isMenuTracking {
+            scheduleHide()
+        }
+    }
+
+    func handlePrimaryMouseDownInEditor() {
+        cancelShow()
+        if !isMenuTracking {
+            hideImmediately()
+        }
+    }
+
+    func recordUserTyping(hasMarkedText: Bool) {
+        self.hasMarkedText = hasMarkedText
+        suppressedUntil = max(suppressedUntil, now() + BottomBarRevealMetrics.typingSuppressSeconds)
+        cancelShow()
+        if !isMenuTracking {
+            hideImmediately()
+        }
+    }
+
+    func recordUserScrolling() {
+        suppressedUntil = max(suppressedUntil, now() + BottomBarRevealMetrics.scrollSuppressSeconds)
+        cancelShow()
+        if !isMenuTracking {
+            hideImmediately()
+        }
+    }
+
+    func setMenuTracking(_ tracking: Bool) {
+        if tracking {
+            if isVisible {
+                isMenuTracking = true
+                cancelHide()
+            }
+        } else if isMenuTracking {
+            isMenuTracking = false
+            if !isPointerInKeepOpenZone {
+                scheduleHide()
+            }
+        }
+    }
+
+    func reset() {
+        isPointerInEntryZone = false
+        isPointerInKeepOpenZone = false
+        isMenuTracking = false
+        hasMarkedText = false
+        suppressedUntil = -.infinity
+        cancelShow()
+        cancelHide()
+        if isVisible {
+            isVisible = false
+        }
+    }
+
+    /// Deterministic timer evaluation for unit tests using a simulated clock.
+    func evaluateTimersForTesting() {
+        let current = now()
+        if let deadline = dwellDeadline, current >= deadline {
+            dwellDeadline = nil
+            completeDwellReveal()
+        }
+        if let deadline = hideDeadline, current >= deadline {
+            hideDeadline = nil
+            completeDelayedHide()
+        }
+    }
+
+    private func scheduleShowIfNeeded() {
+        guard !isVisible, dwellDeadline == nil else { return }
+        let delay = BottomBarRevealMetrics.showDelaySeconds
+        dwellDeadline = now() + delay
+        guard usesScheduledTimers else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.showWorkItem = nil
+            self.dwellDeadline = nil
+            self.completeDwellReveal()
+        }
+        showWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func completeDwellReveal() {
+        guard isPointerInEntryZone,
+              !hasMarkedText,
+              now() >= suppressedUntil else {
+            return
+        }
+        cancelHide()
+        if !isVisible {
+            isVisible = true
+        }
+    }
+
+    private func scheduleHide() {
+        guard isVisible, !isMenuTracking, hideDeadline == nil else { return }
+        let delay = BottomBarRevealMetrics.hideDelaySeconds
+        hideDeadline = now() + delay
+        guard usesScheduledTimers else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.hideWorkItem = nil
+            self.hideDeadline = nil
+            self.completeDelayedHide()
+        }
+        hideWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func completeDelayedHide() {
+        guard !isPointerInKeepOpenZone, !isMenuTracking else { return }
+        if isVisible {
+            isVisible = false
+        }
+    }
+
+    private func hideImmediately() {
+        cancelHide()
+        if isVisible {
+            isVisible = false
+        }
+    }
+
+    private func cancelShow() {
+        showWorkItem?.cancel()
+        showWorkItem = nil
+        dwellDeadline = nil
+    }
+
+    private func cancelHide() {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+        hideDeadline = nil
+    }
 }
 
 /// Unified optical sizing, stroke weight, and hover styling for right-side bottom-bar icons.
@@ -923,21 +1132,22 @@ private struct SettingsMenu: View, Equatable {
 }
 
 /// Pass-through hover sensor pinned along the bottom reveal zone.
-/// Uses `NSTrackingArea` so clicks and text selection pass directly through to the editor or toolbar.
+/// Uses `NSTrackingArea` + window-scoped local monitors so clicks, drag-selections, typing,
+/// and scroll wheel gestures pass through unobstructed and immediately suppress the bottom bar.
 private struct BottomBarHoverSensor: NSViewRepresentable {
     let isEnabled: Bool
-    let onHoverChanged: (Bool) -> Void
+    let gate: BottomBarRevealGate
 
     func makeNSView(context: Context) -> TrackingNSView {
         let view = TrackingNSView()
         view.isEnabled = isEnabled
-        view.onHoverChanged = onHoverChanged
+        view.gate = gate
         return view
     }
 
     func updateNSView(_ nsView: TrackingNSView, context: Context) {
         nsView.isEnabled = isEnabled
-        nsView.onHoverChanged = onHoverChanged
+        nsView.gate = gate
         if !isEnabled {
             nsView.resetHoverState()
         }
@@ -945,10 +1155,9 @@ private struct BottomBarHoverSensor: NSViewRepresentable {
 
     final class TrackingNSView: NSView {
         var isEnabled: Bool = true
-        var onHoverChanged: ((Bool) -> Void)?
+        weak var gate: BottomBarRevealGate?
         private var trackingArea: NSTrackingArea?
-        private var isPointerInside = false
-        private var pendingHideWorkItem: DispatchWorkItem?
+        private var localEventMonitor: Any?
 
         override func hitTest(_ point: NSPoint) -> NSView? {
             nil
@@ -970,70 +1179,87 @@ private struct BottomBarHoverSensor: NSViewRepresentable {
         }
 
         override func mouseEntered(with event: NSEvent) {
-            guard isEnabled else { return }
-            cancelPendingHide()
-            setPointerInside(true)
+            handlePointer(locationInWindow: event.locationInWindow)
         }
 
         override func mouseMoved(with event: NSEvent) {
-            guard isEnabled else { return }
-            let local = convert(event.locationInWindow, from: nil)
-            if bounds.contains(local) {
-                cancelPendingHide()
-                setPointerInside(true)
-            }
+            handlePointer(locationInWindow: event.locationInWindow)
         }
 
         override func mouseExited(with event: NSEvent) {
-            scheduleHide()
+            gate?.handlePointerExited()
         }
 
-        func refreshPointerContainment() {
-            guard isEnabled, let window else {
-                resetHoverState()
-                return
-            }
-            let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            if bounds.contains(local) {
-                cancelPendingHide()
-                setPointerInside(true)
-            } else {
-                cancelPendingHide()
-                setPointerInside(false)
-            }
+        private func handlePointer(locationInWindow: NSPoint) {
+            guard isEnabled, let gate else { return }
+            let local = convert(locationInWindow, from: nil)
+            let inKeepOpen = bounds.contains(local)
+            let inEntry = inKeepOpen && local.y <= BottomBarRevealMetrics.entryZoneHeight
+            let isPrimaryDown = (NSEvent.pressedMouseButtons & 1) != 0
+            gate.handlePointerEnteredOrMoved(
+                inEntryZone: inEntry,
+                inKeepOpenZone: inKeepOpen,
+                isPrimaryMouseDown: isPrimaryDown
+            )
         }
 
         func resetHoverState() {
-            cancelPendingHide()
-            setPointerInside(false)
+            gate?.reset()
         }
 
-        private func scheduleHide() {
-            cancelPendingHide()
-            let item = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.pendingHideWorkItem = nil
-                self.setPointerInside(false)
-            }
-            pendingHideWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + BottomBarRevealMetrics.hideDelaySeconds, execute: item)
-        }
-
-        private func cancelPendingHide() {
-            pendingHideWorkItem?.cancel()
-            pendingHideWorkItem = nil
-        }
-
-        private func setPointerInside(_ inside: Bool) {
-            guard isPointerInside != inside else { return }
-            isPointerInside = inside
-            onHoverChanged?(inside)
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            installLocalMonitorIfNeeded()
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             super.viewWillMove(toWindow: newWindow)
             if newWindow == nil {
+                removeLocalMonitor()
                 resetHoverState()
+            }
+        }
+
+        private func installLocalMonitorIfNeeded() {
+            guard window != nil, localEventMonitor == nil else { return }
+            localEventMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.scrollWheel, .keyDown, .leftMouseDown]
+            ) { [weak self] event in
+                guard let self,
+                      self.isEnabled,
+                      let window = self.window,
+                      event.window === window,
+                      let gate = self.gate else {
+                    return event
+                }
+                switch event.type {
+                case .scrollWheel:
+                    if abs(event.scrollingDeltaY) > 0.1 || abs(event.scrollingDeltaX) > 0.1 {
+                        gate.recordUserScrolling()
+                    }
+                case .keyDown:
+                    let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                    if !flags.contains(.command) && !flags.contains(.control) {
+                        gate.recordUserTyping(hasMarkedText: false)
+                    }
+                case .leftMouseDown:
+                    let local = self.convert(event.locationInWindow, from: nil)
+                    // If the bar is hidden OR the click lands outside the visible bar strip,
+                    // treat it as an editor click/drag-select start and suppress bar reveal.
+                    if !gate.isVisible || !self.bounds.contains(local) {
+                        gate.handlePrimaryMouseDownInEditor()
+                    }
+                default:
+                    break
+                }
+                return event
+            }
+        }
+
+        private func removeLocalMonitor() {
+            if let monitor = localEventMonitor {
+                NSEvent.removeMonitor(monitor)
+                localEventMonitor = nil
             }
         }
     }
@@ -1057,8 +1283,7 @@ struct MarkdownEditorPanel: View {
     @Environment(\.notchPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.bottomBarPreviewVisible) private var previewVisible
-    @State private var isBottomZoneHovered = false
-    @State private var isMenuTracking = false
+    @StateObject private var revealGate = BottomBarRevealGate()
 
     private var isBottomBarVisible: Bool {
         if let previewVisible {
@@ -1067,7 +1292,7 @@ struct MarkdownEditorPanel: View {
         if NSWorkspace.shared.isVoiceOverEnabled {
             return true
         }
-        return drawerState.isExpanded && (isBottomZoneHovered || isMenuTracking)
+        return drawerState.isExpanded && revealGate.isVisible
     }
 
     var body: some View {
@@ -1110,31 +1335,28 @@ struct MarkdownEditorPanel: View {
 
             BottomBarHoverSensor(
                 isEnabled: drawerState.isExpanded && previewVisible == nil,
-                onHoverChanged: { inside in
-                    if isBottomZoneHovered != inside {
-                        isBottomZoneHovered = inside
-                    }
-                }
+                gate: revealGate
             )
-            .frame(width: size.width, height: BottomBarRevealMetrics.hoverZoneHeight)
+            .frame(width: size.width, height: BottomBarRevealMetrics.keepOpenZoneHeight)
             .zIndex(7)
         }
         .frame(width: size.width, height: size.height, alignment: .bottom)
         .onChange(of: drawerState.isExpanded) { _, isExpanded in
             if !isExpanded {
-                isBottomZoneHovered = false
-                isMenuTracking = false
+                revealGate.reset()
             }
+        }
+        .onChange(of: store.text) { _, _ in
+            revealGate.recordUserTyping(hasMarkedText: editorInteractionState.hasMarkedText())
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in
+            revealGate.recordUserScrolling()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
-            if isBottomZoneHovered {
-                isMenuTracking = true
-            }
+            revealGate.setMenuTracking(true)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
-            if isMenuTracking {
-                isMenuTracking = false
-            }
+            revealGate.setMenuTracking(false)
         }
     }
 

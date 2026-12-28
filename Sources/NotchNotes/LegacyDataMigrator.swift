@@ -1,6 +1,8 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
+import MarkdownEngine
 import NotchNotesCore
 
 enum LegacyMigrationOutcome: Equatable, Sendable {
@@ -45,6 +47,7 @@ private struct LegacyPinnedPaper: Codable, Equatable, Sendable {
     var id: UUID
     var markdown: String
     var createdAt: Date?
+    var imageFiles: [String: String]?
 }
 
 private struct LegacyPersistedPinnedPapers: Codable, Equatable, Sendable {
@@ -65,11 +68,12 @@ enum LegacyDataMigrator {
     static let pinnedPapersArchiveFileName = "pinned-papers.json"
 
     typealias FileMover = (_ source: URL, _ destination: URL) throws -> Void
-    typealias PersistAndVerifyHandler = (
+    typealias PersistMigratedTabHandler = (
         _ store: NoteStore,
         _ tabID: UUID,
-        _ expectedText: String?
-    ) throws -> Void
+        _ text: String,
+        _ createdAt: Date
+    ) throws -> Bool
 
     struct BatchOutcome: Equatable, Sendable {
         let goal: LegacyMigrationOutcome
@@ -80,7 +84,8 @@ enum LegacyDataMigrator {
     static func migrateAllIfNeeded(
         in directoryURL: URL?,
         into store: NoteStore,
-        language: AppLanguage = .chinese
+        language: AppLanguage = .chinese,
+        imageStore: LocalImageStore? = nil
     ) -> BatchOutcome {
         guard let directoryURL else {
             return BatchOutcome(goal: .notNeeded, pinnedPapers: .notNeeded)
@@ -93,7 +98,8 @@ enum LegacyDataMigrator {
         let pinnedOutcome = migrateLegacyPinnedPapersIfNeeded(
             in: directoryURL,
             into: store,
-            language: language
+            language: language,
+            imageStore: imageStore
         )
         return BatchOutcome(goal: goalOutcome, pinnedPapers: pinnedOutcome)
     }
@@ -103,11 +109,13 @@ enum LegacyDataMigrator {
         in directoryURL: URL,
         into store: NoteStore,
         language: AppLanguage = .chinese,
+        imageStore: LocalImageStore? = nil,
         nowProvider: () -> Date = Date.init,
-        persistAndVerify: PersistAndVerifyHandler = { store, tabID, expectedText in
-            try store.persistSynchronouslyAndVerify(
-                expectedTabID: tabID,
-                expectedText: expectedText
+        persistMigratedTab: PersistMigratedTabHandler = { store, tabID, text, createdAt in
+            try store.mergeAndPersistMigratedTabSynchronously(
+                id: tabID,
+                text: text,
+                createdAt: createdAt
             )
         },
         fileMover: FileMover = { source, destination in
@@ -141,6 +149,7 @@ enum LegacyDataMigrator {
 
         if nonEmptyPapers.isEmpty {
             do {
+                try store.ensureArchiveReadableForMigration()
                 let backupURL = try retireFileToBackup(
                     sourceURL,
                     in: directoryURL,
@@ -153,27 +162,41 @@ enum LegacyDataMigrator {
             }
         }
 
+        do {
+            try store.ensureArchiveReadableForMigration()
+        } catch {
+            return .failed("Primary notes archive is unreadable: \(error.localizedDescription)")
+        }
+
+        let targetImageStore = imageStore ?? LocalImageStore(baseDirectoryURL: directoryURL)
+        let preparedBodies: [String]
+        do {
+            preparedBodies = try nonEmptyPapers.map { paper in
+                try migratePinnedPaperImages(
+                    for: paper,
+                    in: directoryURL,
+                    imageStore: targetImageStore
+                )
+            }
+        } catch {
+            return .failed("Failed to migrate pinned paper images: \(error.localizedDescription)")
+        }
+
         let tabID = deterministicPinnedPapersMigrationID(papers: nonEmptyPapers)
         let markdown = formatMigratedPinnedPapersMarkdown(
-            papers: nonEmptyPapers,
+            bodies: preparedBodies,
             language: language
         )
         let createdAt = nonEmptyPapers.compactMap(\.createdAt).max() ?? nowProvider()
 
-        let didInsert = store.insertMigratedTabIfAbsent(
-            id: tabID,
-            text: markdown,
-            createdAt: createdAt
-        )
-
+        let didInsert: Bool
         do {
-            try persistAndVerify(store, tabID, didInsert ? markdown : nil)
+            didInsert = try persistMigratedTab(store, tabID, markdown, createdAt)
         } catch {
-            if didInsert {
-                store.rollbackMigratedTab(id: tabID)
-            }
             return .failed("Failed to persist migrated pinned papers: \(error.localizedDescription)")
         }
+
+        targetImageStore.reloadFromDisk()
 
         do {
             let backupURL = try retireFileToBackup(
@@ -190,8 +213,190 @@ enum LegacyDataMigrator {
         }
     }
 
+    private static let obsidianImageRegex = try! NSRegularExpression(pattern: #"!\[\[([^\]\r\n]+)\]\]"#)
+    private static let markdownImageRegex = try! NSRegularExpression(pattern: #"!\[([^\]\r\n]*)\]\(([^\)\r\n]+)\)"#)
+
+    /// Copies every snapshot image declared in a legacy pinned paper into `Images/` so the
+    /// migrated ordinary note resolves and renders every image via `LocalImageStore`.
+    /// Never modifies or deletes `PinnedPapers/Images/<paperID>/`.
+    /// Throws if any snapshot image is missing, unreadable, or fails verification in `LocalImageStore`.
+    private static func migratePinnedPaperImages(
+        for paper: LegacyPinnedPaper,
+        in directoryURL: URL,
+        imageStore: LocalImageStore
+    ) throws -> String {
+        let trimmedMarkdown = paper.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        let imageFiles = paper.imageFiles ?? [:]
+        guard !imageFiles.isEmpty else {
+            return trimmedMarkdown
+        }
+
+        let snapshotsDir = directoryURL
+            .appendingPathComponent("PinnedPapers", isDirectory: true)
+            .appendingPathComponent("Images", isDirectory: true)
+            .appendingPathComponent(paper.id.uuidString, isDirectory: true)
+        let hasTypedKeys = imageFiles.keys.contains(where: {
+            $0.hasPrefix("id:") || $0.hasPrefix("path:") || $0.hasPrefix("embed:")
+        })
+
+        func resolveSnapshotFilename(typedKey: String, legacyKey: String) -> String? {
+            if let typed = imageFiles[typedKey] {
+                return typed
+            }
+            if !hasTypedKeys, let legacy = imageFiles[legacyKey] {
+                return legacy
+            }
+            return nil
+        }
+
+        struct Replacement {
+            let range: NSRange
+            let text: String
+        }
+
+        let nsText = trimmedMarkdown as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+        var obsidianRanges: [NSRange] = []
+        var replacements: [Replacement] = []
+        var handledKeys = Set<String>()
+
+        // 1. Obsidian embeds: ![[name|optional-UUID|optional-width]]
+        for match in obsidianImageRegex.matches(in: trimmedMarkdown, options: [], range: fullRange) {
+            let matchRange = match.range(at: 0)
+            obsidianRanges.append(matchRange)
+            let rawInner = nsText.substring(with: match.range(at: 1))
+            let parts = rawInner
+                .split(separator: "|", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let displayName = (parts.first?.isEmpty == false) ? parts[0] : "image"
+            var parsedUUIDString: String?
+            var parsedWidthToken: String?
+            for part in parts.dropFirst() where !part.isEmpty {
+                if parsedUUIDString == nil, UUID(uuidString: part) != nil {
+                    parsedUUIDString = part
+                } else if parsedWidthToken == nil, let value = Double(part), value > 0 {
+                    parsedWidthToken = part
+                }
+            }
+
+            let typedKey = parsedUUIDString.map { "id:\($0)" } ?? "embed:\(displayName)"
+            let legacyKey = parsedUUIDString ?? displayName
+            guard let snapshotFilename = resolveSnapshotFilename(typedKey: typedKey, legacyKey: legacyKey) else {
+                continue
+            }
+            handledKeys.insert(typedKey)
+            handledKeys.insert(legacyKey)
+
+            let resolvedID: String
+            if let existingID = parsedUUIDString {
+                resolvedID = existingID
+            } else {
+                resolvedID = deterministicUUID(
+                    namespace: "NotchNotes.LegacyPinnedPaperImage.v1",
+                    payload: "\(paper.id.uuidString)|\(typedKey)|\(snapshotFilename)"
+                ).uuidString
+            }
+
+            let request = EmbeddedImageRequest(name: displayName, id: resolvedID, requestedWidth: nil)
+            if imageStore.image(for: request) == nil {
+                let snapshotURL = snapshotsDir.appendingPathComponent(snapshotFilename)
+                try imageStore.importImageFilePreservingID(
+                    from: snapshotURL,
+                    assetID: resolvedID,
+                    displayName: displayName
+                )
+            }
+            guard imageStore.image(for: request) != nil else {
+                throw StorageDirectoryError.migrationFailed("Migrated image \(resolvedID) could not be read back")
+            }
+
+            if parsedUUIDString == nil {
+                var embedParts = [displayName, resolvedID]
+                if let width = parsedWidthToken {
+                    embedParts.append(width)
+                }
+                replacements.append(Replacement(range: matchRange, text: "![[\(embedParts.joined(separator: "|"))]]"))
+            }
+        }
+
+        // 2. Standard Markdown images: ![alt](path) -> rewrite to ![[name|deterministicUUID]]
+        for match in markdownImageRegex.matches(in: trimmedMarkdown, options: [], range: fullRange) {
+            let matchRange = match.range(at: 0)
+            if obsidianRanges.contains(where: { NSIntersectionRange($0, matchRange).length > 0 }) {
+                continue
+            }
+            let alt = nsText.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let path = nsText.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let typedKey = "path:\(path)"
+            guard let snapshotFilename = resolveSnapshotFilename(typedKey: typedKey, legacyKey: path) else {
+                continue
+            }
+            handledKeys.insert(typedKey)
+            handledKeys.insert(path)
+
+            let fallbackName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            let displayName = alt.isEmpty ? (fallbackName.isEmpty ? "image" : fallbackName) : alt
+            let resolvedID = deterministicUUID(
+                namespace: "NotchNotes.LegacyPinnedPaperImage.v1",
+                payload: "\(paper.id.uuidString)|\(typedKey)|\(snapshotFilename)"
+            ).uuidString
+
+            let request = EmbeddedImageRequest(name: displayName, id: resolvedID, requestedWidth: nil)
+            if imageStore.image(for: request) == nil {
+                let snapshotURL = snapshotsDir.appendingPathComponent(snapshotFilename)
+                try imageStore.importImageFilePreservingID(
+                    from: snapshotURL,
+                    assetID: resolvedID,
+                    displayName: displayName
+                )
+            }
+            guard imageStore.image(for: request) != nil else {
+                throw StorageDirectoryError.migrationFailed("Migrated image \(resolvedID) could not be read back")
+            }
+
+            replacements.append(Replacement(range: matchRange, text: "![[\(displayName)|\(resolvedID)]]"))
+        }
+
+        // 3. Any remaining declared `id:` snapshot entry not directly rewritten above must also be ready.
+        for (key, snapshotFilename) in imageFiles.sorted(by: { $0.key < $1.key }) where !handledKeys.contains(key) {
+            let assetID: String
+            let displayName: String
+            if key.hasPrefix("id:") {
+                assetID = String(key.dropFirst(3))
+                displayName = URL(fileURLWithPath: snapshotFilename).deletingPathExtension().lastPathComponent
+            } else if UUID(uuidString: key) != nil {
+                assetID = key
+                displayName = URL(fileURLWithPath: snapshotFilename).deletingPathExtension().lastPathComponent
+            } else {
+                continue
+            }
+            let request = EmbeddedImageRequest(name: displayName, id: assetID, requestedWidth: nil)
+            if imageStore.image(for: request) == nil {
+                let snapshotURL = snapshotsDir.appendingPathComponent(snapshotFilename)
+                try imageStore.importImageFilePreservingID(
+                    from: snapshotURL,
+                    assetID: assetID,
+                    displayName: displayName
+                )
+            }
+            guard imageStore.image(for: request) != nil else {
+                throw StorageDirectoryError.migrationFailed("Migrated image \(assetID) could not be read back")
+            }
+        }
+
+        guard !replacements.isEmpty else {
+            return trimmedMarkdown
+        }
+
+        let mutable = NSMutableString(string: trimmedMarkdown)
+        for item in replacements.sorted(by: { $0.range.location > $1.range.location }) {
+            mutable.replaceCharacters(in: item.range, with: item.text)
+        }
+        return mutable as String
+    }
+
     private static func formatMigratedPinnedPapersMarkdown(
-        papers: [LegacyPinnedPaper],
+        bodies: [String],
         language: AppLanguage
     ) -> String {
         let heading: String
@@ -204,9 +409,6 @@ enum LegacyDataMigrator {
             heading = "# 기존 고정 메모"
         }
 
-        let bodies = papers.map {
-            $0.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
         return heading + "\n\n" + bodies.joined(separator: "\n\n---\n\n")
     }
 
@@ -227,10 +429,11 @@ enum LegacyDataMigrator {
         into store: NoteStore,
         language: AppLanguage = .chinese,
         nowProvider: () -> Date = Date.init,
-        persistAndVerify: PersistAndVerifyHandler = { store, tabID, expectedText in
-            try store.persistSynchronouslyAndVerify(
-                expectedTabID: tabID,
-                expectedText: expectedText
+        persistMigratedTab: PersistMigratedTabHandler = { store, tabID, text, createdAt in
+            try store.mergeAndPersistMigratedTabSynchronously(
+                id: tabID,
+                text: text,
+                createdAt: createdAt
             )
         },
         fileMover: FileMover = { source, destination in
@@ -268,6 +471,7 @@ enum LegacyDataMigrator {
 
         if normalizedGoal.isEmpty && undone.isEmpty && done.isEmpty {
             do {
+                try store.ensureArchiveReadableForMigration()
                 let backupURL = try retireFileToBackup(
                     sourceURL,
                     in: directoryURL,
@@ -288,18 +492,10 @@ enum LegacyDataMigrator {
             language: language
         )
 
-        let didInsert = store.insertMigratedTabIfAbsent(
-            id: tabID,
-            text: markdown,
-            createdAt: state.updatedAt
-        )
-
+        let didInsert: Bool
         do {
-            try persistAndVerify(store, tabID, didInsert ? markdown : nil)
+            didInsert = try persistMigratedTab(store, tabID, markdown, state.updatedAt)
         } catch {
-            if didInsert {
-                store.rollbackMigratedTab(id: tabID)
-            }
             return .failed("Failed to persist migrated to-dos: \(error.localizedDescription)")
         }
 

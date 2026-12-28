@@ -33,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     var noteStoreOverrideForTesting: NoteStore?
     var focusTimerOverrideForTesting: FocusTimer?
+    var panelControllerOverrideForTesting: NotchPanelController?
+    var isFocusHotkeyAvailableOverrideForTesting: Bool?
 
     private var currentLanguage: AppLanguage {
         activeSettingsStore?.language ?? .english
@@ -538,8 +540,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         noteStoreOverrideForTesting ?? panelController?.noteStore
     }
 
+    private var activePanelController: NotchPanelController? {
+        panelControllerOverrideForTesting ?? panelController
+    }
+
     private var activeFocusTimer: FocusTimer? {
-        focusTimerOverrideForTesting ?? panelController?.focusTimer
+        focusTimerOverrideForTesting ?? activePanelController?.focusTimer
+    }
+
+    private var isFocusHotkeyAvailable: Bool {
+        if let override = isFocusHotkeyAvailableOverrideForTesting {
+            return override
+        }
+        if let controller = activePanelController {
+            return controller.isFocusHotkeyAvailable
+        }
+        return true
     }
 
     private func configureFocusMenuItems(
@@ -549,6 +565,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         strings: AppStrings
     ) {
         let hotkey = FocusHotkeySpec.defaultToggle
+        let showHotkey = isFocusHotkeyAvailable
+        let primaryKeyEquivalent = showHotkey ? hotkey.keyEquivalent : ""
+        let primaryModifiers: NSEvent.ModifierFlags = showHotkey ? hotkey.cocoaModifiers : []
         if let timer, timer.active {
             if timer.resting && !timer.finished {
                 secondary.isHidden = true
@@ -576,8 +595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 primary.action = #selector(toggleFocusStartOrStopFromMenu)
                 primary.target = self
                 primary.isEnabled = true
-                primary.keyEquivalent = hotkey.keyEquivalent
-                primary.keyEquivalentModifierMask = hotkey.cocoaModifiers
+                primary.keyEquivalent = primaryKeyEquivalent
+                primary.keyEquivalentModifierMask = primaryModifiers
             } else {
                 secondary.isHidden = false
                 secondary.title = timer.paused
@@ -594,8 +613,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 primary.action = #selector(toggleFocusStartOrStopFromMenu)
                 primary.target = self
                 primary.isEnabled = true
-                primary.keyEquivalent = hotkey.keyEquivalent
-                primary.keyEquivalentModifierMask = hotkey.cocoaModifiers
+                primary.keyEquivalent = primaryKeyEquivalent
+                primary.keyEquivalentModifierMask = primaryModifiers
             }
         } else {
             secondary.isHidden = true
@@ -607,8 +626,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             primary.action = #selector(toggleFocusStartOrStopFromMenu)
             primary.target = self
             primary.isEnabled = true
-            primary.keyEquivalent = hotkey.keyEquivalent
-            primary.keyEquivalentModifierMask = hotkey.cocoaModifiers
+            primary.keyEquivalent = primaryKeyEquivalent
+            primary.keyEquivalentModifierMask = primaryModifiers
         }
     }
 
@@ -789,24 +808,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func toggleFocusStartOrStopFromMenu() {
-        if let panelController {
-            panelController.toggleFocusStartOrStop()
+        if let controller = activePanelController {
+            controller.toggleFocusStartOrStop()
         } else {
             focusTimerOverrideForTesting?.toggleStartOrStop()
         }
     }
 
     @objc func toggleFocusPauseFromMenu() {
-        if let panelController {
-            panelController.toggleFocusPause()
+        if let controller = activePanelController {
+            controller.toggleFocusPause()
         } else {
             focusTimerOverrideForTesting?.togglePause()
         }
     }
 
     @objc func repeatFocusFromMenu() {
-        if let panelController {
-            panelController.repeatFocus()
+        if let controller = activePanelController {
+            controller.repeatFocus()
         } else {
             focusTimerOverrideForTesting?.repeatFocus()
         }

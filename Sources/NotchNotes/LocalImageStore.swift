@@ -165,6 +165,86 @@ final class LocalImageStore: EmbeddedImageFileProvider, @unchecked Sendable {
         return version
     }
 
+    func reloadFromDisk() {
+        lock.lock()
+        let activeManifest = manifestURL
+        let fallbackDir = fallbackDirectoryURL
+        let activeDir = directoryURL
+        let loaded = Self.loadRecords(from: activeManifest)
+        records = loaded
+        if fallbackDir != activeDir {
+            fallbackRecords = Self.loadRecords(from: fallbackDir.appendingPathComponent("manifest.json"))
+        } else {
+            fallbackRecords = [:]
+        }
+        version += 1
+        lock.unlock()
+    }
+
+    /// Imports an existing image file into `Images/<assetID>.png` without modifying or deleting the source file,
+    /// updates `manifest.json`, bumps `version`, and verifies that `image(for:)` can decode it.
+    func importImageFilePreservingID(
+        from sourceFileURL: URL,
+        assetID: String,
+        displayName: String,
+        sourceKind: String = "migratedPinnedPaper"
+    ) throws {
+        let trimmedID = assetID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let rawData = try Data(contentsOf: sourceFileURL)
+        guard let normalizedPNG = pngData(fromImageData: rawData),
+              NSImage(data: normalizedPNG) != nil else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+
+        let cleanDisplayName = sanitizedDisplayName(displayName)
+        let storedFilename = trimmedID.lowercased().hasSuffix(".\(imageExtension)")
+            ? trimmedID
+            : "\(trimmedID).\(imageExtension)"
+
+        lock.lock()
+        let activeDir = directoryURL
+        let activeManifest = manifestURL
+        lock.unlock()
+
+        try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
+        let destinationURL = imageURL(for: trimmedID, in: activeDir)
+        if !FileManager.default.fileExists(atPath: destinationURL.path)
+            || NSImage(contentsOf: destinationURL) == nil {
+            try normalizedPNG.write(to: destinationURL, options: .atomic)
+        }
+
+        guard NSImage(contentsOf: destinationURL) != nil else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+
+        let record = ImageAssetRecord(
+            id: trimmedID,
+            displayName: cleanDisplayName,
+            storedFilename: storedFilename,
+            originalPath: sourceFileURL.path,
+            sourceKind: sourceKind,
+            createdAt: Date()
+        )
+
+        lock.lock()
+        if directoryURL == activeDir {
+            records[trimmedID] = record
+            let recordsToSave = records
+            version += 1
+            lock.unlock()
+            saveRecords(recordsToSave, to: activeManifest)
+        } else {
+            lock.unlock()
+        }
+
+        guard image(for: EmbeddedImageRequest(name: cleanDisplayName, id: trimmedID, requestedWidth: nil)) != nil else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+    }
+
     @discardableResult
     func saveImageData(_ data: Data, name: String = "pasted-image") -> String? {
         save(

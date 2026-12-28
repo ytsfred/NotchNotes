@@ -208,7 +208,7 @@ struct LegacyDataMigrationTests {
             in: env.dir,
             into: env.store,
             language: .chinese,
-            persistAndVerify: { _, _, _ in
+            persistMigratedTab: { _, _, _, _ in
                 throw SimulatedWriteError()
             }
         )

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Combine
 
 /// 番茄钟全局快捷键定义。所有键位与菜单展示统一从这里读取，改键只需调整 `defaultToggle`。
 struct FocusHotkeySpec: Equatable, Sendable {
@@ -9,7 +10,7 @@ struct FocusHotkeySpec: Equatable, Sendable {
     let cocoaModifiers: NSEvent.ModifierFlags
     let displaySymbol: String
 
-    /// 默认集中键位：⌃⌥T（与本应用、macOS 系统及常见窗口管理器/编辑器均无冲突）。
+    /// 默认集中键位：⌃⌥T（Control + Option + T）。
     static let defaultToggle = FocusHotkeySpec(
         keyCode: UInt32(kVK_ANSI_T),
         carbonModifiers: UInt32(controlKey | optionKey),
@@ -19,36 +20,99 @@ struct FocusHotkeySpec: Equatable, Sendable {
     )
 }
 
+enum FocusHotkeyRegistrationStatus: Equatable, Sendable {
+    case notAttempted
+    case registered
+    case failed(OSStatus)
+}
+
+enum FocusHotkeyRegisterOutcome {
+    case registered(() -> Void)
+    case failed(OSStatus)
+}
+
 /// 基于 Carbon `RegisterEventHotKey` 的全局快捷键注册器：
 /// 无需辅助功能权限，前台处于任何应用都能直接触发，且不会把按键透传给当前编辑器。
 @MainActor
-final class FocusHotkeyController {
+final class FocusHotkeyController: ObservableObject {
+    typealias RegisterBackend = (
+        _ spec: FocusHotkeySpec,
+        _ onTrigger: @escaping @MainActor () -> Void
+    ) -> FocusHotkeyRegisterOutcome
+
     let spec: FocusHotkeySpec
     private let onTrigger: @MainActor () -> Void
-    private var hotKeyRef: EventHotKeyRef?
-    private var eventHandlerRef: EventHandlerRef?
-    private(set) var isRegistered = false
+    private let registerBackend: RegisterBackend
+    private var unregisterCleanup: (() -> Void)?
+
+    @Published private(set) var status: FocusHotkeyRegistrationStatus = .notAttempted
+
+    var isRegistered: Bool {
+        status == .registered
+    }
+
+    var registrationFailed: Bool {
+        if case .failed = status { return true }
+        return false
+    }
 
     private static let hotKeySignature: OSType = 0x4E4E_4643 // 'NNFC'
     private static let hotKeyIDValue: UInt32 = 1
 
     init(
         spec: FocusHotkeySpec = .defaultToggle,
+        registerBackend: RegisterBackend? = nil,
         onTrigger: @escaping @MainActor () -> Void
     ) {
         self.spec = spec
         self.onTrigger = onTrigger
+        self.registerBackend = registerBackend ?? Self.defaultCarbonRegisterBackend
     }
 
     @discardableResult
     func register() -> Bool {
         guard !isRegistered else { return true }
+        switch registerBackend(spec, { [weak self] in
+            self?.dispatchTrigger()
+        }) {
+        case let .registered(cleanup):
+            unregisterCleanup = cleanup
+            status = .registered
+            return true
+        case let .failed(errorStatus):
+            unregisterCleanup = nil
+            status = .failed(errorStatus)
+            return false
+        }
+    }
 
+    func unregister() {
+        unregisterCleanup?()
+        unregisterCleanup = nil
+        status = .notAttempted
+    }
+
+    func dispatchTrigger() {
+        onTrigger()
+    }
+
+    private final class CallbackBox {
+        let onTrigger: @MainActor () -> Void
+        init(onTrigger: @escaping @MainActor () -> Void) {
+            self.onTrigger = onTrigger
+        }
+    }
+
+    private static func defaultCarbonRegisterBackend(
+        spec: FocusHotkeySpec,
+        onTrigger: @escaping @MainActor () -> Void
+    ) -> FocusHotkeyRegisterOutcome {
         var eventSpec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed)
         )
-        let selfPointer = Unmanaged.passUnretained(self).toOpaque()
+        let box = CallbackBox(onTrigger: onTrigger)
+        let boxPointer = Unmanaged.passRetained(box).toOpaque()
         var handler: EventHandlerRef?
         let installStatus = InstallEventHandler(
             GetApplicationEventTarget(),
@@ -71,58 +135,46 @@ final class FocusHotkeyController {
                       hotKeyID.id == FocusHotkeyController.hotKeyIDValue else {
                     return OSStatus(eventNotHandledErr)
                 }
-                let controller = Unmanaged<FocusHotkeyController>.fromOpaque(userData).takeUnretainedValue()
+                let callbackBox = Unmanaged<CallbackBox>.fromOpaque(userData).takeUnretainedValue()
                 MainActor.assumeIsolated {
-                    controller.dispatchTrigger()
+                    callbackBox.onTrigger()
                 }
                 return noErr
             },
             1,
             &eventSpec,
-            selfPointer,
+            boxPointer,
             &handler
         )
         guard installStatus == noErr, let handler else {
-            return false
+            Unmanaged<CallbackBox>.fromOpaque(boxPointer).release()
+            return .failed(installStatus)
         }
 
         let hotKeyID = EventHotKeyID(
             signature: Self.hotKeySignature,
             id: Self.hotKeyIDValue
         )
-        var ref: EventHotKeyRef?
+        var hotKeyRef: EventHotKeyRef?
         let registerStatus = RegisterEventHotKey(
             spec.keyCode,
             spec.carbonModifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,
-            &ref
+            &hotKeyRef
         )
-        guard registerStatus == noErr, let ref else {
+        guard registerStatus == noErr, let hotKeyRef else {
             RemoveEventHandler(handler)
-            return false
+            Unmanaged<CallbackBox>.fromOpaque(boxPointer).release()
+            return .failed(registerStatus)
         }
 
-        eventHandlerRef = handler
-        hotKeyRef = ref
-        isRegistered = true
-        return true
-    }
-
-    func unregister() {
-        if let hotKeyRef {
+        let cleanup: () -> Void = {
             UnregisterEventHotKey(hotKeyRef)
-            self.hotKeyRef = nil
+            RemoveEventHandler(handler)
+            Unmanaged<CallbackBox>.fromOpaque(boxPointer).release()
         }
-        if let eventHandlerRef {
-            RemoveEventHandler(eventHandlerRef)
-            self.eventHandlerRef = nil
-        }
-        isRegistered = false
-    }
-
-    func dispatchTrigger() {
-        onTrigger()
+        return .registered(cleanup)
     }
 }

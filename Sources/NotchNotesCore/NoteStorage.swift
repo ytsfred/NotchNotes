@@ -434,36 +434,37 @@ public enum NoteStorage {
         return (initialTabs, activeTabID)
     }
 
+    public static func loadDefaultsSnapshot(defaults: UserDefaults) -> PersistedNotes? {
+        if let data = defaults.data(forKey: archiveDefaultsKey),
+           let snapshot = try? JSONDecoder().decode(PersistedNotes.self, from: data),
+           !snapshot.tabs.isEmpty {
+            return snapshot
+        }
+
+        guard let data = defaults.data(forKey: tabsKey),
+              let tabs = try? JSONDecoder().decode([NoteTab].self, from: data),
+              !tabs.isEmpty else {
+            return nil
+        }
+
+        let storedActiveID = defaults.string(forKey: activeTabIDKey)
+            .flatMap(UUID.init(uuidString:))
+        let activeID = storedActiveID.flatMap { candidate in
+            tabs.contains(where: { $0.id == candidate }) ? candidate : nil
+        } ?? tabs[0].id
+        let savedAt = defaults.object(forKey: lastSavedAtKey) as? Date ?? .distantPast
+        return PersistedNotes(tabs: tabs, activeTabID: activeID, savedAt: savedAt)
+    }
+
     public static func loadLatestSnapshot(
         defaults: UserDefaults,
         archiveURL: URL?
     ) -> PersistedNotes? {
         let archiveSnapshot: PersistedNotes? = archiveURL.flatMap { url in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(PersistedNotes.self, from: data)
+            try? readArchiveSnapshot(at: url)
         }
 
-        let defaultsSnapshot: PersistedNotes? = {
-            if let data = defaults.data(forKey: archiveDefaultsKey),
-               let snapshot = try? JSONDecoder().decode(PersistedNotes.self, from: data),
-               !snapshot.tabs.isEmpty {
-                return snapshot
-            }
-
-            guard let data = defaults.data(forKey: tabsKey),
-                  let tabs = try? JSONDecoder().decode([NoteTab].self, from: data),
-                  !tabs.isEmpty else {
-                return nil
-            }
-
-            let storedActiveID = defaults.string(forKey: activeTabIDKey)
-                .flatMap(UUID.init(uuidString:))
-            let activeID = storedActiveID.flatMap { candidate in
-                tabs.contains(where: { $0.id == candidate }) ? candidate : nil
-            } ?? tabs[0].id
-            let savedAt = defaults.object(forKey: lastSavedAtKey) as? Date ?? .distantPast
-            return PersistedNotes(tabs: tabs, activeTabID: activeID, savedAt: savedAt)
-        }()
+        let defaultsSnapshot = loadDefaultsSnapshot(defaults: defaults)
 
         switch (defaultsSnapshot, archiveSnapshot) {
         case let (defaultsSnapshot?, archiveSnapshot?):
@@ -477,6 +478,44 @@ public enum NoteStorage {
         case (nil, nil):
             return nil
         }
+    }
+
+    /// If `archiveURL` exists on disk but cannot be decoded as a valid `PersistedNotes`,
+    /// copies its exact raw bytes to a non-overwriting `notes.json.corrupted*` backup file
+    /// and verifies byte-for-byte equality before returning.
+    /// Must be called while holding `withExclusiveFileLock(for: archiveURL)`.
+    @discardableResult
+    public static func backupCorruptedArchiveIfNeeded(
+        at archiveURL: URL,
+        now: Date = Date()
+    ) throws -> URL? {
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: archiveURL.path) else {
+            return nil
+        }
+        if (try? readArchiveSnapshot(at: archiveURL)) != nil {
+            return nil
+        }
+        let rawBytes = try Data(contentsOf: archiveURL)
+        let directory = archiveURL.deletingLastPathComponent()
+        let baseName = archiveURL.lastPathComponent
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: now)
+
+        var candidate = directory.appendingPathComponent("\(baseName).corrupted-\(stamp)")
+        var suffix = 2
+        while fileManager.fileExists(atPath: candidate.path) {
+            candidate = directory.appendingPathComponent("\(baseName).corrupted-\(stamp)-\(suffix)")
+            suffix += 1
+        }
+        try rawBytes.write(to: candidate, options: .withoutOverwriting)
+        let verifiedBackup = try Data(contentsOf: candidate)
+        guard verifiedBackup == rawBytes else {
+            throw StorageDirectoryError.migrationFailed("Corrupted archive backup verification failed at \(candidate.path)")
+        }
+        return candidate
     }
 
     public static func writeDefaultsSnapshot(
@@ -502,6 +541,7 @@ public enum NoteStorage {
         to archiveURL: URL
     ) throws {
         try withExclusiveFileLock(for: archiveURL) {
+            _ = try backupCorruptedArchiveIfNeeded(at: archiveURL)
             try archiveData.write(to: archiveURL, options: .atomic)
         }
     }

@@ -1209,7 +1209,8 @@ final class NotchPanelController: NSObject {
         calendar: Calendar = .current,
         nowProvider: @escaping () -> Date = Date.init,
         reduceMotionProvider: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
-        focusTimer: FocusTimer? = nil
+        focusTimer: FocusTimer? = nil,
+        focusHotkeyRegisterBackend: FocusHotkeyController.RegisterBackend? = nil
     ) {
         self.drawerState = focusTimer.map(DrawerState.init(focusTimer:)) ?? DrawerState()
         self.store = store
@@ -1254,7 +1255,8 @@ final class NotchPanelController: NSObject {
             _ = LegacyDataMigrator.migrateAllIfNeeded(
                 in: switchResult.directoryURL,
                 into: self.store,
-                language: self.settingsStore.language
+                language: self.settingsStore.language,
+                imageStore: self.imageStore
             )
             self.notePageSnapshotCache.invalidateAll()
         }
@@ -1278,7 +1280,10 @@ final class NotchPanelController: NSObject {
             self?.handleNoteSwipeSettled()
         }
         let activeFocusTimer = self.focusTimer
-        let hotkey = FocusHotkeyController(spec: .defaultToggle) { [weak self] in
+        let hotkey = FocusHotkeyController(
+            spec: .defaultToggle,
+            registerBackend: focusHotkeyRegisterBackend
+        ) { [weak self] in
             self?.toggleFocusStartOrStop()
         }
         focusHotkeyController = hotkey
@@ -1287,7 +1292,7 @@ final class NotchPanelController: NSObject {
                 timer: activeFocusTimer,
                 strings: { [settingsStore] in settingsStore.strings }
             )
-            hotkey.register()
+            _ = hotkey.register()
             settingsStore.startObservingSystemAppearance()
         }
         activeFocusTimer.$active.removeDuplicates().dropFirst().sink { [weak self] active in
@@ -1478,6 +1483,11 @@ final class NotchPanelController: NSObject {
     var focusTimer: FocusTimer { drawerState.focusTimer }
 
     var focusHotkeyControllerForTesting: FocusHotkeyController? { focusHotkeyController }
+
+    /// Only advertise the global hotkey in menus when registration succeeded.
+    var isFocusHotkeyAvailable: Bool {
+        focusHotkeyController?.isRegistered == true
+    }
 
     /// Entry-independent start/stop action for menu bar, App menu, and global shortcut.
     func toggleFocusStartOrStop() {
