@@ -10,12 +10,11 @@ enum NotchHaptics {
         case detachToFloating
         case swipeCommit
         case swipeBoundary
-        case printTearOff
         case restSkipCompleted
 
         var feedbackPattern: NSHapticFeedbackManager.FeedbackPattern {
             switch self {
-            case .snapTargetHit, .edgeDockTargetHit, .swipeCommit, .printTearOff:
+            case .snapTargetHit, .edgeDockTargetHit, .swipeCommit:
                 return .alignment
             case .detachToFloating, .restSkipCompleted:
                 return .levelChange

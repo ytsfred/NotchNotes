@@ -41,15 +41,28 @@ private struct LegacyGoalState: Codable, Equatable, Sendable {
     }
 }
 
-/// Migrates legacy `goal.json` (removed Today to-do page) into an ordinary Markdown note.
+private struct LegacyPinnedPaper: Codable, Equatable, Sendable {
+    var id: UUID
+    var markdown: String
+    var createdAt: Date?
+}
+
+private struct LegacyPersistedPinnedPapers: Codable, Equatable, Sendable {
+    var version: Int?
+    var papers: [LegacyPinnedPaper]
+}
+
+/// Migrates legacy `goal.json` (removed Today to-do page) and `pinned-papers.json`
+/// (removed desktop pinned papers) into ordinary Markdown notes.
 /// Guarantees:
-/// - Writes and verifies `notes.json` on disk BEFORE retiring the legacy file.
+/// - Writes and verifies `notes.json` on disk BEFORE retiring legacy files.
 /// - Never deletes legacy files; renames them to `*.migrated` as backups.
 /// - Uses deterministic note IDs so crashes mid-migration resume cleanly without duplicating notes.
-/// - Never creates an empty note when no to-dos or goal text were written.
+/// - Never creates an empty note when no content was written.
 @MainActor
 enum LegacyDataMigrator {
     static let goalArchiveFileName = "goal.json"
+    static let pinnedPapersArchiveFileName = "pinned-papers.json"
 
     typealias FileMover = (_ source: URL, _ destination: URL) throws -> Void
     typealias PersistAndVerifyHandler = (
@@ -58,17 +71,153 @@ enum LegacyDataMigrator {
         _ expectedText: String?
     ) throws -> Void
 
+    struct BatchOutcome: Equatable, Sendable {
+        let goal: LegacyMigrationOutcome
+        let pinnedPapers: LegacyMigrationOutcome
+    }
+
     @discardableResult
     static func migrateAllIfNeeded(
         in directoryURL: URL?,
         into store: NoteStore,
         language: AppLanguage = .chinese
-    ) -> LegacyMigrationOutcome {
-        guard let directoryURL else { return .notNeeded }
-        return migrateLegacyGoalIfNeeded(
+    ) -> BatchOutcome {
+        guard let directoryURL else {
+            return BatchOutcome(goal: .notNeeded, pinnedPapers: .notNeeded)
+        }
+        let goalOutcome = migrateLegacyGoalIfNeeded(
             in: directoryURL,
             into: store,
             language: language
+        )
+        let pinnedOutcome = migrateLegacyPinnedPapersIfNeeded(
+            in: directoryURL,
+            into: store,
+            language: language
+        )
+        return BatchOutcome(goal: goalOutcome, pinnedPapers: pinnedOutcome)
+    }
+
+    @discardableResult
+    static func migrateLegacyPinnedPapersIfNeeded(
+        in directoryURL: URL,
+        into store: NoteStore,
+        language: AppLanguage = .chinese,
+        nowProvider: () -> Date = Date.init,
+        persistAndVerify: PersistAndVerifyHandler = { store, tabID, expectedText in
+            try store.persistSynchronouslyAndVerify(
+                expectedTabID: tabID,
+                expectedText: expectedText
+            )
+        },
+        fileMover: FileMover = { source, destination in
+            try FileManager.default.moveItem(at: source, to: destination)
+        }
+    ) -> LegacyMigrationOutcome {
+        let sourceURL = directoryURL.appendingPathComponent(pinnedPapersArchiveFileName)
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: sourceURL)
+        } catch {
+            if isFileNotFoundError(error) {
+                return .notNeeded
+            }
+            return .failed("Could not read \(sourceURL.path): \(error.localizedDescription)")
+        }
+
+        let decoder = JSONDecoder()
+        let rawPapers: [LegacyPinnedPaper]
+        if let wrapped = try? decoder.decode(LegacyPersistedPinnedPapers.self, from: rawData) {
+            rawPapers = wrapped.papers
+        } else if let legacyArray = try? decoder.decode([LegacyPinnedPaper].self, from: rawData) {
+            rawPapers = legacyArray
+        } else {
+            return .failed("Could not decode \(sourceURL.path)")
+        }
+
+        let nonEmptyPapers = rawPapers.filter {
+            !$0.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        if nonEmptyPapers.isEmpty {
+            do {
+                let backupURL = try retireFileToBackup(
+                    sourceURL,
+                    in: directoryURL,
+                    now: nowProvider(),
+                    fileMover: fileMover
+                )
+                return .retiredEmpty(backupURL: backupURL)
+            } catch {
+                return .failed("Could not retire empty \(sourceURL.path): \(error.localizedDescription)")
+            }
+        }
+
+        let tabID = deterministicPinnedPapersMigrationID(papers: nonEmptyPapers)
+        let markdown = formatMigratedPinnedPapersMarkdown(
+            papers: nonEmptyPapers,
+            language: language
+        )
+        let createdAt = nonEmptyPapers.compactMap(\.createdAt).max() ?? nowProvider()
+
+        let didInsert = store.insertMigratedTabIfAbsent(
+            id: tabID,
+            text: markdown,
+            createdAt: createdAt
+        )
+
+        do {
+            try persistAndVerify(store, tabID, didInsert ? markdown : nil)
+        } catch {
+            if didInsert {
+                store.rollbackMigratedTab(id: tabID)
+            }
+            return .failed("Failed to persist migrated pinned papers: \(error.localizedDescription)")
+        }
+
+        do {
+            let backupURL = try retireFileToBackup(
+                sourceURL,
+                in: directoryURL,
+                now: nowProvider(),
+                fileMover: fileMover
+            )
+            return didInsert
+                ? .migrated(tabID: tabID, backupURL: backupURL)
+                : .resumedRetirement(tabID: tabID, backupURL: backupURL)
+        } catch {
+            return .failed("Migrated pinned notes saved, but failed to retire \(sourceURL.path): \(error.localizedDescription)")
+        }
+    }
+
+    private static func formatMigratedPinnedPapersMarkdown(
+        papers: [LegacyPinnedPaper],
+        language: AppLanguage
+    ) -> String {
+        let heading: String
+        switch language {
+        case .chinese:
+            heading = "# 原桌面纸条"
+        case .english:
+            heading = "# Migrated Pinned Notes"
+        case .korean:
+            heading = "# 기존 고정 메모"
+        }
+
+        let bodies = papers.map {
+            $0.markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return heading + "\n\n" + bodies.joined(separator: "\n\n---\n\n")
+    }
+
+    private static func deterministicPinnedPapersMigrationID(
+        papers: [LegacyPinnedPaper]
+    ) -> UUID {
+        let payload = papers.map { "\($0.id.uuidString)|\($0.markdown)" }
+            .joined(separator: "\n---\n")
+        return deterministicUUID(
+            namespace: "NotchNotes.LegacyPinnedPapersMigration.v1",
+            payload: payload
         )
     }
 

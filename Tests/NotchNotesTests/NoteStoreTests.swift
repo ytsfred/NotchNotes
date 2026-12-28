@@ -525,70 +525,50 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertEqual(store.archiveURL, env.archiveURL)
     }
 
-    func testMigrationNotesWriteFailureAndRetryRefreshesPapers() throws {
+    func testMigrationNotesWriteFailureAndRetryRefreshesSidecarData() throws {
         let env = try makeEnvironment()
         defer { env.cleanUp() }
         let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
         store.flush()
         let target = env.directory.appendingPathExtension("new")
         defer { try? FileManager.default.removeItem(at: target) }
-        let pins = PinnedPaperStore(baseDirectoryURL: env.directory)
-        let paper = try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "old", style: .warm), origin: .zero, rotationDegrees: 0)
+        var sidecarPayload = "old"
         let blocker = target.appendingPathComponent("notes.json")
         store.onWillMigrateStorageDirectory = { _, destination in
-            try pins.prepareMigration(to: destination)
+            try Data(sidecarPayload.utf8).write(to: destination.appendingPathComponent("sidecar.json"))
             try FileManager.default.createDirectory(at: blocker, withIntermediateDirectories: false)
         }
         XCTAssertThrowsError(try store.switchStorageDirectory(to: target))
         XCTAssertEqual(store.archiveURL, env.archiveURL)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("pinned-papers.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.appendingPathComponent("sidecar.json").path))
         try FileManager.default.removeItem(at: blocker)
-        try pins.removeOrThrow(id: paper.id)
-        try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "new", style: .warm), origin: .zero, rotationDegrees: 0)
-        store.onWillMigrateStorageDirectory = { _, destination in try pins.prepareMigration(to: destination) }
+        sidecarPayload = "new"
+        store.onWillMigrateStorageDirectory = { _, destination in
+            try Data(sidecarPayload.utf8).write(to: destination.appendingPathComponent("sidecar.json"))
+        }
         try store.switchStorageDirectory(to: target)
-        XCTAssertEqual(PinnedPaperStore(baseDirectoryURL: target).papers.map(\.markdown), ["new"])
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent("sidecar.json"), encoding: .utf8), "new")
     }
 
-    func testInterruptedMigrationBeforeCommitRetriesWithLatestPaper() throws {
+    func testInterruptedMigrationBeforeCommitRetriesWithLatestSidecarData() throws {
         let env = try makeEnvironment()
         defer { env.cleanUp() }
         let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
         store.flush()
         let target = env.directory.appendingPathExtension("new")
         defer { try? FileManager.default.removeItem(at: target) }
-        let pins = PinnedPaperStore(baseDirectoryURL: env.directory)
-        let paper = try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "old", style: .warm), origin: .zero, rotationDegrees: 0)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         let migration = try StorageMigration(destination: target, defaults: env.defaults)
-        try pins.prepareMigration(to: migration.staging)
-        let path = "pinned-papers.json"
+        let path = "sidecar.json"
+        try Data("old".utf8).write(to: migration.staging.appendingPathComponent(path))
         try FileManager.default.linkItem(at: migration.staging.appendingPathComponent(path), to: target.appendingPathComponent(path))
-        // Simulate process exit between publishing the paper and committing notes.json.
-        try pins.removeOrThrow(id: paper.id)
-        try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "new", style: .warm), origin: .zero, rotationDegrees: 0)
+        // Simulate process exit between publishing a sidecar file and committing notes.json.
         let restarted = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
-        restarted.onWillMigrateStorageDirectory = { _, destination in try pins.prepareMigration(to: destination) }
-        try restarted.switchStorageDirectory(to: target)
-        XCTAssertEqual(PinnedPaperStore(baseDirectoryURL: target).papers.map(\.markdown), ["new"])
-    }
-
-    func testMigrationRejectsDamagedPaperArchiveEvenAfterLoading() throws {
-        let env = try makeEnvironment()
-        defer { env.cleanUp() }
-        let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
-        store.flush()
-        let pins = PinnedPaperStore(baseDirectoryURL: env.directory)
-        let archive = env.directory.appendingPathComponent("pinned-papers.json")
-        try Data("broken".utf8).write(to: archive)
-        let target = env.directory.appendingPathExtension("new")
-        defer { try? FileManager.default.removeItem(at: target) }
-        store.onWillMigrateStorageDirectory = { _, stage in try pins.prepareMigration(to: stage) }
-        XCTAssertThrowsError(try store.switchStorageDirectory(to: target)) {
-            XCTAssertTrue($0.localizedDescription.contains("pinned-papers.json"))
+        restarted.onWillMigrateStorageDirectory = { _, destination in
+            try Data("new".utf8).write(to: destination.appendingPathComponent(path))
         }
-        XCTAssertEqual(try Data(contentsOf: archive), Data("broken".utf8))
-        XCTAssertEqual(store.archiveURL, env.archiveURL)
+        try restarted.switchStorageDirectory(to: target)
+        XCTAssertEqual(try String(contentsOf: target.appendingPathComponent(path), encoding: .utf8), "new")
     }
 
     func testMigrationImageReadFailureThenRetryWithMissingReference() throws {
@@ -644,8 +624,6 @@ final class NoteStoreTests: XCTestCase {
         let migration = try StorageMigration(destination: target, defaults: env.defaults)
         let stage = migration.staging
         try FileManager.default.copyItem(at: env.archiveURL, to: stage.appendingPathComponent("notes.json"))
-        let pins = PinnedPaperStore(baseDirectoryURL: stage)
-        try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "keep", style: .warm), origin: .zero, rotationDegrees: 0)
         try FileManager.default.createDirectory(at: stage.appendingPathComponent("Images"), withIntermediateDirectories: true)
         try Data([42]).write(to: stage.appendingPathComponent("Images/a.png"))
         try migration.publish()
@@ -658,7 +636,6 @@ final class NoteStoreTests: XCTestCase {
         try restarted.switchStorageDirectory(to: target)
         XCTAssertEqual(restarted.text, "edited in B")
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Images/a.png")), Data([42]))
-        XCTAssertEqual(PinnedPaperStore(baseDirectoryURL: target).papers.first?.markdown, "keep")
     }
 
     func testRecoveryCannotUnpublishSelectedDirectory() throws {
@@ -684,9 +661,6 @@ final class NoteStoreTests: XCTestCase {
         let store = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
         store.updateText("portable")
         store.flush()
-        let pins = PinnedPaperStore(baseDirectoryURL: env.directory)
-        try pins.pinOrThrow(snapshot: PaperSnapshot(markdown: "slip", style: .warm), origin: .zero, rotationDegrees: 0)
-        store.onWillMigrateStorageDirectory = { _, stage in try pins.prepareMigration(to: stage) }
         for dir in [env.directory, target] {
             try fm.createDirectory(at: dir.appendingPathComponent("Images"), withIntermediateDirectories: true)
         }
@@ -702,7 +676,6 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertNoThrow(try store.switchStorageDirectory(to: target))
         XCTAssertEqual(try NoteStorage.readArchiveSnapshot(at: target.appendingPathComponent("notes.json")).tabs.first?.text, "portable")
         XCTAssertEqual(try Data(contentsOf: target.appendingPathComponent("Images/a.png")), Data([1]))
-        XCTAssertEqual(PinnedPaperStore(baseDirectoryURL: target).papers.first?.markdown, "slip")
     }
 
     func testHiddenImageMetadataIsIgnored() throws {

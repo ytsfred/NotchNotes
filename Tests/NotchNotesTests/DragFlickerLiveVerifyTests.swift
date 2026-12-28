@@ -286,7 +286,6 @@ struct DragFlickerLiveVerifyTests {
             launchAtLoginController: DragDiagLaunchAtLoginStub()
         )
         settings.language = .chinese
-        settings.printPaperStyle = .receipt
         settings.appearanceMode = .dark
 
         let displays = NSScreen.screens.compactMap(\.displayMetrics)
@@ -299,117 +298,9 @@ struct DragFlickerLiveVerifyTests {
         let rightDisplay = sortedDisplays.last ?? displays[0]
         let hasDualDisplays = sortedDisplays.count >= 2
         let seamX = rightDisplay.frame.minX
-
-        // ============================================================
-        // PART 1: PinnedPaperPanel (钉在桌面的纸)
-        // ============================================================
-        log.append("\n=== PART 1: PinnedPaperPanel ===")
-        let imageStore = LocalImageStore(baseDirectoryURL: tempDir)
-        let pinnedStore = PinnedPaperStore(baseDirectoryURL: tempDir)
-        let paperManager = PinnedPaperManager(
-            store: pinnedStore,
-            settingsStore: settings,
-            imageStore: imageStore,
-            allowsWindowPresentation: true
-        )
-
-        let paper = paperManager.pin(
-            snapshot: PaperSnapshot(markdown: Self.sampleMarkdown, style: .receipt),
-            on: rightDisplay,
-            suggestedScreenOrigin: CGPoint(x: seamX + 180, y: rightDisplay.visibleFrame.midY - 120),
-            allDisplays: displays
-        )
-        defer { paperManager.dismiss(id: paper.id, animated: false) }
-
-        try await Task.sleep(for: .milliseconds(120))
-        let paperPanel = try #require(paperManager.panelForTesting(id: paper.id))
-        let paperWinID = CGWindowID(paperPanel.windowNumber)
-        log.append("PinnedPaperPanel winID=\(paperWinID) initialFrame=\(paperPanel.frame) scale=\(paperPanel.backingScaleFactor) collectionBehavior=\(paperPanel.collectionBehavior.rawValue)")
-
         let scContent1 = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let scDisplays = scContent1?.displays ?? []
-        let scPaperWin = scContent1?.windows.first { $0.windowID == paperWinID }
         let scRightDisplay = scDisplays.first { $0.displayID == rightDisplay.displayID }
-        log.append("ScreenCaptureKit: displays=\(scDisplays.count), foundPaperWindow=\(scPaperWin != nil)")
-
-        // 1A: PinnedPaperPanel Cross-Display Drag (seamX + 140 -> seamX - 360)
-        if hasDualDisplays, let scPaperWin {
-            log.append("\n--- 1A: PinnedPaperPanel Cross-Display (Right 2x -> Left 1x) ---")
-            var seamFrames: [(String, CGImage)] = []
-            let startY = round(rightDisplay.visibleFrame.midY - paperPanel.frame.height / 2)
-            let steps = 15
-            let startX = seamX + 80
-            let endX = seamX - paperPanel.frame.width - 80
-            var prevScale = paperPanel.backingScaleFactor
-            var scaleSwitches = 0
-            var singleScreenClippedSteps = 0
-
-            for i in 0...steps {
-                let frac = CGFloat(i) / CGFloat(steps)
-                let x = round(startX + (endX - startX) * frac)
-                paperPanel.setFrameOrigin(NSPoint(x: x, y: startY))
-                try await Task.sleep(for: .milliseconds(45))
-
-                let scale = paperPanel.backingScaleFactor
-                if scale != prevScale {
-                    scaleSwitches += 1
-                    prevScale = scale
-                }
-                let screenID = paperPanel.screen?.displayID ?? 0
-                let straddlesSeam = paperPanel.frame.minX < seamX && paperPanel.frame.maxX > seamX
-                let (img, leftPx, rightPx) = await Self.captureDualDisplaySeamComposite(
-                    scDisplays: scDisplays,
-                    scWindows: [scPaperWin]
-                )
-                if straddlesSeam && (leftPx == 0 || rightPx == 0) {
-                    singleScreenClippedSteps += 1
-                }
-                let label = String(format: "#%02d x=%.0f s=%.0fx L=%d R=%d", i, x, scale, leftPx, rightPx)
-                log.append("  \(label) screenID=\(screenID) straddle=\(straddlesSeam) frame=\(paperPanel.frame)")
-                if let img {
-                    seamFrames.append((label, img))
-                }
-            }
-            log.append("Summary 1A: scaleSwitches=\(scaleSwitches) straddleStepsClippedToOneScreen=\(singleScreenClippedSteps)")
-            if let sheet = Self.buildContactSheet(frames: seamFrames, columns: 4) {
-                Self.savePNG(sheet, to: outURL.appendingPathComponent("paper-cross-display-sheet.png"))
-            }
-        }
-
-        // 1B: PinnedPaperPanel Right-Edge Drag (near rightDisplay.frame.maxX)
-        if let scRightDisplay, let scPaperWin {
-            log.append("\n--- 1B: PinnedPaperPanel Right-Edge Drag ---")
-            var rightFrames: [(String, CGImage)] = []
-            let startY = round(rightDisplay.visibleFrame.midY - paperPanel.frame.height / 2)
-            let steps = 11
-            let startX = rightDisplay.frame.maxX - paperPanel.frame.width - 120
-            let endX = rightDisplay.frame.maxX - paperPanel.frame.width * 0.45
-
-            for i in 0...steps {
-                let frac = CGFloat(i) / CGFloat(steps)
-                let x = round(startX + (endX - startX) * frac)
-                let y = round(startY + sin(frac * .pi * 2) * 35)
-                paperPanel.setFrameOrigin(NSPoint(x: x, y: y))
-                try await Task.sleep(for: .milliseconds(45))
-
-                let (img, visPx) = await Self.captureRightEdgeRegion(
-                    scDisplay: scRightDisplay,
-                    scWindows: [scPaperWin]
-                )
-                let overhang = paperPanel.frame.maxX - rightDisplay.frame.maxX
-                let label = String(format: "#%02d x=%.0f ov=%.0f px=%d", i, x, overhang, visPx)
-                log.append("  \(label) scale=\(paperPanel.backingScaleFactor) frame=\(paperPanel.frame)")
-                if let img {
-                    rightFrames.append((label, img))
-                }
-            }
-            if let sheet = Self.buildContactSheet(frames: rightFrames, columns: 4) {
-                Self.savePNG(sheet, to: outURL.appendingPathComponent("paper-right-edge-sheet.png"))
-            }
-        }
-
-        paperManager.dismiss(id: paper.id, animated: false)
-        try await Task.sleep(for: .milliseconds(80))
 
         // ============================================================
         // PART 2: Floating NotchPanel (悬浮笔记窗)

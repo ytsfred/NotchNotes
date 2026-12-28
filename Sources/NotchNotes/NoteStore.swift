@@ -427,7 +427,6 @@ final class NoteStore: ObservableObject {
                     guard !memoryOnly else {
                         throw StorageDirectoryError.migrationFailed("目标已有笔记。请另选空文件夹保存当前笔记，原文件不会被覆盖。")
                     }
-                    _ = try PinnedPaperStore.checkedArchive(in: validatedDirectory)
                     let existingSnapshot = try NoteStorage.readArchiveSnapshot(at: targetArchiveURL)
                     let resolvedActiveID = existingSnapshot.tabs.contains(where: { $0.id == existingSnapshot.activeTabID })
                         ? existingSnapshot.activeTabID
@@ -470,9 +469,6 @@ final class NoteStore: ObservableObject {
                 } else {
                     let snapshot = PersistedNotes(tabs: persistedTabsSnapshot(), activeTabID: activeTabID, savedAt: Date())
                     let archiveData = try JSONEncoder().encode(snapshot)
-                    if FileManager.default.fileExists(atPath: validatedDirectory.appendingPathComponent("pinned-papers.json").path) {
-                        throw StorageDirectoryError.migrationFailed("目标已有独立的 pinned-papers.json，请选择其他目录")
-                    }
                     let migration = try StorageMigration(destination: validatedDirectory, defaults: defaults)
                     do {
                         if !memoryOnly {

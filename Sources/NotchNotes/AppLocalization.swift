@@ -309,9 +309,9 @@ struct AppStrings: Sendable {
 
     func missingStorageMessage(_ path: String) -> String {
         localized(
-            zh: "找不到 \(path)\n\n继续将只保存当前打开的笔记。原目录中未复制的图片和钉纸会缺失。如需保留它们，请取消并重新连接原磁盘。",
-            en: "Cannot find \(path)\n\nOnly the notes in memory will be saved. Images and pinned papers that were not copied will be missing. Cancel and reconnect the drive to keep them.",
-            ko: "\(path) 폴더를 찾을 수 없습니다.\n\n현재 열린 노트만 저장됩니다. 복사되지 않은 이미지와 고정 메모는 누락됩니다. 유지하려면 취소하고 기존 드라이브를 다시 연결하세요."
+            zh: "找不到 \(path)\n\n继续将只保存当前打开的笔记。原目录中未复制的图片会缺失。如需保留它们，请取消并重新连接原磁盘。",
+            en: "Cannot find \(path)\n\nOnly the notes in memory will be saved. Images that were not copied will be missing. Cancel and reconnect the drive to keep them.",
+            ko: "\(path) 폴더를 찾을 수 없습니다.\n\n현재 열린 노트만 저장됩니다. 복사되지 않은 이미지는 누락됩니다. 유지하려면 취소하고 기존 드라이브를 다시 연결하세요."
         )
     }
 
@@ -852,90 +852,5 @@ struct AppStrings: Sendable {
 
     var findPrevious: String {
         localized(zh: "查找上一个", en: "Find Previous", ko: "이전 찾기")
-    }
-
-    // MARK: - Print & Share Paper
-
-    var shareNote: String {
-        localized(zh: "分享笔记", en: "Share Note", ko: "메모 공유")
-    }
-
-    var shareNoteEmptyHelp: String {
-        localized(zh: "空笔记不可分享", en: "Empty notes cannot be shared", ko: "빈 메모는 공유할 수 없습니다")
-    }
-
-    var copyImage: String {
-        localized(zh: "复制图片", en: "Copy Image", ko: "이미지 복사")
-    }
-
-    var shareMore: String {
-        localized(zh: "分享…", en: "Share…", ko: "공유…")
-    }
-
-    var saveAsImage: String {
-        localized(zh: "存成图片…", en: "Save as Image…", ko: "이미지로 저장…")
-    }
-
-    var pinToDesktop: String {
-        localized(zh: "钉在桌面", en: "Pin to Desktop", ko: "바탕화면에 고정")
-    }
-
-    var dismissPaper: String {
-        localized(zh: "关闭", en: "Close", ko: "닫기")
-    }
-
-    var removePinnedPaper: String {
-        localized(zh: "收掉这张", en: "Dismiss Pinned Note", ko: "고정 메모 닫기")
-    }
-
-    var toastImageCopied: String {
-        localized(zh: "图片已复制", en: "Image Copied", ko: "이미지를 복사했습니다")
-    }
-
-    var toastImageSaved: String {
-        localized(zh: "图片已保存", en: "Image Saved", ko: "이미지를 저장했습니다")
-    }
-
-    var toastPaperPinned: String {
-        localized(zh: "钉住了，可以拖着走", en: "Pinned — drag anywhere", ko: "고정됨 — 드래그하여 이동")
-    }
-
-    var toastCopyFailed: String {
-        localized(zh: "复制图片失败", en: "Failed to Copy Image", ko: "이미지 복사 실패")
-    }
-
-    var toastSaveFailed: String {
-        localized(zh: "保存图片失败", en: "Failed to Save Image", ko: "이미지 저장 실패")
-    }
-
-    var toastShareFailed: String {
-        localized(zh: "分享失败", en: "Sharing Failed", ko: "공유 실패")
-    }
-
-    var toastPinFailed: String {
-        localized(zh: "钉在桌面失败，请检查存储权限", en: "Couldn’t Pin to Desktop", ko: "바탕화면 고정 실패")
-    }
-
-    var toastExportTooLong: String {
-        localized(zh: "笔记过长，超出单张图片导出上限", en: "Note is too long to export as a single image", ko: "메모가 너무 길어 단일 이미지로 내보낼 수 없습니다")
-    }
-
-    var toastUnpinFailed: String {
-        localized(zh: "移除钉纸失败，请检查磁盘空间或权限", en: "Couldn’t Remove Pinned Note", ko: "고정 메모 제거 실패")
-    }
-
-    var toastMoveSaveFailed: String {
-        localized(zh: "保存钉纸位置失败，已恢复原位", en: "Couldn’t Save Pinned Position", ko: "고정 위치 저장 실패")
-    }
-
-    func paperStyleTitle(_ style: PaperStyle) -> String {
-        switch style {
-        case .receipt:
-            return localized(zh: "小票", en: "Receipt", ko: "영수증")
-        case .warm:
-            return localized(zh: "暖纸", en: "Warm Paper", ko: "따뜻한 종이")
-        case .ink:
-            return localized(zh: "夜墨", en: "Night Ink", ko: "밤먹")
-        }
     }
 }

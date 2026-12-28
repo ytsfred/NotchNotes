@@ -220,7 +220,6 @@ struct NotebookView: View {
     let slashSession: SlashCommandSession
     let layout: NotchLayout
     var onResetFloatingHeight: (() -> Void)? = nil
-    var onShareNote: (() -> Void)? = nil
     var onWindowDragBegin: ((NSEvent) -> Bool)? = nil
     var onWindowDragChange: ((NSEvent) -> Void)? = nil
     var onWindowDragEnd: ((NSEvent) -> Void)? = nil
@@ -236,7 +235,6 @@ struct NotebookView: View {
         slashSession: SlashCommandSession,
         layout: NotchLayout,
         onResetFloatingHeight: (() -> Void)? = nil,
-        onShareNote: (() -> Void)? = nil,
         onWindowDragBegin: ((NSEvent) -> Bool)? = nil,
         onWindowDragChange: ((NSEvent) -> Void)? = nil,
         onWindowDragEnd: ((NSEvent) -> Void)? = nil
@@ -251,7 +249,6 @@ struct NotebookView: View {
         self.slashSession = slashSession
         self.layout = layout
         self.onResetFloatingHeight = onResetFloatingHeight
-        self.onShareNote = onShareNote
         self.onWindowDragBegin = onWindowDragBegin
         self.onWindowDragChange = onWindowDragChange
         self.onWindowDragEnd = onWindowDragEnd
@@ -486,8 +483,7 @@ struct NotebookView: View {
                         slashSession: slashSession,
                         size: metrics.noteEditorPanelSize,
                         drawerSize: size,
-                        onResetFloatingHeight: onResetFloatingHeight,
-                        onShareNote: onShareNote
+                        onResetFloatingHeight: onResetFloatingHeight
                     )
                     .frame(width: size.width, height: metrics.noteEditorPanelSize.height)
 
@@ -641,7 +637,6 @@ struct NotebookView: View {
 
 enum ToolbarPreviewHoverTarget: Hashable, Sendable {
     case heightReset
-    case share
     case focusStart
     case settings
 }
@@ -671,7 +666,6 @@ enum RightToolbarIconMetrics {
 
     // Optically matched per-symbol sizes (all `.medium` weight so stroke width matches).
     static let heightResetFontSize: CGFloat = 11.5
-    static let shareFontSize: CGFloat = 12.0
     static let focusIdleFontSize: CGFloat = 12.5
     static let settingsFontSize: CGFloat = 12.5
 
@@ -930,7 +924,6 @@ struct MarkdownEditorPanel: View {
     let size: CGSize
     let drawerSize: NSSize
     var onResetFloatingHeight: (() -> Void)? = nil
-    var onShareNote: (() -> Void)? = nil
 
     private let toolbarHeight: CGFloat = NotebookContentLayoutMetrics.markdownToolbarHeight
     private let separatorHeight: CGFloat = NotebookContentLayoutMetrics.markdownSeparatorHeight
@@ -964,8 +957,7 @@ struct MarkdownEditorPanel: View {
                 drawerState: drawerState,
                 editorInteractionState: editorInteractionState,
                 drawerSize: drawerSize,
-                onResetFloatingHeight: onResetFloatingHeight,
-                onShareNote: onShareNote
+                onResetFloatingHeight: onResetFloatingHeight
             )
                 .frame(width: size.width, height: toolbarHeight)
                 .background(palette.footerSurface)
@@ -1105,16 +1097,11 @@ struct MarkdownShortcutToolbar: View {
     let editorInteractionState: EditorInteractionState
     let drawerSize: NSSize
     var onResetFloatingHeight: (() -> Void)? = nil
-    var onShareNote: (() -> Void)? = nil
 
     private var characterCountLabel: String? {
         let count = store.text.count
         guard count > 0 else { return nil }
         return settingsStore.language == .chinese ? "\(count) 字" : "\(count)"
-    }
-
-    var isShareEnabled: Bool {
-        store.text.contains { !$0.isWhitespace }
     }
 
     var showsHeightResetButton: Bool {
@@ -1182,29 +1169,6 @@ struct MarkdownShortcutToolbar: View {
                 .help(settingsStore.strings.fitHeightToContent)
                 .accessibilityLabel(settingsStore.strings.fitHeightToContent)
             }
-
-            Button {
-                guard isShareEnabled else { return }
-                onShareNote?()
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: RightToolbarIconMetrics.shareFontSize, weight: RightToolbarIconMetrics.iconWeight))
-                    .offset(y: -0.5)
-                    .frame(width: rightButtonWidth, height: RightToolbarIconMetrics.buttonSize)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(
-                RightToolbarIconButtonStyle(
-                    isActive: false,
-                    previewTarget: .share
-                )
-            )
-            .disabled(!isShareEnabled)
-            .fixedSize()
-            .help(
-                isShareEnabled ? settingsStore.strings.shareNote : settingsStore.strings.shareNoteEmptyHelp
-            )
-            .accessibilityLabel(settingsStore.strings.shareNote)
 
             FocusMenu(
                 timer: drawerState.focusTimer,

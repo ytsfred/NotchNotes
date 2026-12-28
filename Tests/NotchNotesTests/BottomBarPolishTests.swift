@@ -305,7 +305,7 @@ struct BottomBarPolishTests {
         let fixture = try makeFixture(text: "悬停测试", mode: .dark, language: .chinese)
         defer { fixture.cleanup() }
         let resting = try renderToolbar(fixture: fixture, width: 580, isPinned: true, isRightEdgeDocked: false)
-        let targets: [ToolbarPreviewHoverTarget] = [.heightReset, .share, .focusStart, .settings]
+        let targets: [ToolbarPreviewHoverTarget] = [.heightReset, .focusStart, .settings]
         for target in targets {
             let hovered = try renderToolbar(
                 fixture: fixture,
@@ -333,38 +333,30 @@ struct BottomBarPolishTests {
     @Test func rightSideIconsHaveUnifiedVisualHeightAndVerticalAlignment() throws {
         let fixture = try makeFixture(text: "测试内容", mode: .dark, language: .chinese)
         defer { fixture.cleanup() }
-        // Floating 580pt shows all 4 right-side icons evenly spaced at 24pt width + 2pt gap:
-        // heightReset [466, 490], share [492, 516], timer [518, 542], gear [544, 568].
+        // Floating 580pt shows 3 right-side icons evenly spaced at 24pt width + 2pt gap:
+        // heightReset [492, 516], timer [518, 542], gear [544, 568].
         let rendered = try renderToolbar(fixture: fixture, width: 580, isPinned: true, isRightEdgeDocked: false)
 
         let gearSlot = CGRect(x: 580 - 12 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
         let timerSlot = CGRect(x: 580 - 12 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
-        let shareSlot = CGRect(x: 580 - 12 - 24 - 2 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
-        let heightResetSlot = CGRect(x: 580 - 12 - 24 - 2 - 24 - 2 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
+        let heightResetSlot = CGRect(x: 580 - 12 - 24 - 2 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
 
         let gearBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: gearSlot).bounds)
         let timerBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: timerSlot).bounds)
-        let shareBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: shareSlot).bounds)
         let heightResetBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: heightResetSlot).bounds)
 
         // Check even horizontal spacing between consecutive icon centers (each slot is 24 + 2 = 26pt apart).
         #expect(abs((gearBox.midX - timerBox.midX) - 26) <= 2.5, "Gear/timer spacing uneven: \(gearBox.midX - timerBox.midX)")
-        #expect(abs((timerBox.midX - shareBox.midX) - 26) <= 2.5, "Timer/share spacing uneven: \(timerBox.midX - shareBox.midX)")
-        #expect(abs((shareBox.midX - heightResetBox.midX) - 26) <= 2.5, "Share/heightReset spacing uneven: \(shareBox.midX - heightResetBox.midX)")
+        #expect(abs((timerBox.midX - heightResetBox.midX) - 26) <= 2.5, "Timer/heightReset spacing uneven: \(timerBox.midX - heightResetBox.midX)")
 
-        // Also render unpinned 580pt (no heightReset) and verify share, timer, gear align cleanly.
+        // Also render unpinned 580pt (no heightReset) and verify timer and gear align cleanly.
         let unpinned = try renderToolbar(fixture: fixture, width: 580, isPinned: false, isRightEdgeDocked: false)
         let unpinnedGearBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: gearSlot).bounds)
         let unpinnedTimerBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: timerSlot).bounds)
-        let unpinnedShareBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: shareSlot).bounds)
 
-        // Gear, timer, and share should share closely matched optical height and vertical centerline.
-        #expect(abs(gearBox.height - unpinnedShareBox.height) <= 3.0, "Gear height \(gearBox.height) vs share height \(unpinnedShareBox.height) visually mismatched")
         #expect(abs(gearBox.height - unpinnedTimerBox.height) <= 3.0, "Gear height \(gearBox.height) vs timer height \(unpinnedTimerBox.height) visually mismatched")
-        #expect(abs(unpinnedGearBox.midY - unpinnedShareBox.midY) <= 1.5, "Gear midY \(unpinnedGearBox.midY) vs share midY \(unpinnedShareBox.midY) misaligned")
         #expect(abs(unpinnedGearBox.midY - unpinnedTimerBox.midY) <= 1.5, "Gear midY \(unpinnedGearBox.midY) vs timer midY \(unpinnedTimerBox.midY) misaligned")
         #expect(abs((unpinnedGearBox.midX - unpinnedTimerBox.midX) - 26) <= 2.5)
-        #expect(abs((unpinnedTimerBox.midX - unpinnedShareBox.midX) - 26) <= 2.5)
     }
 
     // MARK: - Requirement 3: Right-edge docked hides height-reset button
@@ -461,7 +453,6 @@ struct BottomBarPolishTests {
 
             // Right-side controls have no real keyboard shortcuts -> tooltips must NOT claim any ⌘ shortcut.
             #expect(!strings.fitHeightToContent.contains("⌘"))
-            #expect(!strings.shareNote.contains("⌘"))
             #expect(!strings.startFocus.contains("⌘"))
             #expect(!strings.settings.contains("⌘"))
         }

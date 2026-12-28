@@ -314,4 +314,151 @@ struct LegacyDataMigrationTests {
         #expect(try Data(contentsOf: existingBackup) == Data("older-backup".utf8))
         #expect(FileManager.default.fileExists(atPath: backupURL.path))
     }
+
+    // MARK: - Legacy Pinned Papers Migration
+
+    private func writePinnedPapersJSON(
+        in dir: URL,
+        papers: [(id: UUID, markdown: String)],
+        legacyArrayFormat: Bool = false
+    ) throws -> URL {
+        let items: [[String: Any]] = papers.map { item in
+            [
+                "id": item.id.uuidString,
+                "markdown": item.markdown,
+                "createdAt": 1_766_880_000,
+                "style": "receipt",
+                "originX": 120.0,
+                "originY": 240.0,
+                "rotationDegrees": 1.2,
+                "scale": 0.88,
+                "imageFiles": [String: String]()
+            ]
+        }
+        let obj: Any = legacyArrayFormat ? items : ["version": 1, "papers": items]
+        let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+        let url = dir.appendingPathComponent(LegacyDataMigrator.pinnedPapersArchiveFileName)
+        try data.write(to: url)
+        return url
+    }
+
+    @Test func migratesPinnedPapersIntoOrdinaryNoteAndKeepsBackup() throws {
+        let env = try makeTempEnv()
+        defer { env.cleanup() }
+
+        let paperURL = try writePinnedPapersJSON(
+            in: env.dir,
+            papers: [
+                (UUID(), "# 桌面纸条一\n- [ ] 带伞\n- [x] 拿快递"),
+                (UUID(), "第二张纸条的备忘内容")
+            ]
+        )
+        let originalBytes = try Data(contentsOf: paperURL)
+
+        let outcome = LegacyDataMigrator.migrateLegacyPinnedPapersIfNeeded(
+            in: env.dir,
+            into: env.store,
+            language: .chinese
+        )
+        guard case let .migrated(tabID, backupURL) = outcome else {
+            Issue.record("Expected .migrated, got \(outcome)")
+            return
+        }
+
+        #expect(env.store.tabs.count == 2)
+        let migrated = try #require(env.store.tabs.first(where: { $0.id == tabID }))
+        #expect(migrated.text.contains("# 原桌面纸条"))
+        #expect(migrated.text.contains("# 桌面纸条一\n- [ ] 带伞\n- [x] 拿快递"))
+        #expect(migrated.text.contains("第二张纸条的备忘内容"))
+
+        let diskSnapshot = try NoteStorage.readArchiveSnapshot(at: env.archiveURL)
+        #expect(diskSnapshot.tabs.contains(where: { $0.id == tabID && $0.text == migrated.text }))
+
+        #expect(!FileManager.default.fileExists(atPath: paperURL.path))
+        #expect(backupURL.lastPathComponent == "pinned-papers.json.migrated")
+        #expect(try Data(contentsOf: backupURL) == originalBytes)
+    }
+
+    @Test func migratesLegacyArrayFormatPinnedPapersAndPreventsDuplicatesOnRetry() throws {
+        let env = try makeTempEnv()
+        defer { env.cleanup() }
+
+        let paperURL = try writePinnedPapersJSON(
+            in: env.dir,
+            papers: [(UUID(), "旧数组格式的桌面钉纸")],
+            legacyArrayFormat: true
+        )
+
+        struct SimulatedRenameError: Error {}
+        let interrupted = LegacyDataMigrator.migrateLegacyPinnedPapersIfNeeded(
+            in: env.dir,
+            into: env.store,
+            language: .chinese,
+            fileMover: { _, _ in throw SimulatedRenameError() }
+        )
+        if case .failed = interrupted {} else {
+            Issue.record("Expected .failed when rename fails, got \(interrupted)")
+        }
+        #expect(FileManager.default.fileExists(atPath: paperURL.path))
+
+        let reloaded = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        let resumed = LegacyDataMigrator.migrateLegacyPinnedPapersIfNeeded(
+            in: env.dir,
+            into: reloaded,
+            language: .chinese
+        )
+        guard case let .resumedRetirement(tabID, backupURL) = resumed else {
+            Issue.record("Expected .resumedRetirement, got \(resumed)")
+            return
+        }
+        #expect(reloaded.tabs.count == 2)
+        #expect(reloaded.tabs.filter { $0.id == tabID }.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: paperURL.path))
+        #expect(FileManager.default.fileExists(atPath: backupURL.path))
+    }
+
+    @Test func emptyPinnedPapersDoesNotCreateEmptyNote() throws {
+        let env = try makeTempEnv()
+        defer { env.cleanup() }
+
+        let paperURL = try writePinnedPapersJSON(
+            in: env.dir,
+            papers: [(UUID(), "   \n  ")]
+        )
+        let outcome = LegacyDataMigrator.migrateLegacyPinnedPapersIfNeeded(
+            in: env.dir,
+            into: env.store,
+            language: .chinese
+        )
+        guard case let .retiredEmpty(backupURL) = outcome else {
+            Issue.record("Expected .retiredEmpty, got \(outcome)")
+            return
+        }
+        #expect(env.store.tabs.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: paperURL.path))
+        #expect(FileManager.default.fileExists(atPath: backupURL.path))
+    }
+
+    @Test func migrateAllMigratesBothGoalAndPinnedPapersInOneLaunch() throws {
+        let env = try makeTempEnv()
+        defer { env.cleanup() }
+
+        _ = try writeGoalJSON(in: env.dir, todos: [(UUID(), "旧待办条目", false, nil)])
+        _ = try writePinnedPapersJSON(in: env.dir, papers: [(UUID(), "旧桌面纸条条目")])
+
+        let batch = LegacyDataMigrator.migrateAllIfNeeded(
+            in: env.dir,
+            into: env.store,
+            language: .chinese
+        )
+        if case .migrated = batch.goal {} else { Issue.record("Expected goal migrated") }
+        if case .migrated = batch.pinnedPapers {} else { Issue.record("Expected pinned papers migrated") }
+        #expect(env.store.tabs.count == 3)
+
+        // Second call is completely idempotent.
+        let reloaded = NoteStore(defaults: env.defaults, archiveURL: env.archiveURL)
+        let second = LegacyDataMigrator.migrateAllIfNeeded(in: env.dir, into: reloaded, language: .chinese)
+        #expect(second == LegacyDataMigrator.BatchOutcome(goal: .notNeeded, pinnedPapers: .notNeeded))
+        #expect(reloaded.tabs.count == 3)
+    }
 }

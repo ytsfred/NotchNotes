@@ -190,11 +190,6 @@ final class AppSettingsStore: ObservableObject {
             refreshTheme()
         }
     }
-    @Published var printPaperStyle: PaperStyle {
-        didSet {
-            defaults.set(printPaperStyle.rawValue, forKey: Self.printPaperStyleKey)
-        }
-    }
     @Published var editorFontStyle: EditorFontStyle {
         didSet {
             defaults.set(editorFontStyle.rawValue, forKey: Self.editorFontStyleKey)
@@ -218,7 +213,6 @@ final class AppSettingsStore: ObservableObject {
     private static let customDrawerHeightKey = "notchNotes.customDrawerHeight"
     private static let languageKey = "notchNotes.language"
     private static let appearanceModeKey = "notchNotes.appearanceMode"
-    private static let printPaperStyleKey = "notchNotes.printPaperStyle"
     private static let editorFontStyleKey = "notchNotes.editorFontStyle"
 
     private let defaults: UserDefaults
@@ -343,8 +337,6 @@ final class AppSettingsStore: ObservableObject {
             ?? AppLanguage.defaultLanguage(forPreferredLanguages: preferredLanguages)
         let initialAppearance = defaults.string(forKey: Self.appearanceModeKey)
             .flatMap(AppearanceMode.init(rawValue:)) ?? .system
-        printPaperStyle = defaults.string(forKey: Self.printPaperStyleKey)
-            .flatMap(PaperStyle.init(rawValue:)) ?? .receipt
         editorFontStyle = defaults.string(forKey: Self.editorFontStyleKey)
             .flatMap(EditorFontStyle.init(rawValue:)) ?? .handwritten
         let systemIsDark = systemAppearanceIsDark ?? Self.currentSystemAppearanceIsDark()

@@ -15,74 +15,7 @@ struct BatchCOptimizationTests {
         return dir
     }
 
-    // MARK: - Module 2: Print Adaptive Duration, Fast-Forward & Frosted Rest Overlay
-
-    @Test func printFeedMotionAdaptiveDurationShortensShortNotesAndSupportsFastForwardToTear() {
-        var short = PrintFeedMotion(paperHeight: 140, reduceMotion: false, adaptiveDuration: true)
-        let tall = PrintFeedMotion(paperHeight: 460, reduceMotion: false, adaptiveDuration: true)
-        let legacy = PrintFeedMotion(paperHeight: 140, reduceMotion: false)
-
-        #expect(short.effectiveFeedDuration >= 1.0 && short.effectiveFeedDuration < 1.5)
-        #expect(tall.effectiveFeedDuration > short.effectiveFeedDuration && tall.effectiveFeedDuration <= 2.2)
-        #expect(legacy.effectiveFeedDuration == PrintFeedMotion.feedDuration)
-
-        short.start()
-        short.step(dt: 0.05)
-        #expect(short.phase == .feeding)
-        #expect(short.feedProgress < 1.0)
-
-        let jumped = short.fastForwardToTear()
-        #expect(jumped)
-        #expect(short.phase == .tearing)
-        #expect(short.feedProgress == 1.0)
-        #expect(short.elapsedInPhase == 0)
-        #expect(!short.isClippingTopEdge)
-        #expect(!short.isSlotExpanded)
-
-        // Calling again once already tearing must be a no-op.
-        let secondJump = short.fastForwardToTear()
-        #expect(!secondJump)
-    }
-
-    @Test func printPreviewFastForwardJumpsActiveFeedToTearingAndRetractsSlot() throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir("BatchCPrintFastForward")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let suite = "NotchNotesTests.BatchCPrintFastForward.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let settings = AppSettingsStore(defaults: defaults, systemAppearanceIsDark: true)
-        let imageStore = LocalImageStore(baseDirectoryURL: dir.appendingPathComponent("images"))
-        let controller = PrintPreviewController(
-            settingsStore: settings,
-            imageStore: imageStore,
-            allowsWindowPresentation: true,
-            allowsKeyFocus: false,
-            reduceMotionProvider: { false }
-        )
-        defer { controller.dismiss(animated: false) }
-
-        let display = DisplayMetrics(
-            displayID: 1,
-            frame: NSRect(x: -22000, y: 0, width: 1512, height: 982),
-            visibleFrame: NSRect(x: -22000, y: 40, width: 1512, height: 910),
-            measuredNotchSize: NSSize(width: 185, height: 32),
-            isBuiltIn: true,
-            isMain: true
-        )
-        controller.present(markdown: "一句话短便签", on: display, initialDelay: 10)
-        controller.startMotionForTesting()
-
-        #expect(controller.motion?.phase == .feeding)
-        #expect((controller.motion?.effectiveFeedDuration ?? 99) < 1.8)
-
-        let didFastForward = controller.fastForwardFeedIfNeeded()
-        #expect(didFastForward)
-        #expect(controller.motion?.phase == .tearing)
-        #expect(controller.motion?.feedProgress == 1.0)
-        #expect(!controller.fastForwardFeedIfNeeded())
-    }
+    // MARK: - Module 2: Frosted Rest Overlay
 
     @Test func restOverlayUsesFrostedVisualEffectBackdrop() {
         _ = NSApplication.shared

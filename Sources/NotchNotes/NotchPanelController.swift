@@ -1015,9 +1015,6 @@ final class NotchPanelController: NSObject {
     static let autoGrowBottomScreenMargin: CGFloat = 12
     private let startsEventMonitoring: Bool
     private var focusOverlay: FocusOverlayController?
-    let pinnedPaperStore: PinnedPaperStore
-    let pinnedPaperManager: PinnedPaperManager
-    let printPreviewController: PrintPreviewController
     private let pointerLocationProvider: () -> NSPoint
     private let pressedMouseButtonsProvider: () -> Int
     private let uptimeProvider: () -> TimeInterval
@@ -1242,19 +1239,6 @@ final class NotchPanelController: NSObject {
         self.displaysProvider = displaysProvider
         self.usesCustomFullScreenChecker = fullScreenChecker != nil
         self.fullScreenChecker = fullScreenChecker ?? Self.defaultFullScreenCheck(for:)
-        let resolvedPinnedStore = PinnedPaperStore(baseDirectoryURL: store.storageDirectoryURL)
-        self.pinnedPaperStore = resolvedPinnedStore
-        self.pinnedPaperManager = PinnedPaperManager(
-            store: resolvedPinnedStore,
-            settingsStore: settingsStore,
-            imageStore: self.imageStore,
-            allowsWindowPresentation: startsEventMonitoring
-        )
-        self.printPreviewController = PrintPreviewController(
-            settingsStore: settingsStore,
-            imageStore: self.imageStore,
-            allowsWindowPresentation: startsEventMonitoring
-        )
         hotPanel = NotchPanel(previous: nil)
         drawerPanel = NotchPanel(previous: nil)
         edgeHandlePanel = NotchPanel(previous: nil)
@@ -1271,23 +1255,14 @@ final class NotchPanelController: NSObject {
         store.onStorageDirectoryChanged = { [weak imageStore] newDirectory in
             imageStore?.updateBaseDirectory(newDirectory)
         }
-        store.onWillMigrateStorageDirectory = { [weak self] _, destinationDirectory in
-            try self?.pinnedPaperStore.prepareMigration(to: destinationDirectory)
-        }
         store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
             guard let self else { return }
-            self.printPreviewController.dismiss(animated: false)
-            self.pinnedPaperManager.closeAllWindowsWithoutDeleting()
-            self.pinnedPaperStore.rebind(to: switchResult.directoryURL)
             _ = LegacyDataMigrator.migrateAllIfNeeded(
                 in: switchResult.directoryURL,
                 into: self.store,
                 language: self.settingsStore.language
             )
             self.notePageSnapshotCache.invalidateAll()
-            if self.startsEventMonitoring {
-                self.pinnedPaperManager.restoreAll(in: self.currentDisplays())
-            }
         }
         slashPopupController.isDrawerExpanded = { [weak self] in
             self?.isExpanded == true
@@ -1309,40 +1284,12 @@ final class NotchPanelController: NSObject {
             self?.handleNoteSwipeSettled()
         }
         let activeFocusTimer = self.focusTimer
-        Publishers.CombineLatest(activeFocusTimer.$active, activeFocusTimer.$resting)
-            .map { $0 && $1 }
-            .removeDuplicates()
-            .filter { $0 }
-            .sink { [weak self] _ in
-                guard let self else { return }
-                if self.printPreviewController.isPresenting {
-                    self.printPreviewController.dismiss(animated: false)
-                }
-            }
-            .store(in: &settingsCancellables)
         if startsEventMonitoring {
             focusOverlay = FocusOverlayController(
                 timer: activeFocusTimer,
-                strings: { [settingsStore] in settingsStore.strings },
-                onBeforeRest: { [weak self] in
-                    guard let self else { return }
-                    if self.printPreviewController.isPresenting {
-                        self.printPreviewController.dismiss(animated: false)
-                    }
-                }
+                strings: { [settingsStore] in settingsStore.strings }
             )
             settingsStore.startObservingSystemAppearance()
-            PrintPaperExporter.cleanupStaleTemporaryShares()
-            pinnedPaperManager.restoreAll(in: currentDisplays())
-        }
-        printPreviewController.onPinRequested = { [weak self] snapshot, display, origin in
-            guard let self else { return }
-            _ = try self.pinnedPaperManager.pinOrThrow(
-                snapshot: snapshot,
-                on: display,
-                suggestedScreenOrigin: origin,
-                allDisplays: self.currentDisplays()
-            )
         }
         activeFocusTimer.$active.removeDuplicates().dropFirst().sink { [weak self] active in
             guard let self else { return }
@@ -1428,9 +1375,6 @@ final class NotchPanelController: NSObject {
         activate: Bool = true,
         onDisplay explicitDisplay: DisplayMetrics?
     ) {
-        if printPreviewController.isPresenting {
-            printPreviewController.dismiss(animated: false)
-        }
         if isRightEdgeDocked {
             suppressEdgeHoverReopenUntilExit = false
             if activate && isEdgeHandleHiddenForFullScreen {
@@ -1520,9 +1464,6 @@ final class NotchPanelController: NSObject {
     }
 
     private func toggle(animated: Bool, onDisplay display: DisplayMetrics?) {
-        if printPreviewController.isPresenting {
-            printPreviewController.dismiss(animated: false)
-        }
         if isRightEdgeDocked {
             if isRightEdgeRevealed && drawerPanel.allowsKeyActivation {
                 hideEdgeDockedPanel(animated: animated, returnFocus: true)
@@ -1571,9 +1512,6 @@ final class NotchPanelController: NSObject {
     }
 
     func setPinned(_ pinned: Bool, animated: Bool = true) {
-        if printPreviewController.isPresenting {
-            printPreviewController.dismiss(animated: false)
-        }
         guard drawerState.isPinned != pinned || (!pinned && isRightEdgeDocked) else { return }
         drawerState.highlightedNoteID = nil
 
@@ -2361,9 +2299,6 @@ final class NotchPanelController: NSObject {
         activate: Bool = false
     ) {
         guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen else { return }
-        if printPreviewController.isPresenting {
-            printPreviewController.dismiss(animated: false)
-        }
         cancelEdgeHoverEnter()
         cancelEdgeCollapse()
         if activate {
@@ -4633,61 +4568,8 @@ final class NotchPanelController: NSObject {
         return true
     }
 
-    func shareCurrentNote(createdAt: Date = Date()) {
-        let markdown = store.text
-        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard let targetDisplay = resolveShareDisplay() else { return }
-
-        drawerState.highlightedNoteID = nil
-        slashSession.reset()
-        slashPopupController.hide()
-        if let range = editorInteractionState.currentSelectionRange() {
-            store.updateSelection(for: store.activeTabID, range: range)
-        }
-        store.flush(waitForDisk: false)
-
-        let delay: TimeInterval
-        if isRightEdgeDocked {
-            // Preserve right-edge docked state; slide the revealed drawer back out of the way.
-            if isRightEdgeRevealed {
-                hideEdgeDockedPanel(animated: true, returnFocus: false, reason: .explicit)
-                delay = 0.24
-            } else {
-                delay = 0
-            }
-        } else if isPinned {
-            // Preserve floating window intact; never unpin or lose it.
-            delay = 0
-        } else {
-            // Docked at notch: collapse panel smoothly into the notch before expanding the slot.
-            collapse(animated: true, returnFocus: false)
-            delay = 0.24
-        }
-
-        printPreviewController.present(
-            markdown: markdown,
-            createdAt: createdAt,
-            on: targetDisplay,
-            initialDelay: delay
-        )
-    }
-
-    func resolveShareDisplay() -> DisplayMetrics? {
-        if isRightEdgeDocked {
-            return resolvedDockedEdgeDisplay() ?? activeExpandedDisplay() ?? resolveDisplay()
-        }
-        if isPinned {
-            return displayForFloatingPanel() ?? activeExpandedDisplay() ?? resolveDisplay()
-        }
-        return activeExpandedDisplay() ?? resolveDisplay()
-    }
-
     @discardableResult
     func handleDrawerEscape() -> Bool {
-        if printPreviewController.isPresenting {
-            printPreviewController.dismiss(animated: true)
-            return true
-        }
         if drawerState.highlightedNoteID != nil {
             drawerState.highlightedNoteID = nil
             return true
@@ -4807,9 +4689,6 @@ final class NotchPanelController: NSObject {
             layout: layout,
             onResetFloatingHeight: { [weak self] in
                 self?.resetFloatingHeightToAutoFit(animated: true)
-            },
-            onShareNote: { [weak self] in
-                self?.shareCurrentNote()
             },
             onWindowDragBegin: { [weak self] event in
                 guard let self else { return false }
@@ -5890,9 +5769,6 @@ final class NotchPanelController: NSObject {
     private func handleScreenParametersChanged() {
         refreshCachedDisplays()
         invalidatePendingFullScreenChecks()
-        let latestDisplays = currentDisplays()
-        printPreviewController.handleDisplaysChanged(latestDisplays)
-        pinnedPaperManager.reclampAllWindows(in: latestDisplays)
         if isNativeWindowDragging {
             // Never mutate drawerPanel frame/styleMask/collectionBehavior/level mid-system-drag.
             clearNotchSnapHint()
@@ -6452,9 +6328,6 @@ final class NotchPanelController: NSObject {
         }
         ipcServer?.stop()
         ipcServer = nil
-        printPreviewController.dismiss(animated: false)
-        pinnedPaperManager.closeAllWindowsWithoutDeleting()
-        pinnedPaperStore.flush()
         hotPanel.orderOut(nil)
         edgeHandlePanel.orderOut(nil)
         store.flush(waitForDisk: true)

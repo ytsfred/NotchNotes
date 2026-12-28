@@ -347,7 +347,6 @@ struct BottomBarSnapshotTests {
             let hoverTargets: [(String, ToolbarPreviewHoverTarget?)] = [
                 ("10-hover-none", nil),
                 ("11-hover-height-reset", .heightReset),
-                ("12-hover-share", .share),
                 ("13-hover-focus-idle", .focusStart),
                 ("14-hover-settings", .settings)
             ]

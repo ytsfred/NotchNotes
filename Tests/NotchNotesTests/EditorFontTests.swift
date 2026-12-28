@@ -34,32 +34,6 @@ struct EditorFontResolverAndStyleTests {
         }
     }
 
-    @Test func printPaperRenderingFollowsEditorFontStyleAcrossAllThreeStyles() throws {
-        guard NSFont(name: "HannotateSC-W5", size: 15) != nil else { return }
-
-        let fixedDate = Date(timeIntervalSince1970: 1_766_563_200)
-        let sample = "# 周末露营\n正文 **加粗** *斜体* `code`\n- [ ] 待办项\n- [x] 已完成"
-
-        for style in PaperStyle.allCases {
-            let snapSystem = PaperSnapshot(markdown: sample, createdAt: fixedDate, style: style, fontStyle: .system)
-            let snapHandwritten = PaperSnapshot(markdown: sample, createdAt: fixedDate, style: style, fontStyle: .handwritten)
-
-            let sysFonts = PaperFontSet(snapshot: snapSystem)
-            let hwFonts = PaperFontSet(snapshot: snapHandwritten)
-            #expect(!sysFonts.isHandwrittenActive)
-            #expect(hwFonts.isHandwrittenActive)
-            #expect(hwFonts.bodyNSFont.fontName == "HannotateSC-W5")
-            #expect(hwFonts.footerNSFont.fontName == "HannotateSC-W5")
-            #expect(!sysFonts.bodyNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
-            #expect(sysFonts.inlineCodeNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
-            #expect(hwFonts.inlineCodeNSFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
-
-            let exportSystem = try #require(PrintPaperExporter.renderExport(snapshot: snapSystem))
-            let exportHandwritten = try #require(PrintPaperExporter.renderExport(snapshot: snapHandwritten))
-            #expect(exportSystem.pngData != exportHandwritten.pngData)
-        }
-    }
-
     @Test func markdownEditorAppliesHandwrittenHeadingBoldObliqueItalicAndKeepsMonospaceCode() throws {
         guard NSFont(name: "HannotateSC-W5", size: 15) != nil else { return }
         let sample = "# 标题\n正文 **粗体** *斜体* `code`"

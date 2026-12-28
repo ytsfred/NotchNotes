@@ -881,8 +881,8 @@ struct NotchIdlePowerV2Tests {
     // Verify integration with independent Pomodoro (daf7e18):
     // 1. Starting Pomodoro while collapsed with stationary pointer in the new wing opens via schedulePointerReevaluation;
     // 2. Starting Pomodoro while expanded keeps panel open with exact monitor/timer states in hover & click modes;
-    // 3. When focus round ends and auto-dismisses PrintShare preview, no polling timer leaks.
-    @Test func pomodoroStartWhileExpandedAndRestDismissingPrintPreviewKeepCleanMonitorAndTimerState() async throws {
+    // 3. When focus round ends and enters rest, no polling timer leaks.
+    @Test func pomodoroStartWhileExpandedAndEnteringRestKeepCleanMonitorAndTimerState() async throws {
         // 1. Hover mode: stationary pointer in the Pomodoro wing opens via schedulePointerReevaluation when started.
         var clock = Date(timeIntervalSince1970: 1_700_000_000)
         let hoverTimer = FocusTimer(now: { clock }, chime: {})
@@ -912,19 +912,12 @@ struct NotchIdlePowerV2Tests {
         #expect(c.isNotchLocalMouseMovedMonitorActive)
         #expect(!c.isMousePollingTimerActive)
 
-        // 3. PrintShare presented while Pomodoro running -> focus round ends -> preview auto-dismissed with zero lingering timer.
-        c.noteStore.updateText("# 番茄钟结束收吐纸测试\n正文内容")
-        c.shareCurrentNote(createdAt: clock)
-        #expect(c.printPreviewController.isPresenting)
-        await waitUntil { !c.isExpanded }
-        #expect(!c.isMousePollingTimerActive)
-
+        // 3. Focus round ends -> enters rest with zero lingering polling timer.
         clock = clock.addingTimeInterval(Double(FocusTimer.focusMinutes * 60) + 1)
         c.focusTimer.refresh()
-        await waitUntil { c.focusTimer.resting && !c.printPreviewController.isPresenting }
+        await waitUntil { c.focusTimer.resting }
         #expect(c.focusTimer.resting)
-        #expect(!c.printPreviewController.isPresenting, "Entering rest must dismiss PrintShare preview")
-        #expect(!c.isMousePollingTimerActive, "Dismissing PrintShare preview on rest must leave no polling timer")
+        #expect(!c.isMousePollingTimerActive, "Entering rest must leave no polling timer")
         #expect(c.isNotchGlobalMouseMovedMonitorActive)
         #expect(c.isNotchLocalMouseMovedMonitorActive)
         c.focusTimer.stop()

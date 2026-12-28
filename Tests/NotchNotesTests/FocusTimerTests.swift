@@ -423,54 +423,7 @@ struct FocusTimerTests {
         #expect(!overlay.isShowingRest)
     }
 
-    // MARK: - 6. Print Preview Dismissed Before Rest; Pinned Desktop Papers Untouched
-
-    @Test func focusCompletionDismissesPrintPreviewBeforeRestWithoutAffectingPinnedPapers() throws {
-        var now = Date(timeIntervalSince1970: 40_000)
-        let display = DisplayMetrics(
-            displayID: 777,
-            frame: NSRect(x: 0, y: 0, width: 1512, height: 982),
-            visibleFrame: NSRect(x: 0, y: 0, width: 1512, height: 950),
-            measuredNotchSize: NSSize(width: 185, height: 32),
-            isBuiltIn: true,
-            isMain: true
-        )
-        let env = try makeIsolatedEnv(now: { now }, chime: {}, displays: [display])
-        defer { env.cleanup() }
-
-        let c = env.controller
-        // Pin a paper onto desktop first.
-        let pinnedSnapshot = PaperSnapshot(markdown: "# 桌面的纸\n不要收掉", createdAt: now, style: .receipt)
-        let pinned = try c.pinnedPaperManager.pinOrThrow(
-            snapshot: pinnedSnapshot,
-            on: display,
-            suggestedScreenOrigin: CGPoint(x: 100, y: 300),
-            allDisplays: [display]
-        )
-        #expect(c.pinnedPaperStore.papers.count == 1)
-
-        // Start a print preview session (吐纸进行中).
-        c.printPreviewController.present(
-            markdown: "# 吐纸预览\n正在吐纸",
-            createdAt: now,
-            on: display,
-            initialDelay: 0
-        )
-        #expect(c.printPreviewController.isPresenting)
-
-        // Start timer and reach focus completion -> enters rest.
-        c.focusTimer.start()
-        now += 25 * 60
-        c.focusTimer.refresh()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-
-        #expect(c.focusTimer.resting)
-        #expect(!c.printPreviewController.isPresenting)
-        #expect(c.pinnedPaperStore.papers.count == 1)
-        #expect(c.pinnedPaperStore.papers.first?.id == pinned.id)
-    }
-
-    // MARK: - 8. Closed Notch Status Text & RunLoop Countdown
+    // MARK: - 6. Closed Notch Status Text & RunLoop Countdown
 
     @Test func notchStatusLabelsUseIndependentCopy() {
         var now = Date(timeIntervalSince1970: 50_000)
