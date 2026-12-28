@@ -140,7 +140,7 @@ func runProbe() throws {
         if i % 4 == 0 { c.focusTimer.stop() }
         let screen = screens[(i / 4) % screens.count]
         point = NSPoint(x: screen.frame.midX, y: screen.frame.midY)
-        c.expand(animated: false, activate: false, routingToGoalIfFirstOpenToday: false)
+        c.expand(animated: false, activate: false)
         c.setPinned(true, animated: false)
         panel.contentView?.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.005))
@@ -193,7 +193,7 @@ func runProbe() throws {
                     approxEqual(c.hotPanelForTesting.frame, expectedHot),
                     "phase1 iter \(i) snap: hot frame mismatch got=\(c.hotPanelForTesting.frame) want=\(expectedHot)"
                 )
-                c.expand(animated: false, activate: false, routingToGoalIfFirstOpenToday: false)
+                c.expand(animated: false, activate: false)
                 c.setPinned(true, animated: false)
                 panel.contentView?.layoutSubtreeIfNeeded()
                 RunLoop.main.run(until: Date().addingTimeInterval(0.005))
@@ -250,7 +250,7 @@ func runProbe() throws {
         if !c.isExpanded || currentPhase2ScreenID != screen.displayID {
             if c.isPinned { c.setPinned(false, animated: false) }
             if c.isExpanded { c.collapse(animated: false) }
-            c.expand(animated: false, activate: false, routingToGoalIfFirstOpenToday: false)
+            c.expand(animated: false, activate: false)
             currentPhase2ScreenID = screen.displayID
         }
         let targetLayout = layout(for: screen)
@@ -289,7 +289,7 @@ func runProbe() throws {
     if c.isPinned { c.setPinned(false, animated: false) }
     if !c.isExpanded {
         point = NSPoint(x: screens[0].frame.midX, y: screens[0].frame.midY)
-        c.expand(animated: false, activate: false, routingToGoalIfFirstOpenToday: false)
+        c.expand(animated: false, activate: false)
     }
     for i in 0..<count {
         let screen = screens[(i / 4) % screens.count]
