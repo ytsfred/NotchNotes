@@ -10,7 +10,6 @@ enum NotchHaptics {
         case detachToFloating
         case swipeCommit
         case swipeBoundary
-        case heroTodoTear
         case printTearOff
         case restSkipCompleted
 
@@ -18,7 +17,7 @@ enum NotchHaptics {
             switch self {
             case .snapTargetHit, .edgeDockTargetHit, .swipeCommit, .printTearOff:
                 return .alignment
-            case .detachToFloating, .heroTodoTear, .restSkipCompleted:
+            case .detachToFloating, .restSkipCompleted:
                 return .levelChange
             case .swipeBoundary:
                 return .generic

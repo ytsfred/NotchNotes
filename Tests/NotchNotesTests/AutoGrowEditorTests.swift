@@ -77,7 +77,6 @@ struct AutoGrowEditorTests {
             pointerLocationProvider: { NSPoint(x: resolvedDisplays[0].frame.midX, y: resolvedDisplays[0].frame.midY) },
             displaysProvider: { resolvedDisplays }
         )
-        controller.goalStore.markOpenedTodayForTesting()
 
         let cleanup: @MainActor () -> Void = {
             controller.collapse(animated: false)

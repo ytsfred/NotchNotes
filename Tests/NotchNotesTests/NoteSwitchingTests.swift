@@ -304,17 +304,11 @@ struct NoteSwitchingIntegrationTests {
         return root.subviews.lazy.compactMap(findTextView(in:)).first
     }
 
-    private func findGoalAddRow(in root: NSView?) -> GoalRowNSTextView? {
-        guard let root else { return nil }
-        if let tv = root as? GoalRowNSTextView, tv.role == .addRow { return tv }
-        return root.subviews.lazy.compactMap(findGoalAddRow(in:)).first
-    }
-
     private func withController(
         placement: PanelPlacement,
         reduceMotion: Bool = false,
         pressedButtons: @escaping () -> Int = { 0 },
-        body: (NotchPanelController, NoteStore, GoalStore, [UUID]) throws -> Void
+        body: (NotchPanelController, NoteStore, [UUID]) throws -> Void
     ) throws {
         let suite = "NoteSwitchingTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -328,11 +322,6 @@ struct NoteSwitchingIntegrationTests {
         let tab1 = store.activeTabID
         let tab2 = store.addTab(text: "# 笔记二\n第二篇自造测试内容", select: false).id
         let tab3 = store.addTab(text: "# 笔记三\n第三篇自造测试内容", select: false).id
-
-        let goalStore = GoalStore(baseDirectoryURL: tempDir)
-        _ = goalStore.appendTodo(text: "测试待办一")
-        _ = goalStore.appendTodo(text: "测试待办二")
-        goalStore.flush()
 
         let settings = AppSettingsStore(
             defaults: defaults,
@@ -350,7 +339,6 @@ struct NoteSwitchingIntegrationTests {
 
         let controller = NotchPanelController(
             store: store,
-            goalStore: goalStore,
             settingsStore: settings,
             fileShelfStore: FileShelfStore(defaults: defaults),
             startsIPCServer: false,
@@ -360,9 +348,7 @@ struct NoteSwitchingIntegrationTests {
             fullScreenChecker: { _ in false },
             reduceMotionProvider: { reduceMotion }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer {
-            controller.drawerState.cancelTodayAnimationsIfNeeded()
             controller.collapse(animated: false)
             controller.drawerPanel.orderOut(nil)
             controller.flush()
@@ -383,51 +369,47 @@ struct NoteSwitchingIntegrationTests {
         }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
 
-        try body(controller, store, goalStore, [tab1, tab2, tab3])
+        try body(controller, store, [tab1, tab2, tab3])
     }
 
     @Test func twoFingerSwipeWorksAcrossAllThreeWindowFormsWithoutMovingOrCollapsing() throws {
         for placement in PanelPlacement.allCases {
-            try withController(placement: placement) { controller, store, _, tabs in
+            try withController(placement: placement) { controller, store, tabs in
                 let panel = controller.drawerPanel
                 let initialOriginX = panel.frame.origin.x
                 let initialRightEdgeRevealed = controller.isRightEdgeRevealed
 
-                // Start on Note 1 (page index 1). Swipe left -> Note 2 (with momentum that must NOT flip to Note 3!)
-                #expect(controller.currentNotebookPageIndex == 1)
+                // Start on Note 1 (page index 0). Swipe left -> Note 2 (with momentum that must NOT flip to Note 3!)
+                #expect(controller.currentNotebookPageIndex == 0)
                 try sendHorizontalSwipe(to: panel, deltas: [(-20, 0), (-90, 0)], includeMomentumDeltaX: -120)
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
                 #expect(store.activeTabID == tabs[1], "Placement \(placement): expected Note 2 after one swipe + momentum")
-                #expect(controller.currentNotebookPageIndex == 2)
+                #expect(controller.currentNotebookPageIndex == 1)
 
                 // Rapid second swipe left -> Note 3
                 try sendHorizontalSwipe(to: panel, deltas: [(-25, 0), (-95, 0)], includeMomentumDeltaX: -80)
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
                 #expect(store.activeTabID == tabs[2], "Placement \(placement): expected Note 3")
-                #expect(controller.currentNotebookPageIndex == 3)
+                #expect(controller.currentNotebookPageIndex == 2)
 
-                // Swipe left at last note -> boundary bounce, does NOT wrap to Today page
+                // Swipe left at last note -> boundary bounce, does NOT wrap
                 try sendHorizontalSwipe(to: panel, deltas: [(-25, 0), (-110, 0)])
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
                 #expect(store.activeTabID == tabs[2], "Placement \(placement): last note must not wrap")
-                #expect(!controller.drawerState.isShowingGoalPage)
 
                 // Diagonal swipe right must NOT flip
                 try sendHorizontalSwipe(to: panel, deltas: [(20, 20), (80, 75)])
                 #expect(store.activeTabID == tabs[2], "Placement \(placement): diagonal swipe must not flip")
 
-                // Swipe right three times: Note 3 -> Note 2 -> Note 1 -> Today page (index 0)
+                // Swipe right twice: Note 3 -> Note 2 -> Note 1 (index 0)
                 try sendHorizontalSwipe(to: panel, deltas: [(20, 0), (95, 0)])
                 #expect(store.activeTabID == tabs[1])
                 try sendHorizontalSwipe(to: panel, deltas: [(20, 0), (95, 0)])
                 #expect(store.activeTabID == tabs[0])
-                try sendHorizontalSwipe(to: panel, deltas: [(20, 0), (95, 0)])
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-                #expect(controller.drawerState.isShowingGoalPage, "Placement \(placement): expected Today page at index 0")
 
-                // Swipe right at Today page -> boundary bounce, stays on Today page
+                // Swipe right at Note 1 -> boundary bounce, stays on Note 1
                 try sendHorizontalSwipe(to: panel, deltas: [(20, 0), (110, 0)])
-                #expect(controller.drawerState.isShowingGoalPage)
+                #expect(store.activeTabID == tabs[0])
 
                 // Floating must not drift horizontally; right-edge must stay revealed
                 if placement == .floating {
@@ -442,7 +424,7 @@ struct NoteSwitchingIntegrationTests {
 
     @Test func optionCommandArrowsSwitchPagesKeepCommandArrowsFreeAndFocusNewPage() throws {
         for placement in PanelPlacement.allCases {
-            try withController(placement: placement) { controller, store, _, tabs in
+            try withController(placement: placement) { controller, store, tabs in
                 let panel = controller.drawerPanel
                 panel.allowsKeyActivation = true
                 panel.makeKeyAndOrderFront(nil)
@@ -463,25 +445,13 @@ struct NoteSwitchingIntegrationTests {
                 let editor2 = try #require(findTextView(in: panel.contentView))
                 #expect(panel.firstResponder === editor2)
 
-                // ⌥⌘← twice: Note 2 -> Note 1 -> Today page
+                // ⌥⌘←: Note 2 -> Note 1, and at Note 1 boundary stays on Note 1
                 #expect(controller.handleNoteKey(code: 123, characters: "", modifiers: arrowFlags) == true)
                 #expect(store.activeTabID == tabs[0])
                 #expect(controller.handleNoteKey(code: 123, characters: "", modifiers: arrowFlags) == true)
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
-                #expect(controller.drawerState.isShowingGoalPage)
-                #expect(panel.firstResponder is GoalRowNSTextView)
-
-                // At Today page boundary, ⌥⌘← stays on Today page
-                #expect(controller.handleNoteKey(code: 123, characters: "", modifiers: arrowFlags) == true)
-                #expect(controller.drawerState.isShowingGoalPage)
-
-                // ⌥⌘→ from Today page -> Note 1 and lands focus back into Note 1 editor!
-                #expect(controller.handleNoteKey(code: 124, characters: "", modifiers: arrowFlags) == true)
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
-                #expect(!controller.drawerState.isShowingGoalPage)
                 #expect(store.activeTabID == tabs[0])
                 let editor1 = try #require(findTextView(in: panel.contentView))
-                #expect(panel.firstResponder === editor1, "Placement \(placement): focus must land in Note 1 after leaving Today page")
+                #expect(panel.firstResponder === editor1, "Placement \(placement): focus must stay in Note 1")
 
                 // ⌘1-3 still works as before
                 #expect(controller.handleNoteKey(code: 20, characters: "3", modifiers: [.command]) == true)
@@ -491,7 +461,7 @@ struct NoteSwitchingIntegrationTests {
     }
 
     @Test func unsavedEditsArePreservedWithoutLeakingOnImmediateSwitch() throws {
-        try withController(placement: .notch) { controller, store, _, tabs in
+        try withController(placement: .notch) { controller, store, tabs in
             let panel = controller.drawerPanel
             panel.allowsKeyActivation = true
             panel.makeKeyAndOrderFront(nil)
@@ -515,13 +485,13 @@ struct NoteSwitchingIntegrationTests {
     }
 
     @Test func imeCompositionProtectsAgainstLosingOrMisCommittingText() throws {
-        try withController(placement: .notch) { controller, store, _, tabs in
+        try withController(placement: .notch) { controller, store, tabs in
             let panel = controller.drawerPanel
             panel.allowsKeyActivation = true
             panel.makeKeyAndOrderFront(nil)
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
 
-            // 1. IME composing in Note 1 editor
+            // IME composing in Note 1 editor
             let editor = try #require(findTextView(in: panel.contentView))
             panel.makeFirstResponder(editor)
             let endLoc = (editor.string as NSString).length
@@ -541,59 +511,13 @@ struct NoteSwitchingIntegrationTests {
             #expect(editor.hasMarkedText())
             #expect(editor.string == beforeString)
 
-            // Finish composition cleanly, then ⌥⌘← to Today page
+            // Finish composition cleanly, then ⌥⌘→ to Note 2
             editor.insertText("你好", replacementRange: NSRange(location: NSNotFound, length: 0))
             #expect(!editor.hasMarkedText())
-            #expect(controller.handleNoteKey(code: 123, characters: "", modifiers: [.option, .command]) == true)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
-            #expect(controller.drawerState.isShowingGoalPage)
-            #expect(store.tabs[0].text.contains("你好"))
-
-            // 2. IME composing in Today page addRow
-            let addRow = try #require(findGoalAddRow(in: panel.contentView))
-            panel.makeFirstResponder(addRow)
-            addRow.setMarkedText("daiban", selectedRange: NSRange(location: 6, length: 0), replacementRange: NSRange(location: 0, length: 0))
-            #expect(addRow.hasMarkedText())
             #expect(controller.handleNoteKey(code: 124, characters: "", modifiers: [.option, .command]) == true)
-            #expect(controller.drawerState.isShowingGoalPage, "Must stay on Today page while composing")
-            #expect(addRow.hasMarkedText(), "Today IME marked text must stay intact")
-            #expect(addRow.string == "daiban")
-        }
-    }
-
-    @Test func todayPageReorderAndTypingTodoAreNotStolenOrLostBySwipe() throws {
-        try withController(placement: .notch) { controller, store, goalStore, tabs in
-            let panel = controller.drawerPanel
-            panel.allowsKeyActivation = true
-            panel.makeKeyAndOrderFront(nil)
-
-            // Move to Today page
-            #expect(controller.handleNoteKey(code: 123, characters: "", modifiers: [.option, .command]) == true)
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
-            #expect(controller.drawerState.isShowingGoalPage)
-
-            // 1. While reordering a todo, horizontal swipe must NOT steal or switch
-            controller.drawerState.isReorderingTodayTodo = true
-            try sendHorizontalSwipe(to: panel, deltas: [(-20, 0), (-120, 0)])
-            #expect(controller.drawerState.isShowingGoalPage)
-            controller.drawerState.isReorderingTodayTodo = false
-
-            // 2. Typing a new todo in addRow: sub-threshold swipe bounce-back keeps draft intact
-            let addRow = try #require(findGoalAddRow(in: panel.contentView))
-            panel.makeFirstResponder(addRow)
-            addRow.insertText("买鲜牛奶", replacementRange: NSRange(location: 0, length: 0))
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-
-            try sendHorizontalSwipe(to: panel, deltas: [(-12, 0), (-15, 0)]) // below threshold
-            #expect(controller.drawerState.isShowingGoalPage)
-            #expect(addRow.string == "买鲜牛奶")
-
-            // 3. Full swipe past threshold commits the typed todo into goalStore before leaving Today page
-            try sendHorizontalSwipe(to: panel, deltas: [(-20, 0), (-100, 0)])
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-            #expect(!controller.drawerState.isShowingGoalPage)
-            #expect(store.activeTabID == tabs[0])
-            #expect(goalStore.undoneTodos.contains(where: { $0.text == "买鲜牛奶" }), "Typed todo must be saved when swiping out of Today page")
+            #expect(store.activeTabID == tabs[1])
+            #expect(store.tabs[0].text.contains("你好"))
         }
     }
 
@@ -639,7 +563,7 @@ struct NoteSwitchingIntegrationTests {
 
     @Test func longNoteScrollThenHorizontalSwipeAndMouseWheelExclusion() throws {
         for placement in PanelPlacement.allCases {
-            try withController(placement: placement) { controller, store, _, tabs in
+            try withController(placement: placement) { controller, store, tabs in
                 let panel = controller.drawerPanel
                 let root = try #require(panel.contentView)
                 let editor = try #require(findTextView(in: root))
@@ -672,28 +596,18 @@ struct NoteSwitchingIntegrationTests {
         }
     }
 
-    @Test func pinnedNoteOrderAndTodayCompletionPersistAcrossSwitches() throws {
-        try withController(placement: .notch) { controller, store, goalStore, tabs in
-            let panel = controller.drawerPanel
-            // Pin Note 3 -> top dots order becomes [Today, Note 3, Note 1, Note 2]
+    @Test func pinnedNoteOrderPersistsAcrossSwitches() throws {
+        try withController(placement: .notch) { controller, store, tabs in
+            // Pin Note 3 -> top dots order becomes [Note 3, Note 1, Note 2]
             store.setPinned(true, for: tabs[2])
             #expect(store.tabs.map(\.id) == [tabs[2], tabs[0], tabs[1]])
 
-            // Currently on Note 1 (index 2). ⌥⌘← should go to pinned Note 3 (index 1), then Today (index 0)
+            // Currently on Note 1 (index 1). ⌥⌘← should go to pinned Note 3 (index 0)
             #expect(controller.handleNoteKey(code: 123, characters: "", modifiers: [.option, .command]) == true)
             #expect(store.activeTabID == tabs[2])
+            // At index 0 boundary, ⌥⌘← stays on Note 3
             #expect(controller.handleNoteKey(code: 123, characters: "", modifiers: [.option, .command]) == true)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
-            #expect(controller.drawerState.isShowingGoalPage)
-
-            // Complete hero todo on Today page, then immediately swipe to Note 3 (index 1)
-            let heroID = try #require(goalStore.heroTodo?.id)
-            #expect(controller.drawerState.triggerTodayHeroCompleteForTesting?() == true)
-            try sendHorizontalSwipe(to: panel, deltas: [(-20, 0), (-100, 0)])
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
-            #expect(!controller.drawerState.isShowingGoalPage)
             #expect(store.activeTabID == tabs[2])
-            #expect(goalStore.doneTodos.contains(where: { $0.id == heroID }), "Completed todo must persist after immediate swipe away")
         }
     }
 
@@ -847,11 +761,6 @@ struct NoteSwitchingIntegrationTests {
             store.updateSelection(for: longTab, range: NSRange(location: (("# 长笔记\n\(longMarkdown)") as NSString).length, length: 0))
             store.updateSelection(for: imgTab, range: NSRange(location: (imageAndCodeMarkdown as NSString).length, length: 0))
 
-            let goalStore = GoalStore(baseDirectoryURL: tempDir)
-            _ = goalStore.appendTodo(text: "验收像素级无跳变滑动")
-            _ = goalStore.appendTodo(text: "检查深浅色与双字体")
-            goalStore.flush()
-
             let settings = AppSettingsStore(
                 defaults: defaults,
                 launchAtLoginController: NoteSwitchLaunchAtLoginStub(),
@@ -873,7 +782,6 @@ struct NoteSwitchingIntegrationTests {
 
             let controller = NotchPanelController(
                 store: store,
-                goalStore: goalStore,
                 settingsStore: settings,
                 fileShelfStore: FileShelfStore(defaults: defaults),
                 startsIPCServer: false,
@@ -883,10 +791,8 @@ struct NoteSwitchingIntegrationTests {
                 fullScreenChecker: { _ in false },
                 reduceMotionProvider: { false }
             )
-            controller.goalStore.markOpenedTodayForTesting()
             controller.usesManualSwipeClockForTesting = true
             defer {
-                controller.drawerState.cancelTodayAnimationsIfNeeded()
                 controller.collapse(animated: false)
                 controller.drawerPanel.orderOut(nil)
                 controller.flush()
@@ -941,13 +847,12 @@ struct NoteSwitchingIntegrationTests {
                 )
             }
 
-            // 1. Swipe right to Today page -> compare Today incoming snapshot vs live Today page
-            try assertIncomingMatchesLive(direction: -1, targetDescription: "today-page")
-            #expect(controller.drawerState.isShowingGoalPage)
-
-            // 2. Swipe left to Start note -> swipe left to Rich Markdown note (headings/todos/lists/code)
-            try assertIncomingMatchesLive(direction: 1, targetDescription: "start-note")
+            // 1. Swipe left from Start note to Rich Markdown note (headings/todos/lists/code)
             try assertIncomingMatchesLive(direction: 1, targetDescription: "rich-markdown")
+            #expect(store.activeTabID == richTab)
+            // Swipe right back to Start note and left again to Rich
+            try assertIncomingMatchesLive(direction: -1, targetDescription: "start-note")
+            try assertIncomingMatchesLive(direction: 1, targetDescription: "rich-markdown-return")
             #expect(store.activeTabID == richTab)
 
             // 3. Swipe left to Long note, scroll it to the middle (y = 180pt), swipe right to Rich, then swipe back left to Long note at y = 180pt!
@@ -1001,7 +906,7 @@ struct NoteSwitchingIntegrationTests {
         }
 
         // 2. Real panel mid-flight catch with zero position jump + live CADisplayLink check
-        try withController(placement: .notch) { controller, store, _, tabs in
+        try withController(placement: .notch) { controller, store, tabs in
             let panel = controller.drawerPanel
             // First verify live release activates CADisplayLink
             panel.sendEvent(try makeScrollEvent(deltaX: -25, deltaY: 0, phase: 1))
@@ -1040,7 +945,7 @@ struct NoteSwitchingIntegrationTests {
 
     @Test func floatingAndRightEdgeHeightTransitionsSmoothlyAfterSwipeWithoutMidSlideClipping() throws {
         for placement in [PanelPlacement.floating, PanelPlacement.rightEdge] {
-            try withController(placement: placement) { controller, store, _, tabs in
+            try withController(placement: placement) { controller, store, tabs in
                 controller.usesManualSwipeClockForTesting = true
                 controller.simulatesLiveHeightAnimationForTesting = true
 
@@ -1139,7 +1044,6 @@ struct NoteSwitchingIntegrationTests {
             fullScreenChecker: { _ in false },
             reduceMotionProvider: { false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         controller.usesManualSwipeClockForTesting = true
         defer {
             controller.collapse(animated: false)

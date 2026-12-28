@@ -2,24 +2,16 @@ import AppKit
 import Foundation
 import SwiftUI
 
-/// Ordered page identity matching the top dots bar: page 0 is the Today to-do page,
-/// followed by every note tab in `NoteStore.tabs` order (pinned notes first).
+/// Ordered page identity matching the top dots bar: every note tab in `NoteStore.tabs` order (pinned notes first).
 enum NotebookPage: Equatable, Hashable, Sendable {
-    case goal
     case note(UUID)
 
     static func orderedPages(tabs: [NoteTab]) -> [NotebookPage] {
-        [.goal] + tabs.map { .note($0.id) }
+        tabs.map { .note($0.id) }
     }
 
-    static func currentIndex(isShowingGoalPage: Bool, activeTabID: UUID, tabs: [NoteTab]) -> Int {
-        if isShowingGoalPage {
-            return 0
-        }
-        guard let tabIndex = tabs.firstIndex(where: { $0.id == activeTabID }) else {
-            return tabs.isEmpty ? 0 : 1
-        }
-        return tabIndex + 1
+    static func currentIndex(activeTabID: UUID, tabs: [NoteTab]) -> Int {
+        tabs.firstIndex(where: { $0.id == activeTabID }) ?? 0
     }
 
     static func neighbor(
@@ -515,7 +507,7 @@ final class NoteSwipePresentationState: ObservableObject {
     @Published var visualOffset: CGFloat = 0
     @Published var isInteracting: Bool = false
     @Published var isAnimatingSettle: Bool = false
-    /// High-DPI Retina snapshot rendered by the real offscreen editor / GoalPageView.
+    /// High-DPI Retina snapshot rendered by the real offscreen editor.
     /// During interactive drag: holds the incoming neighbor page on `incomingSide`.
     /// During commit settle: holds the incoming page gliding smoothly into `0` while
     /// the real view finishes laying out underneath.

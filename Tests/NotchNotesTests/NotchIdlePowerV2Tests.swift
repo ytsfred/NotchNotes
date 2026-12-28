@@ -889,7 +889,6 @@ struct NotchIdlePowerV2Tests {
         let env = try makeEnv(triggerMode: .hover, focusTimer: hoverTimer)
         defer { env.cleanup() }
         let c = env.controller
-        c.goalStore.markOpenedTodayForTesting()
 
         let baseHot = c.currentHotFrame
         let wingPoint = NSPoint(x: baseHot.minX - 40, y: baseHot.midY)
@@ -935,7 +934,6 @@ struct NotchIdlePowerV2Tests {
         let clickEnv = try makeEnv(triggerMode: .click)
         defer { clickEnv.cleanup() }
         let cc = clickEnv.controller
-        cc.goalStore.markOpenedTodayForTesting()
         cc.expand(animated: false, activate: true)
         cc.focusTimer.start()
         try await Task.sleep(for: .milliseconds(60))

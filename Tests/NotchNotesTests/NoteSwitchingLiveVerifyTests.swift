@@ -121,12 +121,6 @@ struct NoteSwitchingLiveVerifyTests {
         return root.subviews.lazy.compactMap(findTextView(in:)).first
     }
 
-    private func findGoalAddRow(in root: NSView?) -> GoalRowNSTextView? {
-        guard let root else { return nil }
-        if let tv = root as? GoalRowNSTextView, tv.role == .addRow { return tv }
-        return root.subviews.lazy.compactMap(findGoalAddRow(in:)).first
-    }
-
     private func encodeFramesToMP4(
         frames: [(t: TimeInterval, image: CGImage)],
         tempFramesDir: URL,
@@ -309,12 +303,6 @@ struct NoteSwitchingLiveVerifyTests {
             store.updateSelection(for: tab2, range: NSRange(location: (note2Text as NSString).length, length: 0))
             store.updateSelection(for: tab3, range: NSRange(location: (note3Text as NSString).length, length: 0))
 
-            let goalStore = GoalStore(baseDirectoryURL: tempDir)
-            _ = goalStore.appendTodo(text: "验收像素级无跳变滑动与 60fps 录屏")
-            _ = goalStore.appendTodo(text: "核对悬浮窗与贴边平滑高度过渡")
-            _ = goalStore.appendTodo(text: "检查 CADisplayLink 速度衔接与中途接住")
-            goalStore.flush()
-
             let settings = AppSettingsStore(
                 defaults: defaults,
                 launchAtLoginController: SwipeLiveLaunchAtLoginStub(),
@@ -326,7 +314,6 @@ struct NoteSwitchingLiveVerifyTests {
 
             let controller = NotchPanelController(
                 store: store,
-                goalStore: goalStore,
                 settingsStore: settings,
                 fileShelfStore: FileShelfStore(defaults: defaults),
                 startsIPCServer: false,
@@ -336,12 +323,10 @@ struct NoteSwitchingLiveVerifyTests {
                 fullScreenChecker: { _ in false },
                 reduceMotionProvider: { false }
             )
-            controller.goalStore.markOpenedTodayForTesting()
             controller.simulatesLiveHeightAnimationForTesting = true
             let panel: NotchPanel = controller.drawerPanel
 
             defer {
-                controller.drawerState.cancelTodayAnimationsIfNeeded()
                 controller.collapse(animated: false)
                 panel.orderOut(nil as Any?)
                 panel.close()
@@ -509,61 +494,10 @@ struct NoteSwitchingLiveVerifyTests {
             try await Task.sleep(for: .milliseconds(580))
             #expect(store.activeTabID == tab1)
 
-            // Swipe right to Today page
-            var todayMidCG: CGImage?
-            var todayPreLandCG: CGImage?
-            let tRelToday = try await animatedSwipe(
-                on: panel,
-                startUptime: startUptime,
-                totalDeltaX: 175,
-                steps: 14,
-                stepMs: 16,
-                midSwipeCapture: placement.id == "notch" ? {
-                    todayMidCG = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: streamCfg)
-                } : nil
-            )
-            releaseTimestamps.append(String(format: "Note1->Today@%.2fs", tRelToday))
-            if placement.id == "notch" {
-                for _ in 0..<40 {
-                    if !controller.drawerState.noteSwipe.isShowingSettleSnapshots
-                        || abs(controller.drawerState.noteSwipe.visualOffset) <= 12 {
-                        break
-                    }
-                    try await Task.sleep(for: .milliseconds(8))
-                }
-                todayPreLandCG = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: streamCfg)
-                try await Task.sleep(for: .milliseconds(420))
-                if let mid = todayMidCG,
-                   let pre = todayPreLandCG,
-                   let settled = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: streamCfg) {
-                    comparisonRows.append((
-                        title: "待办页 Today（与停下来后逐像素一致）",
-                        midSwipe: mid,
-                        preLanding: pre,
-                        settled: settled
-                    ))
-                }
-            } else {
-                try await Task.sleep(for: .milliseconds(560))
-            }
-            #expect(controller.drawerState.isShowingGoalPage)
-
-            // First-page boundary bounce at Today page
+            // First-page boundary bounce at Note 1
             _ = try await animatedSwipe(on: panel, startUptime: startUptime, totalDeltaX: 130, steps: 8, stepMs: 16)
             try await Task.sleep(for: .milliseconds(340))
-            #expect(controller.drawerState.isShowingGoalPage)
-
-            // 7. Type a new todo on Today page, then swipe left to Note 1 -> verify todo saved
-            if let addRow = findGoalAddRow(in: panel.contentView) {
-                panel.makeFirstResponder(addRow)
-                addRow.insertText("买一杯热拿铁", replacementRange: NSRange(location: 0, length: 0))
-                try await Task.sleep(for: .milliseconds(220))
-            }
-            _ = try await animatedSwipe(on: panel, startUptime: startUptime, totalDeltaX: -165, steps: 10, stepMs: 16)
-            try await Task.sleep(for: .milliseconds(500))
-            #expect(!controller.drawerState.isShowingGoalPage)
             #expect(store.activeTabID == tab1)
-            #expect(goalStore.undoneTodos.contains(where: { $0.text == "买一杯热拿铁" }))
 
             // 8. ⌥⌘→ while typing + IME composition protection
             let arrowFlags: NSEvent.ModifierFlags = [.option, .command, .numericPad, .function]

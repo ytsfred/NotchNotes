@@ -41,7 +41,6 @@ struct FocusTimerRenderSnapshots {
     @MainActor
     private struct Fixture {
         let store: NoteStore
-        let goalStore: GoalStore
         let settings: AppSettingsStore
         let imageStore: LocalImageStore
         let shelf: FileShelfStore
@@ -67,9 +66,6 @@ struct FocusTimerRenderSnapshots {
         for extra in Self.sampleNotes.dropFirst() {
             store.addTab(text: extra, select: false)
         }
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.appendTodo(text: "一年内开通 X 创作者收益")
-        goalStore.appendTodo(text: "完成本周长文终稿")
 
         let settings = AppSettingsStore(
             defaults: defaults,
@@ -83,7 +79,6 @@ struct FocusTimerRenderSnapshots {
         let timer = FocusTimer(now: now, chime: {})
         return Fixture(
             store: store,
-            goalStore: goalStore,
             settings: settings,
             imageStore: LocalImageStore(baseDirectoryURL: dir.appendingPathComponent("images")),
             shelf: FileShelfStore(defaults: defaults),
@@ -148,7 +143,6 @@ struct FocusTimerRenderSnapshots {
         width: CGFloat = 480,
         height: CGFloat = 340,
         isPinned: Bool = false,
-        showingGoalPage: Bool = false,
         now: @escaping () -> Date = Date.init,
         configure: (Fixture) -> Void
     ) throws {
@@ -159,13 +153,11 @@ struct FocusTimerRenderSnapshots {
         fixture.drawer.isExpanded = true
         fixture.drawer.revealProgress = 1
         fixture.drawer.isPinned = isPinned
-        fixture.drawer.isShowingGoalPage = showingGoalPage
         fixture.drawer.floatingSize = isPinned ? CGSize(width: width, height: height) : nil
         configure(fixture)
 
         let notebook = NotebookView(
             store: fixture.store,
-            goalStore: fixture.goalStore,
             settingsStore: fixture.settings,
             imageStore: fixture.imageStore,
             fileShelfStore: fixture.shelf,
@@ -405,16 +397,6 @@ struct FocusTimerRenderSnapshots {
                     f.drawer.focusTimer.start()
                     now += 10 * 60
                     f.drawer.focusTimer.togglePause()
-                }
-            }
-
-            // 9. 目标页上计时中
-            do {
-                var now = Date(timeIntervalSince1970: 1_000)
-                try renderPanel("13-goal-page-running-\(tag)", directory: directory, mode: mode, showingGoalPage: true, now: { now }) { f in
-                    f.drawer.focusTimer.start()
-                    now += 3 * 60 + 40
-                    f.drawer.focusTimer.refresh()
                 }
             }
         }

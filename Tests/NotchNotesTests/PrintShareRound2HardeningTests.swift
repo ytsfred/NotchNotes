@@ -395,7 +395,6 @@ struct PrintShareRound2HardeningTests {
             displaysProvider: { [display] },
             fullScreenChecker: { _ in false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         controller.expand(animated: false, activate: true)

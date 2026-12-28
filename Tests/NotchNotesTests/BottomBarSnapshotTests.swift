@@ -21,7 +21,6 @@ struct BottomBarSnapshotTests {
     @MainActor
     private struct Fixture {
         let store: NoteStore
-        let goalStore: GoalStore
         let settings: AppSettingsStore
         let imageStore: LocalImageStore
         let shelf: FileShelfStore
@@ -45,9 +44,6 @@ struct BottomBarSnapshotTests {
 
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText(text)
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.appendTodo(text: "收整刘海笔记底栏细节")
-        goalStore.appendTodo(text: "统一右侧图标尺寸与悬停态")
 
         let settings = AppSettingsStore(
             defaults: defaults,
@@ -60,7 +56,6 @@ struct BottomBarSnapshotTests {
         let timer = FocusTimer(now: now, chime: {})
         return Fixture(
             store: store,
-            goalStore: goalStore,
             settings: settings,
             imageStore: LocalImageStore(baseDirectoryURL: dir.appendingPathComponent("images")),
             shelf: FileShelfStore(defaults: defaults),
@@ -140,7 +135,6 @@ struct BottomBarSnapshotTests {
         height: CGFloat,
         isPinned: Bool,
         isRightEdgeDocked: Bool = false,
-        showingGoalPage: Bool = false,
         text: String,
         timerRunning: Bool = false,
         confirmingStop: Bool = false
@@ -158,7 +152,6 @@ struct BottomBarSnapshotTests {
         fixture.drawer.revealProgress = 1
         fixture.drawer.isPinned = isPinned
         fixture.drawer.isRightEdgeDocked = isRightEdgeDocked
-        fixture.drawer.isShowingGoalPage = showingGoalPage
         fixture.drawer.floatingSize = isPinned ? CGSize(width: width, height: height) : nil
         if timerRunning {
             fixture.drawer.focusTimer.start()
@@ -171,7 +164,6 @@ struct BottomBarSnapshotTests {
 
         let notebook = NotebookView(
             store: fixture.store,
-            goalStore: fixture.goalStore,
             settingsStore: fixture.settings,
             imageStore: fixture.imageStore,
             fileShelfStore: fixture.shelf,
@@ -316,20 +308,7 @@ struct BottomBarSnapshotTests {
                 timerRunning: false
             )
 
-            // 4. 目标页
-            try renderPanelAndZoomedBar(
-                name: "06-goal-page-\(tag)",
-                directory: directory,
-                mode: mode,
-                width: 480,
-                height: 240,
-                isPinned: false,
-                showingGoalPage: true,
-                text: sampleNote,
-                timerRunning: false
-            )
-
-            // 5. 空笔记（占位符对比度）
+            // 4. 空笔记（占位符对比度）
             try renderPanelAndZoomedBar(
                 name: "07-empty-note-\(tag)",
                 directory: directory,

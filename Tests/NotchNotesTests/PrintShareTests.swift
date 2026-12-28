@@ -482,7 +482,6 @@ struct PrintShareTests {
             displaysProvider: { displays },
             fullScreenChecker: { _ in false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         return (controller, {
             controller.flush()
             defaults.removePersistentDomain(forName: suite)

@@ -22,10 +22,9 @@ struct NotePageSnapshotKey: Hashable, Sendable {
     let imageStoreVersion: Int
 }
 
-/// Renders and LRU-caches Retina-scale, pixel-identical page snapshots for both
+/// Renders and LRU-caches Retina-scale, pixel-identical page snapshots for
 /// Markdown notes (via `MarkdownOffscreenRenderer`, using the exact same `ClampedScrollView` +
-/// `NativeTextView` + `WarmInkEditorConfigCache` pipeline as the live editor) and the
-/// Today page (via a reusable offscreen `GoalPageView` hosted in an isolated `NSWindow`).
+/// `NativeTextView` + `WarmInkEditorConfigCache` pipeline as the live editor).
 @MainActor
 final class NotePageSnapshotCache {
     static let maxEntries = 16
@@ -40,10 +39,6 @@ final class NotePageSnapshotCache {
     private var accessTick: UInt64 = 0
     private var imageStoreVersion: Int = 0
     private let markdownRenderer = MarkdownOffscreenRenderer()
-
-    // Reusable offscreen host for Today (Goal) page snapshots.
-    private var goalOffscreenWindow: NSWindow?
-    private var goalOffscreenHost: NSHostingView<AnyView>?
     private var prewarmTimers: [Timer] = []
 
     func invalidateAll() {
@@ -93,7 +88,6 @@ final class NotePageSnapshotCache {
     func makeKey(
         for page: NotebookPage,
         store: NoteStore,
-        goalStore: GoalStore,
         settingsStore: AppSettingsStore,
         drawerState: DrawerState,
         editorInteractionState: EditorInteractionState,
@@ -109,14 +103,6 @@ final class NotePageSnapshotCache {
         let selectionLoc: Int
         let selectionLen: Int
         switch page {
-        case .goal:
-            scrollY = drawerState.todayScrollY
-            selectionLoc = -1
-            selectionLen = 0
-            fingerprint = goalFingerprint(
-                goalStore: goalStore,
-                showingCompleted: drawerState.isShowingCompletedTodayList
-            )
         case .note(let id):
             scrollY = editorInteractionState.savedScrollY(for: id)
             let range = store.selectionRange(for: id)
@@ -148,7 +134,6 @@ final class NotePageSnapshotCache {
     func snapshot(
         for page: NotebookPage,
         store: NoteStore,
-        goalStore: GoalStore,
         settingsStore: AppSettingsStore,
         imageStore: LocalImageStore,
         drawerState: DrawerState,
@@ -160,7 +145,6 @@ final class NotePageSnapshotCache {
         let key = makeKey(
             for: page,
             store: store,
-            goalStore: goalStore,
             settingsStore: settingsStore,
             drawerState: drawerState,
             editorInteractionState: editorInteractionState,
@@ -184,16 +168,6 @@ final class NotePageSnapshotCache {
                 size: size,
                 scale: scale
             )
-        case .goal:
-            rendered = renderGoalSnapshot(
-                goalStore: goalStore,
-                settingsStore: settingsStore,
-                isPinned: drawerState.isPinned,
-                showingCompleted: drawerState.isShowingCompletedTodayList,
-                scrollY: drawerState.todayScrollY,
-                size: size,
-                scale: scale
-            )
         }
 
         if let rendered {
@@ -208,7 +182,6 @@ final class NotePageSnapshotCache {
     func schedulePrewarmNeighbors(
         currentIndex: Int,
         store: NoteStore,
-        goalStore: GoalStore,
         settingsStore: AppSettingsStore,
         imageStore: LocalImageStore,
         drawerState: DrawerState,
@@ -225,9 +198,9 @@ final class NotePageSnapshotCache {
 
         for (idx, page) in neighbors.enumerated() {
             let delay: TimeInterval = 0.04 + TimeInterval(idx) * 0.05
-            let timer = Timer(timeInterval: delay, repeats: false) { [weak self, weak store, weak goalStore, weak settingsStore, weak drawerState, weak editorInteractionState] _ in
+            let timer = Timer(timeInterval: delay, repeats: false) { [weak self, weak store, weak settingsStore, weak drawerState, weak editorInteractionState] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let store, let goalStore, let settingsStore, let drawerState, let editorInteractionState else {
+                    guard let self, let store, let settingsStore, let drawerState, let editorInteractionState else {
                         return
                     }
                     guard canPrewarm() else { return }
@@ -237,7 +210,6 @@ final class NotePageSnapshotCache {
                     _ = self.snapshot(
                         for: page,
                         store: store,
-                        goalStore: goalStore,
                         settingsStore: settingsStore,
                         imageStore: imageStore,
                         drawerState: drawerState,
@@ -353,147 +325,6 @@ final class NotePageSnapshotCache {
             selectedRange: store.selectionRange(for: id),
             placeholder: placeholder
         )
-    }
-
-    private func renderGoalSnapshot(
-        goalStore: GoalStore,
-        settingsStore: AppSettingsStore,
-        isPinned: Bool,
-        showingCompleted: Bool,
-        scrollY: CGFloat,
-        size: CGSize,
-        scale: CGFloat
-    ) -> NSImage? {
-        let theme = settingsStore.theme
-        let appearance = NSAppearance(named: theme.appearanceName)
-        let effectiveScale = max(1, scale)
-
-        // Isolated throwaway DrawerState so the offscreen GoalPageView never registers
-        // edit handlers or interferes with the live panel's focus/edit state.
-        let snapshotDrawer = DrawerState()
-        snapshotDrawer.isPinned = isPinned
-        snapshotDrawer.isExpanded = true
-        snapshotDrawer.revealProgress = 1
-        snapshotDrawer.isShowingGoalPage = true
-        snapshotDrawer.isShowingCompletedTodayList = showingCompleted
-
-        let rootView = AnyView(
-            GoalPageView(
-                goalStore: goalStore,
-                settingsStore: settingsStore,
-                drawerState: snapshotDrawer,
-                size: size
-            )
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .notchTheme(theme)
-            .environment(\.locale, settingsStore.language.locale)
-        )
-
-        let (window, host) = ensureGoalOffscreenHost(rootView: rootView, size: size)
-        if let appearance {
-            window.appearance = appearance
-            host.appearance = appearance
-        }
-        if abs(window.frame.size.width - size.width) > 0.5 || abs(window.frame.size.height - size.height) > 0.5 {
-            window.setContentSize(size)
-        }
-        host.frame = NSRect(origin: .zero, size: size)
-        host.rootView = rootView
-
-        let renderWork: () -> NSImage? = {
-            host.layoutSubtreeIfNeeded()
-            if let scroll = Self.firstScrollView(in: host), let doc = scroll.documentView {
-                scroll.layoutSubtreeIfNeeded()
-                let maxY = max(0, doc.bounds.height - scroll.contentView.bounds.height)
-                let clampedY = min(max(scrollY, 0), maxY)
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
-                scroll.reflectScrolledClipView(scroll.contentView)
-                scroll.verticalScroller?.alphaValue = 0
-                scroll.horizontalScroller?.alphaValue = 0
-            }
-            host.layoutSubtreeIfNeeded()
-
-            let pxW = max(1, Int((size.width * effectiveScale).rounded()))
-            let pxH = max(1, Int((size.height * effectiveScale).rounded()))
-            guard let rep = NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: pxW,
-                pixelsHigh: pxH,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            ) else {
-                return nil
-            }
-            rep.size = size
-            host.cacheDisplay(in: host.bounds, to: rep)
-
-            let image = NSImage(size: size)
-            image.addRepresentation(rep)
-            return image
-        }
-
-        defer {
-            // Unmount GoalPageView immediately so the hidden offscreen host does not
-            // remain subscribed to GoalStore/AppSettingsStore during live editing.
-            host.rootView = AnyView(EmptyView())
-            host.layoutSubtreeIfNeeded()
-        }
-
-        if let appearance {
-            var result: NSImage?
-            appearance.performAsCurrentDrawingAppearance {
-                result = renderWork()
-            }
-            return result
-        }
-        return renderWork()
-    }
-
-    private func ensureGoalOffscreenHost(
-        rootView: AnyView,
-        size: CGSize
-    ) -> (NSWindow, NSHostingView<AnyView>) {
-        if let goalOffscreenWindow, let goalOffscreenHost {
-            return (goalOffscreenWindow, goalOffscreenHost)
-        }
-        let host = NSHostingView(rootView: rootView)
-        host.sizingOptions = []
-        host.frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(
-            contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        goalOffscreenWindow = window
-        goalOffscreenHost = host
-        return (window, host)
-    }
-
-    private func goalFingerprint(goalStore: GoalStore, showingCompleted: Bool) -> Int {
-        var hasher = Hasher()
-        hasher.combine(showingCompleted)
-        hasher.combine(goalStore.lastSaveErrorMessage != nil)
-        for item in goalStore.undoneTodos {
-            hasher.combine(item.id)
-            hasher.combine(item.text)
-        }
-        hasher.combine(-1)
-        for item in goalStore.doneTodos {
-            hasher.combine(item.id)
-            hasher.combine(item.text)
-        }
-        return hasher.finalize()
     }
 
     private func evictIfNeeded() {

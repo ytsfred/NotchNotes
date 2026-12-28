@@ -1,0 +1,298 @@
+import CryptoKit
+import Darwin
+import Foundation
+import NotchNotesCore
+
+enum LegacyMigrationOutcome: Equatable, Sendable {
+    case notNeeded
+    case retiredEmpty(backupURL: URL)
+    case migrated(tabID: UUID, backupURL: URL)
+    case resumedRetirement(tabID: UUID, backupURL: URL)
+    case failed(String)
+}
+
+private struct LegacyGoalTodoItem: Codable, Equatable, Sendable {
+    var id: UUID
+    var text: String
+    var isDone: Bool
+    var completedDay: String?
+}
+
+private struct LegacyGoalState: Codable, Equatable, Sendable {
+    var version: Int
+    var goal: String
+    var todos: [LegacyGoalTodoItem]
+    var lastOpenedDay: String?
+    var lastCleanupDay: String?
+    var updatedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case version, goal, todos, lastOpenedDay, lastCleanupDay, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        goal = try container.decodeIfPresent(String.self, forKey: .goal) ?? ""
+        todos = try container.decodeIfPresent([LegacyGoalTodoItem].self, forKey: .todos) ?? []
+        lastOpenedDay = try container.decodeIfPresent(String.self, forKey: .lastOpenedDay)
+        lastCleanupDay = try container.decodeIfPresent(String.self, forKey: .lastCleanupDay) ?? lastOpenedDay
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+}
+
+/// Migrates legacy `goal.json` (removed Today to-do page) into an ordinary Markdown note.
+/// Guarantees:
+/// - Writes and verifies `notes.json` on disk BEFORE retiring the legacy file.
+/// - Never deletes legacy files; renames them to `*.migrated` as backups.
+/// - Uses deterministic note IDs so crashes mid-migration resume cleanly without duplicating notes.
+/// - Never creates an empty note when no to-dos or goal text were written.
+@MainActor
+enum LegacyDataMigrator {
+    static let goalArchiveFileName = "goal.json"
+
+    typealias FileMover = (_ source: URL, _ destination: URL) throws -> Void
+    typealias PersistAndVerifyHandler = (
+        _ store: NoteStore,
+        _ tabID: UUID,
+        _ expectedText: String?
+    ) throws -> Void
+
+    @discardableResult
+    static func migrateAllIfNeeded(
+        in directoryURL: URL?,
+        into store: NoteStore,
+        language: AppLanguage = .chinese
+    ) -> LegacyMigrationOutcome {
+        guard let directoryURL else { return .notNeeded }
+        return migrateLegacyGoalIfNeeded(
+            in: directoryURL,
+            into: store,
+            language: language
+        )
+    }
+
+    @discardableResult
+    static func migrateLegacyGoalIfNeeded(
+        in directoryURL: URL,
+        into store: NoteStore,
+        language: AppLanguage = .chinese,
+        nowProvider: () -> Date = Date.init,
+        persistAndVerify: PersistAndVerifyHandler = { store, tabID, expectedText in
+            try store.persistSynchronouslyAndVerify(
+                expectedTabID: tabID,
+                expectedText: expectedText
+            )
+        },
+        fileMover: FileMover = { source, destination in
+            try FileManager.default.moveItem(at: source, to: destination)
+        }
+    ) -> LegacyMigrationOutcome {
+        let sourceURL = directoryURL.appendingPathComponent(goalArchiveFileName)
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: sourceURL)
+        } catch {
+            if isFileNotFoundError(error) {
+                return .notNeeded
+            }
+            return .failed("Could not read \(sourceURL.path): \(error.localizedDescription)")
+        }
+
+        let state: LegacyGoalState
+        do {
+            state = try JSONDecoder().decode(LegacyGoalState.self, from: rawData)
+        } catch {
+            return .failed("Could not decode \(sourceURL.path): \(error.localizedDescription)")
+        }
+
+        let normalizedGoal = normalizeSingleLine(state.goal)
+        let cleanedTodos = state.todos.compactMap { item -> LegacyGoalTodoItem? in
+            let text = normalizeSingleLine(item.text)
+            guard !text.isEmpty else { return nil }
+            var copy = item
+            copy.text = text
+            return copy
+        }
+        let undone = cleanedTodos.filter { !$0.isDone }
+        let done = cleanedTodos.filter { $0.isDone }
+
+        if normalizedGoal.isEmpty && undone.isEmpty && done.isEmpty {
+            do {
+                let backupURL = try retireFileToBackup(
+                    sourceURL,
+                    in: directoryURL,
+                    now: nowProvider(),
+                    fileMover: fileMover
+                )
+                return .retiredEmpty(backupURL: backupURL)
+            } catch {
+                return .failed("Could not retire empty \(sourceURL.path): \(error.localizedDescription)")
+            }
+        }
+
+        let tabID = deterministicGoalMigrationID(goal: normalizedGoal, todos: cleanedTodos)
+        let markdown = formatMigratedGoalMarkdown(
+            goal: normalizedGoal,
+            undone: undone,
+            done: done,
+            language: language
+        )
+
+        let didInsert = store.insertMigratedTabIfAbsent(
+            id: tabID,
+            text: markdown,
+            createdAt: state.updatedAt
+        )
+
+        do {
+            try persistAndVerify(store, tabID, didInsert ? markdown : nil)
+        } catch {
+            if didInsert {
+                store.rollbackMigratedTab(id: tabID)
+            }
+            return .failed("Failed to persist migrated to-dos: \(error.localizedDescription)")
+        }
+
+        do {
+            let backupURL = try retireFileToBackup(
+                sourceURL,
+                in: directoryURL,
+                now: nowProvider(),
+                fileMover: fileMover
+            )
+            return didInsert
+                ? .migrated(tabID: tabID, backupURL: backupURL)
+                : .resumedRetirement(tabID: tabID, backupURL: backupURL)
+        } catch {
+            return .failed("Migrated note saved, but failed to retire \(sourceURL.path): \(error.localizedDescription)")
+        }
+    }
+
+    static func formatMigratedGoalMarkdown(
+        goal: String,
+        undone: [String],
+        done: [String],
+        language: AppLanguage = .chinese
+    ) -> String {
+        let undoneItems = undone.map { LegacyGoalTodoItem(id: UUID(), text: $0, isDone: false) }
+        let doneItems = done.map { LegacyGoalTodoItem(id: UUID(), text: $0, isDone: true) }
+        return formatMigratedGoalMarkdown(
+            goal: normalizeSingleLine(goal),
+            undone: undoneItems,
+            done: doneItems,
+            language: language
+        )
+    }
+
+    private static func formatMigratedGoalMarkdown(
+        goal: String,
+        undone: [LegacyGoalTodoItem],
+        done: [LegacyGoalTodoItem],
+        language: AppLanguage
+    ) -> String {
+        let heading: String
+        let goalPrefix: String
+        switch language {
+        case .chinese:
+            heading = "# 原待办"
+            goalPrefix = "> 目标："
+        case .english:
+            heading = "# Migrated To-Dos"
+            goalPrefix = "> Goal: "
+        case .korean:
+            heading = "# 기존 할 일"
+            goalPrefix = "> 목표: "
+        }
+
+        var sections: [String] = [heading]
+        if !goal.isEmpty {
+            sections.append(goalPrefix + goal)
+        }
+
+        var lines: [String] = []
+        lines.reserveCapacity(undone.count + done.count)
+        for item in undone {
+            lines.append("- [ ] \(item.text)")
+        }
+        for item in done {
+            lines.append("- [x] \(item.text)")
+        }
+        if !lines.isEmpty {
+            sections.append(lines.joined(separator: "\n"))
+        }
+
+        return sections.joined(separator: "\n\n")
+    }
+
+    static func deterministicUUID(namespace: String, payload: String) -> UUID {
+        let digest = SHA256.hash(data: Data((namespace + ":" + payload).utf8))
+        var bytes = Array(digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    private static func deterministicGoalMigrationID(
+        goal: String,
+        todos: [LegacyGoalTodoItem]
+    ) -> UUID {
+        let todoPart = todos.map { "\($0.id.uuidString)|\($0.isDone ? 1 : 0)|\($0.text)" }
+            .joined(separator: "\n")
+        return deterministicUUID(
+            namespace: "NotchNotes.LegacyGoalMigration.v1",
+            payload: "\(goal)\n---\n\(todoPart)"
+        )
+    }
+
+    static func normalizeSingleLine(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func retireFileToBackup(
+        _ sourceURL: URL,
+        in directoryURL: URL,
+        now: Date,
+        fileMover: FileMover
+    ) throws -> URL {
+        let fm = FileManager.default
+        let baseName = sourceURL.lastPathComponent + ".migrated"
+        var candidate = directoryURL.appendingPathComponent(baseName)
+        if fm.fileExists(atPath: candidate.path) {
+            let stamp = Int(now.timeIntervalSince1970)
+            var suffix = 0
+            repeat {
+                let name = suffix == 0
+                    ? "\(baseName)-\(stamp)"
+                    : "\(baseName)-\(stamp)-\(suffix)"
+                candidate = directoryURL.appendingPathComponent(name)
+                suffix += 1
+            } while fm.fileExists(atPath: candidate.path)
+        }
+        try fileMover(sourceURL, candidate)
+        return candidate
+    }
+
+    static func isFileNotFoundError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoSuchFileError {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isFileNotFoundError(underlying)
+        }
+        return false
+    }
+}

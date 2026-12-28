@@ -127,6 +127,67 @@ final class NoteStore: ObservableObject {
         return tab
     }
 
+    @discardableResult
+    func insertMigratedTabIfAbsent(id: UUID, text: String, createdAt: Date = Date()) -> Bool {
+        if tabs.contains(where: { $0.id == id }) {
+            return false
+        }
+        let tab = NoteTab(id: id, text: text, createdAt: createdAt)
+        tabs.append(tab)
+        isDirty = true
+        return true
+    }
+
+    func rollbackMigratedTab(id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }), tabs.count > 1 else {
+            return
+        }
+        tabs.remove(at: index)
+        selectionByTabID.removeValue(forKey: id)
+        titleCache.removeValue(forKey: id)
+        if activeTabID == id {
+            activeTabID = tabs[0].id
+        }
+    }
+
+    func persistSynchronouslyAndVerify(
+        expectedTabID: UUID,
+        expectedText: String? = nil
+    ) throws {
+        pendingSave?.cancel()
+        pendingSave = nil
+        persistenceQueue.sync {}
+        guard let archiveURL else {
+            throw StorageDirectoryError.defaultDirectoryUnavailable
+        }
+        let snapshot = PersistedNotes(
+            tabs: persistedTabsSnapshot(),
+            activeTabID: activeTabID,
+            savedAt: Date()
+        )
+        let archiveData = try JSONEncoder().encode(snapshot)
+        try NoteStorage.writeArchiveFileLocked(archiveData, to: archiveURL)
+        let verified = try NoteStorage.readArchiveSnapshot(at: archiveURL)
+        let matches = verified.tabs.contains { tab in
+            guard tab.id == expectedTabID else { return false }
+            if let expectedText {
+                return tab.text == expectedText
+            }
+            return true
+        }
+        guard matches else {
+            throw StorageDirectoryError.migrationFailed("Migrated note verification failed at \(archiveURL.path)")
+        }
+        NoteStorage.writeDefaultsSnapshot(
+            snapshot,
+            archiveData: archiveData,
+            defaults: defaults,
+            synchronize: true
+        )
+        isDirty = false
+        hasPendingSelectionChanges = false
+    }
+
     func removeActiveTab() {
         removeTab(activeTabID)
     }
@@ -367,7 +428,6 @@ final class NoteStore: ObservableObject {
                         throw StorageDirectoryError.migrationFailed("目标已有笔记。请另选空文件夹保存当前笔记，原文件不会被覆盖。")
                     }
                     _ = try PinnedPaperStore.checkedArchive(in: validatedDirectory)
-                    _ = try GoalStore.checkedArchive(in: validatedDirectory)
                     let existingSnapshot = try NoteStorage.readArchiveSnapshot(at: targetArchiveURL)
                     let resolvedActiveID = existingSnapshot.tabs.contains(where: { $0.id == existingSnapshot.activeTabID })
                         ? existingSnapshot.activeTabID
@@ -412,9 +472,6 @@ final class NoteStore: ObservableObject {
                     let archiveData = try JSONEncoder().encode(snapshot)
                     if FileManager.default.fileExists(atPath: validatedDirectory.appendingPathComponent("pinned-papers.json").path) {
                         throw StorageDirectoryError.migrationFailed("目标已有独立的 pinned-papers.json，请选择其他目录")
-                    }
-                    if FileManager.default.fileExists(atPath: validatedDirectory.appendingPathComponent(GoalStore.archiveFileName).path) {
-                        throw StorageDirectoryError.migrationFailed("目标已有独立的 goal.json，请选择其他目录")
                     }
                     let migration = try StorageMigration(destination: validatedDirectory, defaults: defaults)
                     do {

@@ -275,6 +275,10 @@ final class EditorInteractionState: ObservableObject {
         )
     }
 
+    var hasPendingSelectionRestore: Bool {
+        pendingSelectionRange != nil
+    }
+
     func cancelPendingSelectionRestore() {
         pendingSelectionRange = nil
         selectionRestoreGeneration += 1
@@ -638,7 +642,9 @@ final class EditorInteractionState: ObservableObject {
                     self.cancelPendingSelectionRestore()
                 }
                 guard let range = self.currentSelectionRange() else { return }
-                self.onSelectionChange?(range)
+                if self.pendingSelectionRange == nil || self.isApplyingRestoredSelection {
+                    self.onSelectionChange?(range)
+                }
                 if !self.isApplyingRestoredSelection,
                    let snapshot = self.currentEditorSnapshot() {
                     self.onEditorSnapshotChange?(snapshot)
@@ -1266,7 +1272,7 @@ final class EditorInteractionState: ObservableObject {
         guard let rootView,
               let freshTextView = rootView.firstDescendant(
                 ofType: NSTextView.self,
-                where: { !($0 is GoalRowNSTextView) && !($0.delegate is NSTextField) }
+                where: { !($0.delegate is NSTextField) }
               ) else {
             return
         }
@@ -1325,7 +1331,7 @@ struct EditorFocusBinder: NSViewRepresentable {
                 guard let view else { return }
                 let container = view.superview
                 let isMarkdownTextView: (NSTextView) -> Bool = {
-                    !($0 is GoalRowNSTextView) && !($0.delegate is NSTextField)
+                    !($0.delegate is NSTextField)
                 }
                 let textView = container?.firstDescendant(ofType: NSTextView.self, where: isMarkdownTextView)
                     ?? view.firstAncestorDescendant(ofType: NSTextView.self, where: isMarkdownTextView)

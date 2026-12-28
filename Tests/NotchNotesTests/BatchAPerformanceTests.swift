@@ -121,52 +121,6 @@ struct BatchAPerformanceTests {
         #expect(changeCount == 0, "isDraggingSelection has no SwiftUI consumers and must not emit objectWillChange (got \(changeCount))")
     }
 
-    @Test func notePageSnapshotCacheDetachesGoalOffscreenViewAfterCapture() throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir("BatchAGoalOffscreen")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let suite = "NotchNotesTests.BatchAGoalOffscreen.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.appendTodo(text: "测试待办项")
-        goalStore.flush()
-        let settings = AppSettingsStore(
-            defaults: defaults,
-            launchAtLoginController: StubLaunchAtLogin(),
-            systemAppearanceIsDark: true
-        )
-        let imageStore = LocalImageStore(baseDirectoryURL: dir)
-        let drawerState = DrawerState()
-        let editorState = EditorInteractionState()
-        let cache = NotePageSnapshotCache()
-
-        let image = cache.snapshot(
-            for: .goal,
-            store: store,
-            goalStore: goalStore,
-            settingsStore: settings,
-            imageStore: imageStore,
-            drawerState: drawerState,
-            editorInteractionState: editorState,
-            size: CGSize(width: 480, height: 340),
-            scale: 2
-        )
-        #expect(image != nil)
-
-        // After snapshot capture completes, the offscreen GoalPageView must be detached so
-        // editing live todos does not trigger double SwiftUI + TextKit layout offscreen.
-        let host = Mirror(reflecting: cache).children.first(where: { $0.label == "goalOffscreenHost" })?.value as? NSView
-        let liveHost = try #require(host)
-        liveHost.layoutSubtreeIfNeeded()
-        #expect(
-            NotePageSnapshotCache.firstScrollView(in: liveHost) == nil,
-            "Offscreen goalOffscreenHost kept GoalPageView mounted after snapshot capture"
-        )
-    }
-
     @Test func fileShelfRefreshAvailabilityDoesNotEmitRedundantPublishWhenAlreadyAvailable() async throws {
         let dir = try makeTempDir("BatchAShelfAvail")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -535,7 +489,6 @@ struct BatchAPerformanceTests {
             displaysProvider: { [noNotch] },
             fullScreenChecker: { _ in false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer {
             controller.collapse(animated: false)
             controller.flush()
@@ -545,14 +498,14 @@ struct BatchAPerformanceTests {
         #expect(controller.isExpanded)
 
         let frame = controller.currentDrawerFrame
-        // Real rendered bar has 1 (Today) + 5 (notes) = 6 dots, currentIndex = 1.
+        // Real rendered bar has 5 notes, currentIndex = 0.
         let realDotsLayout = NoteDotsLayout(
-            count: 1 + store.tabs.count,
-            current: 1,
+            count: store.tabs.count,
+            current: 0,
             barWidth: frame.width,
             centerY: NoteDotsStyle.floatingTopInset + NoteDotsStyle.barHeight / 2
         )
-        let todayOuterLeftScreen = NSPoint(
+        let firstNoteOuterLeftScreen = NSPoint(
             x: frame.minX + realDotsLayout.trackFrame.minX + 1,
             y: frame.maxY - realDotsLayout.centerY
         )
@@ -563,8 +516,8 @@ struct BatchAPerformanceTests {
         let t = ProcessInfo.processInfo.systemUptime + 10
 
         #expect(
-            controller.handleTriggerClick(at: todayOuterLeftScreen, timestamp: t) == false,
-            "Clicking outer left edge of Today gold dot on no-notch display must not close drawer"
+            controller.handleTriggerClick(at: firstNoteOuterLeftScreen, timestamp: t) == false,
+            "Clicking outer left edge of first note dot on no-notch display must not close drawer"
         )
         #expect(controller.isExpanded)
 

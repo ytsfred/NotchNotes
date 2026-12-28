@@ -87,9 +87,6 @@ private enum PlaceholderTestProbe {
         for text in extraNotes {
             _ = store.addTab(text: text, select: false)
         }
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.markOpenedTodayForTesting()
-        goalStore.flush()
 
         let settings = AppSettingsStore(
             defaults: defaults,
@@ -105,7 +102,6 @@ private enum PlaceholderTestProbe {
         let slashSession = SlashCommandSession()
         let controller = NotchPanelController(
             store: store,
-            goalStore: goalStore,
             settingsStore: settings,
             fileShelfStore: FileShelfStore(defaults: defaults),
             slashSession: slashSession,

@@ -431,60 +431,6 @@ struct AppStrings: Sendable {
         }
     }
 
-    // MARK: - Today To-Do Page
-
-    var todayPageTitle: String {
-        localized(zh: "待办", en: "To-Do", ko: "할 일")
-    }
-
-    var todayAddFirstPlaceholder: String {
-        localized(zh: "想到什么，写这儿", en: "What’s on your mind?", ko: "떠오르는 일을 적어보세요")
-    }
-
-    var todayAddAnotherPlaceholder: String {
-        localized(zh: "再加一件", en: "Add another", ko: "하나 더 추가")
-    }
-
-    var todayAllDoneTitle: String {
-        localized(zh: "都做完了", en: "All done", ko: "모두 완료")
-    }
-
-    func todayDoneCount(_ count: Int) -> String {
-        localized(zh: "今天做完 \(count) 件", en: "\(count) done today", ko: "오늘 \(count)건 완료")
-    }
-
-    var todayBackToTodos: String {
-        localized(zh: "回到待办", en: "Back to to-dos", ko: "할 일로 돌아가기")
-    }
-
-    func todayCompleteAction(_ text: String) -> String {
-        localized(zh: "做完：\(text)", en: "Complete: \(text)", ko: "완료: \(text)")
-    }
-
-    func todayRestoreAction(_ text: String) -> String {
-        localized(zh: "找回来：\(text)", en: "Restore: \(text)", ko: "되돌리기: \(text)")
-    }
-
-    var todayTodoAccessibility: String {
-        localized(zh: "待办", en: "To-do", ko: "할 일")
-    }
-
-    func todayDotAccessibility(_ title: String, count: Int) -> String {
-        localized(
-            zh: "第 1 页，共 \(count) 页：\(title)",
-            en: "Page 1 of \(count): \(title)",
-            ko: "\(count)개 중 1번째 페이지: \(title)"
-        )
-    }
-
-    var switchToTodayHint: String {
-        localized(zh: "切换到待办页", en: "Switches to the To-Do page", ko: "할 일 페이지로 전환합니다")
-    }
-
-    var todayShareDisabledHelp: String {
-        localized(zh: "待办页不支持分享", en: "To-Do page cannot be shared", ko: "할 일 페이지는 공유할 수 없습니다")
-    }
-
     var languageHeader: String {
         localized(
             zh: "语言 · \(language.nativeDisplayName)",
@@ -980,14 +926,6 @@ struct AppStrings: Sendable {
 
     var toastMoveSaveFailed: String {
         localized(zh: "保存钉纸位置失败，已恢复原位", en: "Couldn’t Save Pinned Position", ko: "고정 위치 저장 실패")
-    }
-
-    var todaySaveFailedToast: String {
-        localized(
-            zh: "待办保存失败，请检查存储权限或磁盘空间",
-            en: "Couldn’t save to-dos. Check storage permissions or disk space.",
-            ko: "할 일을 저장할 수 없습니다. 저장 권한 또는 디스크 공간을 확인하세요."
-        )
     }
 
     func paperStyleTitle(_ style: PaperStyle) -> String {

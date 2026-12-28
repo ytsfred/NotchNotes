@@ -48,6 +48,7 @@ extension NativeTextViewCoordinator {
 
         let tokens = parsedDocument(for: displayText).tokens
         let caretLocation = textView.isEditable ? textView.selectedRange().location : NSNotFound
+        previousCaretLocation = caretLocation == NSNotFound ? nil : caretLocation
         activeTokenIndices = MarkdownDetection.computeActiveTokenIndices(
             selectionRange: textView.selectedRange(),
             tokens: tokens,

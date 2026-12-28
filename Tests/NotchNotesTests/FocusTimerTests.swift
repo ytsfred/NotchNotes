@@ -60,7 +60,6 @@ struct FocusTimerTests {
             displaysProvider: displays.map { fixed in { fixed } } ?? { NSScreen.screens.compactMap(\.displayMetrics) },
             focusTimer: timer
         )
-        controller.goalStore.markOpenedTodayForTesting()
         return IsolatedEnv(
             dir: dir,
             suite: suite,
@@ -424,48 +423,7 @@ struct FocusTimerTests {
         #expect(!overlay.isShowingRest)
     }
 
-    // MARK: - 6. Goal Page Independence
-
-    @Test func timerStartsPausesAndFinishesNormallyOnGoalPage() throws {
-        var now = Date(timeIntervalSince1970: 30_000)
-        var chimes = 0
-        let env = try makeIsolatedEnv(now: { now }, chime: { chimes += 1 })
-        defer { env.cleanup() }
-
-        let c = env.controller
-        c.expand(animated: false, activate: false)
-        c.drawerState.showGoalPage(store: c.noteStore, editor: env.editor)
-        #expect(c.drawerState.isShowingGoalPage)
-
-        c.focusTimer.start()
-        #expect(c.focusTimer.active && c.focusTimer.clock == "25:00")
-        #expect(c.drawerState.isShowingGoalPage)
-
-        // Add and toggle todo on Today page while timer runs
-        if let firstTodo = c.goalStore.appendTodo(text: "完成番茄钟独立化") {
-            c.goalStore.updateTodoText("核对待办页计时", for: firstTodo.id)
-            c.goalStore.toggleTodoDone(for: firstTodo.id)
-        }
-        now += 60
-        c.focusTimer.togglePause()
-        #expect(c.focusTimer.paused && c.focusTimer.clock == "24:00")
-
-        now += 120
-        c.focusTimer.togglePause()
-        #expect(!c.focusTimer.paused && c.focusTimer.clock == "24:00")
-
-        // Switch away to note and back to goal page -> timer unaffected
-        c.drawerState.selectNote(c.noteStore.activeTabID, store: c.noteStore, editor: env.editor)
-        #expect(!c.drawerState.isShowingGoalPage)
-        c.drawerState.showGoalPage(store: c.noteStore, editor: env.editor)
-        #expect(c.drawerState.isShowingGoalPage)
-
-        now += 24 * 60
-        c.focusTimer.refresh()
-        #expect(chimes == 1 && c.focusTimer.resting && c.focusTimer.clock == "05:00")
-    }
-
-    // MARK: - 7. Print Preview Dismissed Before Rest; Pinned Desktop Papers Untouched
+    // MARK: - 6. Print Preview Dismissed Before Rest; Pinned Desktop Papers Untouched
 
     @Test func focusCompletionDismissesPrintPreviewBeforeRestWithoutAffectingPinnedPapers() throws {
         var now = Date(timeIntervalSince1970: 40_000)

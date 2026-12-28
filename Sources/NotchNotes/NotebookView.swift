@@ -167,125 +167,27 @@ struct NotebookContentLayoutMetrics: Equatable {
 @MainActor
 final class DrawerState: ObservableObject {
     @Published var highlightedNoteID: UUID?
-    @Published var isShowingGoalPage = false
-    @Published var isShowingCompletedTodayList = false
-    @Published var goalFocusRequestID: Int = 0
-    var todayMeasuredContentHeight: CGFloat?
-    var todayScrollY: CGFloat = 0
-    var onTodayContentHeightChanged: (() -> Void)?
-    var triggerTodayHeroCompleteForTesting: (() -> Bool)?
-    var triggerTodaySecondaryCompleteForTesting: ((UUID) -> Bool)?
-    private weak var todayEditOwner: AnyObject?
-    var onCommitPendingTodayEdits: (() -> Void)?
-    var onCancelTodayEdit: (() -> Bool)?
-    var onRequestGoalDefaultFocus: (() -> Void)?
-
-    func registerTodayEditHandlers(
-        owner: AnyObject,
-        commit: @escaping () -> Void,
-        cancel: @escaping () -> Bool,
-        focusDefault: (() -> Void)? = nil
-    ) {
-        todayEditOwner = owner
-        onCommitPendingTodayEdits = commit
-        onCancelTodayEdit = cancel
-        if let focusDefault {
-            onRequestGoalDefaultFocus = focusDefault
-        }
-    }
-
-    func unregisterTodayEditHandlers(owner: AnyObject) {
-        guard todayEditOwner === owner else { return }
-        todayEditOwner = nil
-        onCommitPendingTodayEdits = nil
-        onCancelTodayEdit = nil
-        onRequestGoalDefaultFocus = nil
-    }
-
-    func requestGoalDefaultFocus() {
-        goalFocusRequestID += 1
-        onRequestGoalDefaultFocus?()
-    }
-
-    func hasGoalInputFocus(in window: NSWindow, requireActiveKeyWindow: Bool) -> Bool {
-        if requireActiveKeyWindow && !window.isKeyWindow {
-            return false
-        }
-        guard let responder = window.firstResponder else { return false }
-        return responder is GoalRowNSTextView
-    }
-
-    func commitPendingTodayEditsIfNeeded() {
-        onCommitPendingTodayEdits?()
-    }
-
-    func cancelTodayAnimationsIfNeeded() {
-        todayAnimationCoordinator.cancelAllAnimations()
-    }
-
-    func cancelPendingTodayEditIfEditing() -> Bool {
-        if let cancel = onCancelTodayEdit, cancel() {
-            return true
-        }
-        return false
-    }
 
     func showNotes(_ store: NoteStore) {
-        commitPendingTodayEditsIfNeeded()
-        highlightedNoteID = isShowingGoalPage ? GoalPageConstants.dotID : store.activeTabID
+        highlightedNoteID = store.activeTabID
     }
 
-    func showGoalPage(store: NoteStore, editor: EditorInteractionState) {
+    func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
         highlightedNoteID = nil
-        isShowingCompletedTodayList = false
-        guard !isShowingGoalPage else { return }
-        guard !editor.hasMarkedText() else { return }
+        if store.activeTabID == id || editor.hasMarkedText() {
+            return
+        }
         editor.flushPendingTextIfNeeded()
         editor.recordCurrentScrollPosition(for: store.activeTabID)
         if let range = editor.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        isShowingGoalPage = true
-        requestGoalDefaultFocus()
-    }
-
-    func selectNote(_ id: UUID, store: NoteStore, editor: EditorInteractionState) {
-        commitPendingTodayEditsIfNeeded()
-        highlightedNoteID = nil
-        isShowingCompletedTodayList = false
-        let wasShowingGoal = isShowingGoalPage
-        if !wasShowingGoal && (store.activeTabID == id || editor.hasMarkedText()) {
-            return
-        }
-        if wasShowingGoal {
-            recordCurrentTodayScrollY()
-        } else {
-            editor.flushPendingTextIfNeeded()
-            editor.recordCurrentScrollPosition(for: store.activeTabID)
-            if let range = editor.currentSelectionRange() {
-                store.updateSelection(for: store.activeTabID, range: range)
-            }
-        }
-        isShowingGoalPage = false
-        todayAnimationCoordinator.cancelAllAnimations()
-        let activeTabChanged = store.activeTabID != id
+        let targetSelection = store.selectionRange(for: id)
         store.selectTab(id)
-        if wasShowingGoal && !activeTabChanged {
-            editor.restoreSelection(store.selectionRange(for: id), reveal: false)
-        }
-    }
-
-    func recordCurrentTodayScrollY() {
-        guard isShowingGoalPage,
-              let root = noteSwipe.livePageContainerView?.superview ?? noteSwipe.livePageContainerView,
-              let scroll = NotePageSnapshotCache.firstScrollView(in: root) else {
-            return
-        }
-        todayScrollY = max(0, scroll.contentView.bounds.origin.y)
+        editor.restoreSelection(targetSelection, reveal: false)
     }
 
     let focusTimer: FocusTimer
-    let todayAnimationCoordinator = TodayAnimationCoordinator()
 
     init(focusTimer: FocusTimer = FocusTimer()) {
         self.focusTimer = focusTimer
@@ -303,14 +205,12 @@ final class DrawerState: ObservableObject {
     @Published var isWindowDragging = false
     @Published var notchPullProgress: CGFloat = 0
     @Published var isMorphingToNotch = false
-    var isReorderingTodayTodo = false
     let dotsHover = NoteDotsHoverState()
     let noteSwipe = NoteSwipePresentationState()
 }
 
 struct NotebookView: View {
     @ObservedObject var store: NoteStore
-    @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
     let imageStore: LocalImageStore
     @ObservedObject var fileShelfStore: FileShelfStore
@@ -327,7 +227,6 @@ struct NotebookView: View {
 
     init(
         store: NoteStore,
-        goalStore: GoalStore = GoalStore.ephemeral(),
         settingsStore: AppSettingsStore,
         imageStore: LocalImageStore,
         fileShelfStore: FileShelfStore,
@@ -343,7 +242,6 @@ struct NotebookView: View {
         onWindowDragEnd: ((NSEvent) -> Void)? = nil
     ) {
         self.store = store
-        self.goalStore = goalStore
         self.settingsStore = settingsStore
         self.imageStore = imageStore
         self.fileShelfStore = fileShelfStore
@@ -526,18 +424,13 @@ struct NotebookView: View {
         let tabs = store.tabs
         let language = settingsStore.language
         let strings = settingsStore.strings
-        let goalTitle = goalStore.heroTodo?.text ?? strings.todayPageTitle
-        let dotTitles = [goalTitle] + tabs.map { store.title(for: $0.id, language: language) }
-        let dotIDs = [GoalPageConstants.dotID] + tabs.map(\.id)
-        let currentIndex: Int = {
-            if drawerState.isShowingGoalPage { return 0 }
-            return (tabs.firstIndex { $0.id == store.activeTabID } ?? 0) + 1
-        }()
+        let dotTitles = tabs.map { store.title(for: $0.id, language: language) }
+        let dotIDs = tabs.map(\.id)
+        let currentIndex = tabs.firstIndex { $0.id == store.activeTabID } ?? 0
         return NoteDotsTopBar(
             titles: dotTitles,
             ids: dotIDs,
             currentIndex: currentIndex,
-            hasGoalFirstDot: true,
             width: width,
             topInset: isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset,
             isListOpen: isListOpen,
@@ -547,28 +440,18 @@ struct NotebookView: View {
             helpText: isPinned ? strings.dragToMoveWindow : strings.dragToDetachWindow,
             actions: NoteDotsTopBar.Actions(
                 select: { index in
-                    if index == 0 {
-                        drawerState.showGoalPage(store: store, editor: editorInteractionState)
-                    } else {
-                        let tabIndex = index - 1
-                        guard store.tabs.indices.contains(tabIndex) else { return }
-                        drawerState.selectNote(store.tabs[tabIndex].id, store: store, editor: editorInteractionState)
-                    }
+                    guard store.tabs.indices.contains(index) else { return }
+                    drawerState.selectNote(store.tabs[index].id, store: store, editor: editorInteractionState)
                 },
                 toggleList: toggleNoteList,
                 closeList: { drawerState.highlightedNoteID = nil },
                 addNote: {
-                    drawerState.commitPendingTodayEditsIfNeeded()
                     rememberSelection()
                     drawerState.highlightedNoteID = nil
-                    drawerState.isShowingCompletedTodayList = false
-                    drawerState.isShowingGoalPage = false
                     store.addTab()
                 },
                 menu: { index in
-                    guard index > 0 else { return nil }
-                    let tabIndex = index - 1
-                    return store.tabs.indices.contains(tabIndex) ? noteActionsMenu(store.tabs[tabIndex].id) : nil
+                    store.tabs.indices.contains(index) ? noteActionsMenu(store.tabs[index].id) : nil
                 },
                 dragBegin: onWindowDragBegin,
                 dragChange: onWindowDragChange,
@@ -595,7 +478,6 @@ struct NotebookView: View {
                 VStack(spacing: shelfSpacing) {
                     MarkdownEditorPanel(
                         store: store,
-                        goalStore: goalStore,
                         settingsStore: settingsStore,
                         imageStore: imageStore,
                         workspaceState: workspaceState,
@@ -655,10 +537,12 @@ struct NotebookView: View {
             drawerState.highlightedNoteID = nil
             slashSession.reset()
             editorInteractionState.onSlashSessionDidUpdate?()
-            editorInteractionState.restoreSelection(
-                store.selectionRange(for: newTabID),
-                reveal: false
-            )
+            if !editorInteractionState.hasPendingSelectionRestore {
+                editorInteractionState.restoreSelection(
+                    store.selectionRange(for: newTabID),
+                    reveal: false
+                )
+            }
         }
         .onChange(of: drawerState.isExpanded) { _, isExpanded in
             if !isExpanded {
@@ -1037,7 +921,6 @@ private struct SettingsMenu: View, Equatable {
 
 struct MarkdownEditorPanel: View {
     @ObservedObject var store: NoteStore
-    @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
     let imageStore: LocalImageStore
     let workspaceState: NotebookWorkspaceState
@@ -1058,7 +941,6 @@ struct MarkdownEditorPanel: View {
         VStack(spacing: 0) {
             NoteSwipePageStage(
                 store: store,
-                goalStore: goalStore,
                 settingsStore: settingsStore,
                 imageStore: imageStore,
                 drawerState: drawerState,
@@ -1101,7 +983,6 @@ struct MarkdownEditorPanel: View {
 
 private struct NoteSwipePageStage: View {
     @ObservedObject var store: NoteStore
-    @ObservedObject var goalStore: GoalStore
     @ObservedObject var settingsStore: AppSettingsStore
     let imageStore: LocalImageStore
     @ObservedObject var drawerState: DrawerState
@@ -1121,29 +1002,18 @@ private struct NoteSwipePageStage: View {
         let isSettleMode = swipeState.isShowingSettleSnapshots
 
         ZStack(alignment: .topLeading) {
-            Group {
-                if drawerState.isShowingGoalPage {
-                    GoalPageView(
-                        goalStore: goalStore,
-                        settingsStore: settingsStore,
-                        drawerState: drawerState,
-                        size: size
-                    )
-                } else {
-                    MarkdownNoteEditor(
-                        store: store,
-                        imageStore: imageStore,
-                        editorInteractionState: editorInteractionState,
-                        slashSession: slashSession,
-                        language: settingsStore.language,
-                        theme: settingsStore.theme,
-                        fontStyle: settingsStore.editorFontStyle,
-                        isExpanded: drawerState.isExpanded,
-                        editorSize: size,
-                        verticalInset: NoteTextInsets.vertical(isPinned: drawerState.isPinned)
-                    )
-                }
-            }
+            MarkdownNoteEditor(
+                store: store,
+                imageStore: imageStore,
+                editorInteractionState: editorInteractionState,
+                slashSession: slashSession,
+                language: settingsStore.language,
+                theme: settingsStore.theme,
+                fontStyle: settingsStore.editorFontStyle,
+                isExpanded: drawerState.isExpanded,
+                editorSize: size,
+                verticalInset: NoteTextInsets.vertical(isPinned: drawerState.isPinned)
+            )
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(PageStageCaptureAnchor(swipeState: swipeState))
             .offset(x: isSettleMode ? 0 : offset)
@@ -1237,19 +1107,14 @@ struct MarkdownShortcutToolbar: View {
     var onResetFloatingHeight: (() -> Void)? = nil
     var onShareNote: (() -> Void)? = nil
 
-    private var isGoalPage: Bool {
-        drawerState.isShowingGoalPage
-    }
-
     private var characterCountLabel: String? {
-        guard !isGoalPage else { return nil }
         let count = store.text.count
         guard count > 0 else { return nil }
         return settingsStore.language == .chinese ? "\(count) 字" : "\(count)"
     }
 
     var isShareEnabled: Bool {
-        !isGoalPage && store.text.contains { !$0.isWhitespace }
+        store.text.contains { !$0.isWhitespace }
     }
 
     var showsHeightResetButton: Bool {
@@ -1277,7 +1142,6 @@ struct MarkdownShortcutToolbar: View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(MarkdownCommand.allCases) { command in
                 Button {
-                    guard !isGoalPage else { return }
                     editorInteractionState.applyMarkdownCommand(command)
                 } label: {
                     MarkdownCommandLabel(command: command)
@@ -1286,7 +1150,6 @@ struct MarkdownShortcutToolbar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(MarkdownToolbarButtonStyle())
-                .disabled(isGoalPage)
                 .help(command.help(for: settingsStore.language))
             }
 
@@ -1339,9 +1202,7 @@ struct MarkdownShortcutToolbar: View {
             .disabled(!isShareEnabled)
             .fixedSize()
             .help(
-                isGoalPage
-                    ? settingsStore.strings.todayShareDisabledHelp
-                    : (isShareEnabled ? settingsStore.strings.shareNote : settingsStore.strings.shareNoteEmptyHelp)
+                isShareEnabled ? settingsStore.strings.shareNote : settingsStore.strings.shareNoteEmptyHelp
             )
             .accessibilityLabel(settingsStore.strings.shareNote)
 
@@ -1454,8 +1315,9 @@ private extension NotebookView {
     func noteList(size: CGSize) -> some View {
         let top = (drawerState.isPinned ? NoteDotsStyle.floatingTopInset : layout.dockedTopInset) + toolbarHeight
         let tabs = store.tabs
+        let hasPinnedGroup = tabs.contains(where: \.isPinned) && tabs.contains(where: { !$0.isPinned })
         let (rowHeight, height) = NotebookContentLayoutMetrics.noteListLayout(
-            space: size.height - top, count: tabs.count + 1, grouped: true
+            space: size.height - top, count: tabs.count, grouped: hasPinnedGroup
         )
         return ZStack(alignment: .top) {
             Color.black.opacity(0.001)
@@ -1466,12 +1328,6 @@ private extension NotebookView {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
                         VStack(spacing: 0) {
-                            goalListRow(height: rowHeight)
-                                .id(GoalPageConstants.dotID)
-
-                            Rectangle().fill(palette.dividerColor).frame(height: 1)
-                                .padding(.vertical, 4).padding(.horizontal, 8)
-
                             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                                 if index > 0 && tabs[index - 1].isPinned && !tab.isPinned {
                                     Rectangle().fill(palette.dividerColor).frame(height: 1)
@@ -1483,7 +1339,7 @@ private extension NotebookView {
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .onAppear { proxy.scrollTo(drawerState.isShowingGoalPage ? GoalPageConstants.dotID : store.activeTabID) }
+                    .onAppear { proxy.scrollTo(store.activeTabID) }
                     .onChange(of: drawerState.highlightedNoteID) { _, id in
                         if let id { proxy.scrollTo(id) }
                     }
@@ -1520,47 +1376,8 @@ private extension NotebookView {
         .padding(.top, top)
     }
 
-    func goalListRow(height: CGFloat) -> some View {
-        let selected = drawerState.isShowingGoalPage
-        let highlighted = drawerState.highlightedNoteID == GoalPageConstants.dotID
-        let title = goalStore.heroTodo?.text ?? settingsStore.strings.todayPageTitle
-        return Button {
-            drawerState.showGoalPage(store: store, editor: editorInteractionState)
-        } label: {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(palette.goalDotFill)
-                    .frame(width: 7, height: 7)
-                    .frame(width: 16)
-                Text(title).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
-                if selected {
-                    Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
-                }
-                Text("⌘0").font(.system(size: 12).monospacedDigit())
-                    .foregroundStyle(selected ? palette.accentText : palette.listSecondaryText)
-                    .opacity(selected ? 1 : palette.listSecondaryOpacity)
-            }
-            .font(.system(size: 13, weight: selected ? .medium : .regular))
-            .padding(.horizontal, 10)
-            .frame(height: height)
-            .foregroundStyle(selected ? palette.accentText : palette.listText)
-            .background(selected ? palette.listSelectedBackground : palette.listHoverBackground.opacity(highlighted ? 1 : 0),
-                        in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityLabel(title)
-        .onHover { inside in
-            if inside && drawerState.highlightedNoteID != nil {
-                drawerState.highlightedNoteID = GoalPageConstants.dotID
-            }
-        }
-    }
-
     func noteRow(index: Int, id: UUID, pinned: Bool, height: CGFloat) -> some View {
-        let selected = !drawerState.isShowingGoalPage && store.activeTabID == id
+        let selected = store.activeTabID == id
         let title = store.title(for: id, language: settingsStore.language)
         let highlighted = drawerState.highlightedNoteID == id
         return Button {

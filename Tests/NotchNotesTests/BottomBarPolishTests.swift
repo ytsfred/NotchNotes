@@ -19,7 +19,6 @@ struct BottomBarPolishTests {
     @MainActor
     private struct Fixture {
         let store: NoteStore
-        let goalStore: GoalStore
         let settings: AppSettingsStore
         let imageStore: LocalImageStore
         let shelf: FileShelfStore
@@ -45,9 +44,6 @@ struct BottomBarPolishTests {
 
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText(text)
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        goalStore.appendTodo(text: "收整刘海笔记底栏细节")
-        goalStore.appendTodo(text: "核对右侧图标对齐与悬停反馈")
 
         let settings = AppSettingsStore(
             defaults: defaults,
@@ -60,7 +56,6 @@ struct BottomBarPolishTests {
         let timer = FocusTimer(now: now, chime: {})
         return Fixture(
             store: store,
-            goalStore: goalStore,
             settings: settings,
             imageStore: LocalImageStore(baseDirectoryURL: dir.appendingPathComponent("images")),
             shelf: FileShelfStore(defaults: defaults),
@@ -88,7 +83,6 @@ struct BottomBarPolishTests {
         width: CGFloat,
         isPinned: Bool,
         isRightEdgeDocked: Bool = false,
-        isShowingGoalPage: Bool = false,
         hasManualFloatingHeight: Bool = false,
         timerActive: Bool = false,
         paused: Bool = false,
@@ -99,7 +93,6 @@ struct BottomBarPolishTests {
         fixture.drawer.revealProgress = 1
         fixture.drawer.isPinned = isPinned
         fixture.drawer.isRightEdgeDocked = isRightEdgeDocked
-        fixture.drawer.isShowingGoalPage = isShowingGoalPage
         fixture.drawer.hasManualFloatingHeight = hasManualFloatingHeight
         fixture.drawer.floatingSize = isPinned ? CGSize(width: width, height: 280) : nil
         if timerActive {

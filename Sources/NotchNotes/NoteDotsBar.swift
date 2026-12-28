@@ -173,7 +173,6 @@ struct NoteDotsTopBar: View {
     let titles: [String]
     let ids: [UUID]
     let currentIndex: Int
-    var hasGoalFirstDot: Bool = false
     let width: CGFloat
     /// Blank draggable space above the dots row (the notch strip when docked).
     let topInset: CGFloat
@@ -275,18 +274,12 @@ struct NoteDotsTopBar: View {
 
     static func resolvedDotFill(
         isCurrent: Bool,
-        isGoalDot: Bool,
         isHovered: Bool,
         isActiveInteraction: Bool,
         palette: NotchVisualPalette
     ) -> Color {
         if isCurrent {
-            if isActiveInteraction {
-                return palette.accent
-            }
-            return isGoalDot ? palette.todayGold : palette.capsuleFill
-        } else if isGoalDot {
-            return isHovered ? palette.goalDotHoverFill : palette.goalDotFill
+            return isActiveInteraction ? palette.accent : palette.capsuleFill
         } else {
             return isHovered ? palette.dotHoverFill : palette.dotFill
         }
@@ -294,21 +287,17 @@ struct NoteDotsTopBar: View {
 
     private func dotView(_ dot: NoteDotsLayout.Dot, barHovered: Bool, hoveredIndex: Int?) -> some View {
         let size = dot.visibleSize(hovered: barHovered)
-        let isGoalDot = hasGoalFirstDot && dot.index == 0
         let fill = Self.resolvedDotFill(
             isCurrent: dot.isCurrent,
-            isGoalDot: isGoalDot,
             isHovered: hoveredIndex == dot.index,
             isActiveInteraction: isPressed || isWindowDragging || isSnapTargeted,
             palette: palette
         )
         let title = titles.indices.contains(dot.index) ? titles[dot.index] : ""
-        let a11yLabel = isGoalDot
-            ? strings.todayDotAccessibility(title, count: ids.count)
-            : strings.noteDotAccessibility(title, position: dot.index + 1, count: ids.count)
+        let a11yLabel = strings.noteDotAccessibility(title, position: dot.index + 1, count: ids.count)
         let a11yHint = dot.isCurrent
             ? strings.showNoteListHint
-            : (isGoalDot ? strings.switchToTodayHint : strings.switchToThisNoteHint)
+            : strings.switchToThisNoteHint
         return Capsule(style: .continuous)
             .fill(fill)
             .frame(width: size.width, height: size.height)

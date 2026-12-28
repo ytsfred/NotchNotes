@@ -857,7 +857,6 @@ struct FileDragTrackingState {
 @MainActor
 final class NotchPanelController: NSObject {
     private let store: NoteStore
-    let goalStore: GoalStore
     private let settingsStore: AppSettingsStore
     private let nowProvider: () -> Date
     private let reduceMotionProvider: () -> Bool
@@ -1007,8 +1006,6 @@ final class NotchPanelController: NSObject {
     static let floatingMaxManualHeight: CGFloat = 860
     /// ~2 lines of breathing room (2 × 25pt paragraph pitch) below the active caret line.
     static let autoGrowBottomPadding: CGFloat = 50
-    /// Extra height below the today page's measured content.
-    static let autoGrowGoalPageBottomExtra: CGFloat = 36
     /// Extra height on top of `measuredBaseContentHeight`, which already includes the bottom text inset,
     /// so the total room below the last line stays `autoGrowBottomPadding`.
     static func autoGrowNoteBottomExtra(isPinned: Bool) -> CGFloat {
@@ -1205,7 +1202,6 @@ final class NotchPanelController: NSObject {
 
     init(
         store: NoteStore,
-        goalStore: GoalStore? = nil,
         settingsStore: AppSettingsStore,
         fileShelfStore: FileShelfStore,
         editorInteractionState: EditorInteractionState = EditorInteractionState(),
@@ -1228,13 +1224,12 @@ final class NotchPanelController: NSObject {
         self.store = store
         self.nowProvider = nowProvider
         self.reduceMotionProvider = reduceMotionProvider
-        self.goalStore = goalStore ?? GoalStore(
-            baseDirectoryURL: store.storageDirectoryURL,
-            calendar: calendar,
-            nowProvider: nowProvider,
-            defaults: store.recoveryDefaults
-        )
         self.settingsStore = settingsStore
+        _ = LegacyDataMigrator.migrateAllIfNeeded(
+            in: store.storageDirectoryURL,
+            into: store,
+            language: settingsStore.language
+        )
         self.imageStore = LocalImageStore(baseDirectoryURL: store.storageDirectoryURL)
         self.fileShelfStore = fileShelfStore
         self.editorInteractionState = editorInteractionState
@@ -1276,31 +1271,19 @@ final class NotchPanelController: NSObject {
         store.onStorageDirectoryChanged = { [weak imageStore] newDirectory in
             imageStore?.updateBaseDirectory(newDirectory)
         }
-        store.onWillSwitchStorageDirectory = { [weak self] in
-            guard let self else { return }
-            self.drawerState.commitPendingTodayEditsIfNeeded()
-            try self.goalStore.ensurePersistedBeforeSwitch()
-        }
         store.onWillMigrateStorageDirectory = { [weak self] _, destinationDirectory in
-            self?.drawerState.commitPendingTodayEditsIfNeeded()
             try self?.pinnedPaperStore.prepareMigration(to: destinationDirectory)
-            try self?.goalStore.prepareMigration(to: destinationDirectory, memoryOnly: false)
-        }
-        store.onWillMigrateMemoryOnlyStorageDirectory = { [weak self] destinationDirectory in
-            self?.drawerState.commitPendingTodayEditsIfNeeded()
-            try self?.goalStore.prepareMigration(to: destinationDirectory, memoryOnly: true)
-        }
-        store.onStorageDirectorySwitchFailed = { [weak self] in
-            self?.goalStore.notifySwitchAborted()
         }
         store.onStorageDirectorySwitched = { [weak self] switchResult, _ in
             guard let self else { return }
             self.printPreviewController.dismiss(animated: false)
             self.pinnedPaperManager.closeAllWindowsWithoutDeleting()
-            self.drawerState.cancelTodayAnimationsIfNeeded()
-            self.drawerState.isShowingCompletedTodayList = false
             self.pinnedPaperStore.rebind(to: switchResult.directoryURL)
-            self.goalStore.rebind(to: switchResult.directoryURL, flushPrevious: false)
+            _ = LegacyDataMigrator.migrateAllIfNeeded(
+                in: switchResult.directoryURL,
+                into: self.store,
+                language: self.settingsStore.language
+            )
             self.notePageSnapshotCache.invalidateAll()
             if self.startsEventMonitoring {
                 self.pinnedPaperManager.restoreAll(in: self.currentDisplays())
@@ -1431,22 +1414,19 @@ final class NotchPanelController: NSObject {
     func expand(
         animated: Bool,
         activate: Bool = true,
-        on explicitScreen: NSScreen? = nil,
-        routingToGoalIfFirstOpenToday: Bool = true
+        on explicitScreen: NSScreen? = nil
     ) {
         expand(
             animated: animated,
             activate: activate,
-            onDisplay: explicitScreen?.displayMetrics,
-            routingToGoalIfFirstOpenToday: routingToGoalIfFirstOpenToday
+            onDisplay: explicitScreen?.displayMetrics
         )
     }
 
     private func expand(
         animated: Bool,
         activate: Bool = true,
-        onDisplay explicitDisplay: DisplayMetrics?,
-        routingToGoalIfFirstOpenToday: Bool = true
+        onDisplay explicitDisplay: DisplayMetrics?
     ) {
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: false)
@@ -1458,8 +1438,7 @@ final class NotchPanelController: NSObject {
             }
             revealEdgeDockedPanel(
                 animated: animated,
-                activate: activate,
-                routingToGoalIfFirstOpenToday: routingToGoalIfFirstOpenToday
+                activate: activate
             )
             return
         }
@@ -1486,7 +1465,6 @@ final class NotchPanelController: NSObject {
         let layout = layout(for: display)
         fullScreenSource = nil
         cancelCollapse()
-        prepareGoalPageForOpening(routingToGoal: routingToGoalIfFirstOpenToday)
         isExpanded = true
         isRevealedForFileDrag = false
         drawerState.dockedHeight = nil
@@ -1497,11 +1475,7 @@ final class NotchPanelController: NSObject {
         if didRebuildDrawer {
             hostingView?.layoutSubtreeIfNeeded()
         }
-        if !drawerState.isShowingGoalPage {
-            editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
-        } else {
-            updateAutoGrowHeight(allowShrink: false, animated: false, ensureCaretVisible: false)
-        }
+        editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
         schedulePrewarmSwipeNeighbors()
         if activate {
             activateEditor()
@@ -1517,7 +1491,7 @@ final class NotchPanelController: NSObject {
         }
         hotPanel.orderOut(nil)
         setDrawerExpanded(true, animated: animated)
-        if !drawerState.isShowingGoalPage, !editorInteractionState.isBoundToLiveTextView(in: drawerPanel) {
+        if !editorInteractionState.isBoundToLiveTextView(in: drawerPanel) {
             hostingView?.layoutSubtreeIfNeeded()
             editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
         }
@@ -1597,7 +1571,6 @@ final class NotchPanelController: NSObject {
     }
 
     func setPinned(_ pinned: Bool, animated: Bool = true) {
-        drawerState.commitPendingTodayEditsIfNeeded()
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: false)
         }
@@ -2308,20 +2281,12 @@ final class NotchPanelController: NSObject {
         drawerPanel.isDraggingFloatingWindow = false
         cancelPendingDrawerWindowAnimations()
 
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
         if isDrawerActivated, startsEventMonitoring, NSApp.isActive {
@@ -2393,8 +2358,7 @@ final class NotchPanelController: NSObject {
 
     func revealEdgeDockedPanel(
         animated: Bool = true,
-        activate: Bool = false,
-        routingToGoalIfFirstOpenToday: Bool = true
+        activate: Bool = false
     ) {
         guard isRightEdgeDocked, !isEdgeHandleHiddenForFullScreen else { return }
         if printPreviewController.isPresenting {
@@ -2452,8 +2416,6 @@ final class NotchPanelController: NSObject {
             break
         }
 
-        prepareGoalPageForOpening(routingToGoal: routingToGoalIfFirstOpenToday)
-
         let targetWidth = min(max(floatingWidth, Self.floatingMinWidth), Self.floatingMaxWidth)
         let targetHeight: CGFloat
         if hasManualFloatingHeight, let existingHeight = drawerState.floatingSize?.height {
@@ -2484,11 +2446,7 @@ final class NotchPanelController: NSObject {
 
         applyFixedEdgeHostFrame(hostFrame)
         hostingView?.layoutSubtreeIfNeeded()
-        if !drawerState.isShowingGoalPage {
-            editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
-        } else {
-            updateAutoGrowHeight(allowShrink: false, animated: false, ensureCaretVisible: false)
-        }
+        editorInteractionState.attachToEditorIfNeeded(searchingIn: hostingView)
         schedulePrewarmSwipeNeighbors()
 
         if animated && shouldAnimateRightEdgeMotion {
@@ -2521,24 +2479,6 @@ final class NotchPanelController: NSObject {
         slashPopupController.sync()
     }
 
-    private func prepareGoalPageForOpening(routingToGoal: Bool = true) {
-        guard routingToGoal else {
-            // Explicit note/new-note entry: run cross-day cleanup at most once without consuming
-            // today's first-open routing.
-            _ = goalStore.performCrossDayCleanupIfNeeded(now: nowProvider())
-            drawerState.isShowingCompletedTodayList = false
-            drawerState.isShowingGoalPage = false
-            return
-        }
-        let outcome = goalStore.handlePanelOpening(now: nowProvider())
-        if outcome.isFirstOpenToday {
-            drawerState.isShowingCompletedTodayList = false
-            drawerState.isShowingGoalPage = outcome.shouldRouteToTodayPage
-        } else if !goalStore.hasDoneTodos {
-            drawerState.isShowingCompletedTodayList = false
-        }
-    }
-
     private func cancelPendingEdgeHoverIntent(suppressIfPointerInZone: Bool) {
         cancelEdgeHoverEnter()
         cancelEdgeCollapse()
@@ -2564,10 +2504,6 @@ final class NotchPanelController: NSObject {
             return
         }
 
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         resetNoteSwipeState()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
@@ -2632,10 +2568,6 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         store.flush(waitForDisk: false)
         isExpanded = false
         drawerPanel.allowsKeyActivation = false
@@ -3439,10 +3371,6 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
         if isDrawerActivated, startsEventMonitoring, NSApp.isActive {
@@ -3602,38 +3530,32 @@ final class NotchPanelController: NSObject {
 
         let targetWidth = isPinned ? current.width : activeLayout.expandedSize.width
         let chromeHeight = autoGrowChromeHeight(isPinned: isPinned, layout: activeLayout)
-        let baseContentHeight: CGFloat
-        if drawerState.isShowingGoalPage {
-            baseContentHeight = estimatedGoalPageContentHeight(containerWidth: targetWidth)
-        } else {
-            let verticalInset = NoteTextInsets.vertical(isPinned: isPinned)
-            // Right after a swipe settle, avoid measuring the outgoing note's stale TextKit layout
-            // if the live text view hasn't finished swapping to the incoming note yet.
-            // Never suppress measurement during active typing or IME composition.
-            let isStaleAfterNoteSwipe = bypassRapidSuppression
-                && !editorInteractionState.hasMarkedText()
-                && !editorInteractionState.isSettled(withStorageText: store.text)
-            let measuredTextHeight = isStaleAfterNoteSwipe
-                ? nil
-                : editorInteractionState.measuredContentHeight(
-                    verticalInset: verticalInset,
-                    searchingIn: hostingView
-                )
-            let estimatedHeight = estimatedTextHeight(
-                for: store.text,
-                containerWidth: targetWidth,
-                verticalInset: verticalInset
+        let verticalInset = NoteTextInsets.vertical(isPinned: isPinned)
+        // Right after a swipe settle, avoid measuring the outgoing note's stale TextKit layout
+        // if the live text view hasn't finished swapping to the incoming note yet.
+        // Never suppress measurement during active typing or IME composition.
+        let isStaleAfterNoteSwipe = bypassRapidSuppression
+            && !editorInteractionState.hasMarkedText()
+            && !editorInteractionState.isSettled(withStorageText: store.text)
+        let measuredTextHeight = isStaleAfterNoteSwipe
+            ? nil
+            : editorInteractionState.measuredContentHeight(
+                verticalInset: verticalInset,
+                searchingIn: hostingView
             )
-            if let measuredTextHeight, abs(current.width - targetWidth) <= 2 {
-                baseContentHeight = max(measuredTextHeight, 44)
-            } else {
-                baseContentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
-            }
+        let estimatedHeight = estimatedTextHeight(
+            for: store.text,
+            containerWidth: targetWidth,
+            verticalInset: verticalInset
+        )
+        let baseContentHeight: CGFloat
+        if let measuredTextHeight, abs(current.width - targetWidth) <= 2 {
+            baseContentHeight = max(measuredTextHeight, 44)
+        } else {
+            baseContentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
         }
 
-        let bottomExtra = drawerState.isShowingGoalPage
-            ? Self.autoGrowGoalPageBottomExtra
-            : Self.autoGrowNoteBottomExtra(isPinned: isPinned)
+        let bottomExtra = Self.autoGrowNoteBottomExtra(isPinned: isPinned)
         let desiredEditorHeight = max(
             baseContentHeight + bottomExtra,
             NotebookContentLayoutMetrics.minimumTextEditorHeight
@@ -3776,80 +3698,27 @@ final class NotchPanelController: NSObject {
             sizePreference: settingsStore.drawerSizePreference
         )
         let chromeHeight = autoGrowChromeHeight(isPinned: true, layout: activeLayout)
+        let measuredTextHeight = editorInteractionState.measuredContentHeight(
+            verticalInset: NoteTextInsets.floatingVertical,
+            searchingIn: hostingView
+        )
+        let estimatedHeight = estimatedTextHeight(
+            for: store.text,
+            containerWidth: width,
+            verticalInset: NoteTextInsets.floatingVertical
+        )
         let contentHeight: CGFloat
-        if drawerState.isShowingGoalPage {
-            contentHeight = estimatedGoalPageContentHeight(containerWidth: width)
+        if let measuredTextHeight, abs(drawerPanel.frame.width - width) <= 2 {
+            contentHeight = max(measuredTextHeight, 44)
         } else {
-            let measuredTextHeight = editorInteractionState.measuredContentHeight(
-                verticalInset: NoteTextInsets.floatingVertical,
-                searchingIn: hostingView
-            )
-            let estimatedHeight = estimatedTextHeight(
-                for: store.text,
-                containerWidth: width,
-                verticalInset: NoteTextInsets.floatingVertical
-            )
-            if let measuredTextHeight, abs(drawerPanel.frame.width - width) <= 2 {
-                contentHeight = max(measuredTextHeight, 44)
-            } else {
-                contentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
-            }
+            contentHeight = max(estimatedHeight, measuredTextHeight ?? 44)
         }
 
         let maxAutoHeight = floor(display.visibleFrame.height * Self.autoGrowScreenHeightFraction)
         let baseline = manualFloatingBaselineHeight ?? Self.floatingMinHeight
-        let bottomExtra = drawerState.isShowingGoalPage
-            ? Self.autoGrowGoalPageBottomExtra
-            : Self.autoGrowNoteBottomExtra(isPinned: true)
+        let bottomExtra = Self.autoGrowNoteBottomExtra(isPinned: true)
         let desired = ceil(chromeHeight + contentHeight + bottomExtra)
         return min(max(desired, baseline), max(baseline, maxAutoHeight))
-    }
-
-    private func estimatedGoalPageContentHeight(containerWidth: CGFloat) -> CGFloat {
-        if let measured = drawerState.todayMeasuredContentHeight,
-           measured > 20,
-           abs(drawerPanel.frame.width - containerWidth) <= 2 {
-            return measured
-        }
-        let metrics = TodayLayoutMetrics(
-            size: CGSize(width: containerWidth, height: 408),
-            hasDoneItems: goalStore.hasDoneTodos
-        )
-        let undone = goalStore.undoneTodos
-        guard let hero = undone.first else {
-            return goalStore.hasDoneTodos ? 220 : 120
-        }
-        let heroFont = EditorFontResolver.resolveGoalTitleNSFont(size: metrics.heroFontSize)
-        let heroAvail = metrics.heroTextWidth(for: containerWidth)
-        let heroPara = NSMutableParagraphStyle()
-        heroPara.minimumLineHeight = metrics.heroLineHeight
-        heroPara.maximumLineHeight = metrics.heroLineHeight
-        heroPara.lineBreakMode = .byWordWrapping
-        let heroRect = (hero.text as NSString).boundingRect(
-            with: NSSize(width: heroAvail, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: heroFont, .paragraphStyle: heroPara]
-        )
-        let heroBlockHeight = max(metrics.heroLineHeight, ceil(heroRect.height)) + 2 + 11
-
-        let restFont = settingsStore.editorFontStyle == .handwritten
-            ? EditorFontResolver.resolveGoalTitleNSFont(size: metrics.restFontSize)
-            : NSFont.systemFont(ofSize: max(14.5, metrics.restFontSize - 1.5), weight: .regular)
-        let restAvail = metrics.restTextWidth(for: containerWidth)
-        let restPara = NSMutableParagraphStyle()
-        restPara.minimumLineHeight = metrics.restLineHeight
-        restPara.maximumLineHeight = metrics.restLineHeight
-        restPara.lineBreakMode = .byWordWrapping
-        let restRowsHeight = undone.dropFirst().reduce(CGFloat(0)) { partial, item in
-            let rect = (item.text as NSString).boundingRect(
-                with: NSSize(width: restAvail, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: restFont, .paragraphStyle: restPara]
-            )
-            return partial + max(metrics.restLineHeight, ceil(rect.height)) + metrics.restRowSpacing
-        }
-        let addRowHeight = metrics.restLineHeight
-        return metrics.topPadding + heroBlockHeight + metrics.restTopMargin + restRowsHeight + addRowHeight + metrics.footerReservedHeight
     }
 
     private func estimatedTextHeight(
@@ -3954,40 +3823,6 @@ final class NotchPanelController: NSObject {
                 }
             }
             .store(in: &settingsCancellables)
-
-        goalStore.$todos
-            .dropFirst()
-            .sink { [weak self] _ in
-                guard let self else { return }
-                if !self.goalStore.hasDoneTodos && self.drawerState.isShowingCompletedTodayList {
-                    self.drawerState.isShowingCompletedTodayList = false
-                }
-                guard self.isExpanded, self.drawerState.isShowingGoalPage else { return }
-                let allowShrink = !self.drawerState.todayAnimationCoordinator.isHoldingHeroSlot
-                self.scheduleAutoGrow(allowShrink: allowShrink, ensureCaretVisible: false)
-            }
-            .store(in: &settingsCancellables)
-
-        drawerState.$isShowingGoalPage
-            .dropFirst()
-            .sink { [weak self] showingToday in
-                guard let self, self.isExpanded else { return }
-                if !self.isNoteSwipeActive {
-                    self.schedulePrewarmSwipeNeighbors()
-                }
-                if showingToday {
-                    self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
-                } else if self.isPinned || self.drawerState.dockedHeight != nil {
-                    self.scheduleAutoGrow(allowShrink: true, ensureCaretVisible: false)
-                }
-            }
-            .store(in: &settingsCancellables)
-
-        drawerState.onTodayContentHeightChanged = { [weak self] in
-            guard let self, self.isExpanded, self.drawerState.isShowingGoalPage else { return }
-            let allowShrink = !self.drawerState.todayAnimationCoordinator.isHoldingHeroSlot
-            self.scheduleAutoGrow(allowShrink: allowShrink, ensureCaretVisible: false)
-        }
     }
 
     private func handleFloatingUserResize(to newSize: NSSize) {
@@ -4104,10 +3939,6 @@ final class NotchPanelController: NSObject {
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         store.flush(waitForDisk: false)
         cancelPendingActivation()
         if returnFocus, isDrawerActivated, startsEventMonitoring, NSApp.isActive {
@@ -4145,13 +3976,8 @@ final class NotchPanelController: NSObject {
     }
 
     private func prepareForIPCNoteSelection() {
-        if drawerState.isShowingGoalPage {
-            drawerState.commitPendingTodayEditsIfNeeded()
-            goalStore.flush()
-            drawerState.highlightedNoteID = nil
-            drawerState.isShowingCompletedTodayList = false
-            drawerState.isShowingGoalPage = false
-        } else if let range = editorInteractionState.currentSelectionRange() {
+        drawerState.highlightedNoteID = nil
+        if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
     }
@@ -4205,17 +4031,13 @@ final class NotchPanelController: NSObject {
 
     var currentNotebookPageIndex: Int {
         NotebookPage.currentIndex(
-            isShowingGoalPage: drawerState.isShowingGoalPage,
             activeTabID: store.activeTabID,
             tabs: store.tabs
         )
     }
 
     var currentNotebookPage: NotebookPage {
-        if drawerState.isShowingGoalPage {
-            return .goal
-        }
-        return .note(store.activeTabID)
+        .note(store.activeTabID)
     }
 
     var isNoteSwipeActive: Bool {
@@ -4418,7 +4240,6 @@ final class NotchPanelController: NSObject {
         notePageSnapshotCache.snapshot(
             for: page,
             store: store,
-            goalStore: goalStore,
             settingsStore: settingsStore,
             imageStore: imageStore,
             drawerState: drawerState,
@@ -4433,8 +4254,7 @@ final class NotchPanelController: NSObject {
         let scale = currentBackingScaleFactor()
         let appearance = NSAppearance(named: settingsStore.theme.appearanceName)
 
-        if !drawerState.isShowingGoalPage,
-           let scrollView = editorInteractionState.enclosingScrollView() {
+        if let scrollView = editorInteractionState.enclosingScrollView() {
             let savedVAlpha = scrollView.verticalScroller?.alphaValue ?? 0
             let savedHAlpha = scrollView.horizontalScroller?.alphaValue ?? 0
             scrollView.verticalScroller?.alphaValue = 0
@@ -4492,7 +4312,6 @@ final class NotchPanelController: NSObject {
         notePageSnapshotCache.schedulePrewarmNeighbors(
             currentIndex: currentNotebookPageIndex,
             store: store,
-            goalStore: goalStore,
             settingsStore: settingsStore,
             imageStore: imageStore,
             drawerState: drawerState,
@@ -4579,7 +4398,7 @@ final class NotchPanelController: NSObject {
                     )
                 }
             }
-            if !drawerState.isShowingGoalPage && !editorInteractionState.isSettled(withStorageText: store.text) {
+            if !editorInteractionState.isSettled(withStorageText: store.text) {
                 RunLoop.main.perform(inModes: [.common]) {
                     MainActor.assumeIsolated { runHeightUpdate() }
                 }
@@ -4587,7 +4406,7 @@ final class NotchPanelController: NSObject {
                 runHeightUpdate()
             }
         }
-        if !drawerState.isShowingGoalPage && drawerPanel.isKeyWindow {
+        if drawerPanel.isKeyWindow {
             editorInteractionState.restartCaretBlinkIfFocused()
         }
         schedulePrewarmSwipeNeighbors()
@@ -4621,8 +4440,6 @@ final class NotchPanelController: NSObject {
         slashSession.reset()
         slashPopupController.hide()
         switch target {
-        case .goal:
-            drawerState.showGoalPage(store: store, editor: editorInteractionState)
         case .note(let id):
             drawerState.selectNote(id, store: store, editor: editorInteractionState)
             if focusAfterSwitch {
@@ -4648,7 +4465,6 @@ final class NotchPanelController: NSObject {
             && !isTrackingBackgroundMove
             && !drawerPanel.isUserLiveResizing
             && (pressedMouseButtonsProvider() & 1 == 0)
-            && !drawerState.isReorderingTodayTodo
             && drawerState.highlightedNoteID == nil
             && !slashSession.isPresented
             && !hasActiveIMEComposition
@@ -4666,7 +4482,7 @@ final class NotchPanelController: NSObject {
         }
 
         let currentIndex = currentNotebookPageIndex
-        let pageCount = 1 + store.tabs.count
+        let pageCount = store.tabs.count
         let hasPrevious = currentIndex > 0
         let hasNext = currentIndex < pageCount - 1
         let pageWidth = max(currentDrawerFrame.width, 240)
@@ -4776,7 +4592,7 @@ final class NotchPanelController: NSObject {
         guard isPanelVisibleForNoteSwitching else { return false }
         let flags = modifiers.intersection([.option, .control, .command, .shift])
 
-        // ⌥⌘← / ⌥⌘→: flip to previous / next page (including Today page at index 0).
+        // ⌥⌘← / ⌥⌘→: flip to previous / next note.
         // Keep ⌘← / ⌘→ untouched for line-start/line-end navigation. While composing with an IME,
         // consume the shortcut without switching so marked text is never lost or mis-committed.
         if flags == [.option, .command], (code == 123 || code == 124) {
@@ -4789,12 +4605,6 @@ final class NotchPanelController: NSObject {
         }
 
         guard !hasActiveIMEComposition else { return false }
-        if flags == .command, characters == "0" {
-            resetNoteSwipeState()
-            drawerState.showGoalPage(store: store, editor: editorInteractionState)
-            schedulePrewarmSwipeNeighbors()
-            return true
-        }
         if flags == .command, let number = Int(characters), (1...9).contains(number),
            store.tabs.indices.contains(number - 1) {
             resetNoteSwipeState()
@@ -4806,18 +4616,14 @@ final class NotchPanelController: NSObject {
         guard let highlighted = drawerState.highlightedNoteID, flags.isEmpty else { return false }
         switch code {
         case 125, 126:
-            let orderedIDs = [GoalPageConstants.dotID] + store.tabs.map(\.id)
+            let orderedIDs = store.tabs.map(\.id)
             let index = orderedIDs.firstIndex(of: highlighted) ?? 0
             let count = orderedIDs.count
             guard count > 0 else { return false }
             drawerState.highlightedNoteID = orderedIDs[(index + (code == 125 ? 1 : -1) + count) % count]
         case 36, 76:
-            if highlighted == GoalPageConstants.dotID {
-                drawerState.showGoalPage(store: store, editor: editorInteractionState)
-            } else {
-                drawerState.selectNote(highlighted, store: store, editor: editorInteractionState)
-                editorInteractionState.requestFocus(searchingIn: hostingView)
-            }
+            drawerState.selectNote(highlighted, store: store, editor: editorInteractionState)
+            editorInteractionState.requestFocus(searchingIn: hostingView)
             schedulePrewarmSwipeNeighbors()
         case 53:
             return false // Escape is handled after input method composition.
@@ -4828,25 +4634,16 @@ final class NotchPanelController: NSObject {
     }
 
     func shareCurrentNote(createdAt: Date = Date()) {
-        guard !drawerState.isShowingGoalPage else { return }
         let markdown = store.text
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let targetDisplay = resolveShareDisplay() else { return }
 
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         drawerState.highlightedNoteID = nil
         slashSession.reset()
         slashPopupController.hide()
         if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.commitPendingTodayEditsIfNeeded()
-        drawerState.cancelTodayAnimationsIfNeeded()
-        drawerState.isShowingCompletedTodayList = false
-        goalStore.flush()
         store.flush(waitForDisk: false)
 
         let delay: TimeInterval
@@ -4887,19 +4684,12 @@ final class NotchPanelController: NSObject {
 
     @discardableResult
     func handleDrawerEscape() -> Bool {
-        if drawerState.cancelPendingTodayEditIfEditing() {
-            return true
-        }
         if printPreviewController.isPresenting {
             printPreviewController.dismiss(animated: true)
             return true
         }
         if drawerState.highlightedNoteID != nil {
             drawerState.highlightedNoteID = nil
-            return true
-        }
-        if drawerState.isShowingGoalPage && drawerState.isShowingCompletedTodayList {
-            drawerState.isShowingCompletedTodayList = false
             return true
         }
         if editorInteractionState.hasMarkedText() {
@@ -4931,13 +4721,11 @@ final class NotchPanelController: NSObject {
     }
 
     func createNote() {
-        drawerState.commitPendingTodayEditsIfNeeded()
-        if !drawerState.isShowingGoalPage, let range = editorInteractionState.currentSelectionRange() {
+        if let range = editorInteractionState.currentSelectionRange() {
             store.updateSelection(for: store.activeTabID, range: range)
         }
-        drawerState.isShowingGoalPage = false
         store.addTab()
-        expand(animated: true, activate: true, routingToGoalIfFirstOpenToday: false)
+        expand(animated: true, activate: true)
     }
 
     private func configureEdgeHandlePanel() {
@@ -5009,7 +4797,6 @@ final class NotchPanelController: NSObject {
         lastBuiltDrawerLayout = layout
         let view = NotebookView(
             store: store,
-            goalStore: goalStore,
             settingsStore: settingsStore,
             imageStore: imageStore,
             fileShelfStore: fileShelfStore,
@@ -5504,7 +5291,7 @@ final class NotchPanelController: NSObject {
         guard frame.width > 0, frame.height > 0 else { return false }
         let localPoint = CGPoint(x: point.x - frame.minX, y: frame.maxY - point.y)
         let dotsLayout = NoteDotsLayout(
-            count: 1 + store.tabs.count,
+            count: store.tabs.count,
             current: currentNotebookPageIndex,
             barWidth: frame.width,
             centerY: activeLayout.dockedTopInset + NoteDotsStyle.barHeight / 2
@@ -5639,9 +5426,7 @@ final class NotchPanelController: NSObject {
                 self.resetFileDropState()
                 self.syncNotchIdleMonitoring()
             }
-            if !self.drawerState.isShowingGoalPage {
-                self.editorInteractionState.handleMouseEvent(event, searchingIn: self.hostingView)
-            }
+            self.editorInteractionState.handleMouseEvent(event, searchingIn: self.hostingView)
         }
 
         edgeHandlePanel.onMouseEvent = { [weak self] event in
@@ -6669,36 +6454,20 @@ final class NotchPanelController: NSObject {
         ipcServer = nil
         printPreviewController.dismiss(animated: false)
         pinnedPaperManager.closeAllWindowsWithoutDeleting()
-        drawerState.commitPendingTodayEditsIfNeeded()
         pinnedPaperStore.flush()
-        goalStore.flush()
         hotPanel.orderOut(nil)
         edgeHandlePanel.orderOut(nil)
         store.flush(waitForDisk: true)
     }
 
     private func hasActiveEditorKeyboardFocus(requireActiveKeyWindow: Bool) -> Bool {
-        if drawerState.isShowingGoalPage {
-            return drawerState.hasGoalInputFocus(
-                in: drawerPanel,
-                requireActiveKeyWindow: requireActiveKeyWindow
-            )
-        }
-        return editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: requireActiveKeyWindow)
+        editorInteractionState.hasKeyboardFocus(requireActiveKeyWindow: requireActiveKeyWindow)
     }
 
     private func activateEditor() {
         drawerPanel.allowsKeyActivation = true
         cancelCollapse()
         syncNotchIdleMonitoring()
-        if drawerState.isShowingGoalPage {
-            if startsEventMonitoring {
-                rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
-                drawerPanel.makeKeyAndOrderFront(nil)
-            }
-            drawerState.requestGoalDefaultFocus()
-            return
-        }
         guard startsEventMonitoring else { return }
         rememberIfExternalRegularApp(NSWorkspace.shared.frontmostApplication)
         drawerPanel.makeKeyAndOrderFront(nil)

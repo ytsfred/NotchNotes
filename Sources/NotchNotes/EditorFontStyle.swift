@@ -95,7 +95,6 @@ enum EditorFontResolver {
     static let handwrittenBoldNames = ["HannotateSC-W7", "HannotateSC-W5"]
     static let handwrittenBodySize: CGFloat = NoteMetrics.body + 1.0 // 15pt (1pt larger than 14pt system body)
     static let systemBodySize: CGFloat = NoteMetrics.body            // 14pt
-    static let goalTitleSize: CGFloat = 20.0
     static let synthesizedItalicObliqueness: CGFloat = 0.22
     static let synthesizedItalicShear: CGFloat = 0.24
 
@@ -169,32 +168,6 @@ enum EditorFontResolver {
                 isHandwrittenActive: false
             )
         }
-    }
-
-    /// Resolves the Goal page's large headline font (always Hannotate SC when available,
-    /// gracefully falling back to system font when unavailable).
-    static func resolveGoalTitleNSFont(
-        size: CGFloat = goalTitleSize,
-        fontLookup: FontLookup = { NSFont(name: $0, size: $1) }
-    ) -> NSFont {
-        for candidate in handwrittenRegularNames {
-            if let font = fontLookup(candidate, size) {
-                return font
-            }
-        }
-        return NSFont.systemFont(ofSize: size, weight: .medium)
-    }
-
-    static func resolveGoalTitleSwiftUIFont(
-        size: CGFloat = goalTitleSize,
-        fontLookup: FontLookup = { NSFont(name: $0, size: $1) }
-    ) -> Font {
-        for candidate in handwrittenRegularNames {
-            if let font = fontLookup(candidate, size) {
-                return .custom(font.fontName, size: size)
-            }
-        }
-        return .system(size: size, weight: .medium)
     }
 
     static func isHandwrittenFontAvailable(

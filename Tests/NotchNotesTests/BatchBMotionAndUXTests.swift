@@ -33,59 +33,9 @@ struct BatchBMotionAndUXTests {
         )
     }
 
-    // MARK: - Module 1: Esc Hierarchy, ⌘0 & Note List Navigation, Dynamic ⇧⌘P Menu Title
+    // MARK: - Module 1: Note List Navigation & Haptics
 
-    @Test func escapeFromCompletedTodayListReturnsToTodayMainListBeforeCollapsing() throws {
-        _ = NSApplication.shared
-        let dir = try makeTempDir("BatchBEscCompleted")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let suite = "NotchNotesTests.BatchBEscCompleted.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let display = makeBuiltInDisplay()
-        let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        let todo = try #require(goalStore.appendTodo(text: "已完成事项"))
-        #expect(goalStore.completeTodo(id: todo.id))
-        goalStore.flush()
-
-        let settings = AppSettingsStore(
-            defaults: defaults,
-            launchAtLoginController: StubLaunchAtLogin(),
-            systemAppearanceIsDark: true
-        )
-        let controller = NotchPanelController(
-            store: store,
-            goalStore: goalStore,
-            settingsStore: settings,
-            fileShelfStore: FileShelfStore(defaults: defaults),
-            startsIPCServer: false,
-            startsEventMonitoring: false,
-            displaysProvider: { [display] },
-            fullScreenChecker: { _ in false }
-        )
-        defer { controller.flush() }
-
-        controller.expand(animated: false, activate: true, routingToGoalIfFirstOpenToday: false)
-        controller.drawerState.showGoalPage(store: store, editor: EditorInteractionState())
-        controller.drawerState.isShowingCompletedTodayList = true
-        #expect(controller.isExpanded)
-        #expect(controller.drawerState.isShowingGoalPage)
-        #expect(controller.drawerState.isShowingCompletedTodayList)
-
-        // First Esc must return from completed list to main Today list without closing panel.
-        #expect(controller.handleDrawerEscape())
-        #expect(controller.isExpanded, "First Esc from Today completed list must not collapse the panel")
-        #expect(controller.drawerState.isShowingGoalPage)
-        #expect(!controller.drawerState.isShowingCompletedTodayList)
-
-        // Second Esc collapses the panel.
-        #expect(controller.handleDrawerEscape())
-        #expect(!controller.isExpanded)
-    }
-
-    @Test func commandZeroSwitchesToTodayPageAndNoteListKeyboardNavigatesTodayPage() throws {
+    @Test func noteListKeyboardNavigatesNotesAndWrapsCleanly() throws {
         _ = NSApplication.shared
         let dir = try makeTempDir("BatchBShortcuts")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -113,44 +63,27 @@ struct BatchBMotionAndUXTests {
             displaysProvider: { [display] },
             fullScreenChecker: { _ in false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         controller.expand(animated: false, activate: true)
-        #expect(!controller.drawerState.isShowingGoalPage)
 
-        // ⌘0 switches straight to Today page (page 0).
-        #expect(controller.handleNoteKey(code: 29, characters: "0", modifiers: .command))
-        #expect(controller.drawerState.isShowingGoalPage, "⌘0 must navigate to the Today page")
-
-        // Opening note list while on Today page highlights GoalPageConstants.dotID.
+        // Opening note list highlights active note tab[0].
         controller.drawerState.showNotes(store)
-        #expect(
-            controller.drawerState.highlightedNoteID == GoalPageConstants.dotID,
-            "Opening note list on Today page must highlight Today page row"
-        )
-
-        // Down arrow moves from Today page to tab[0], Up arrow moves back to Today page, Enter selects Today.
-        #expect(controller.handleNoteKey(code: 125, characters: "", modifiers: []))
         #expect(controller.drawerState.highlightedNoteID == store.tabs[0].id)
-        #expect(controller.handleNoteKey(code: 126, characters: "", modifiers: []))
-        #expect(controller.drawerState.highlightedNoteID == GoalPageConstants.dotID)
 
-        // Down twice -> second note -> Enter selects second note.
-        #expect(controller.handleNoteKey(code: 125, characters: "", modifiers: []))
+        // Down arrow moves to second note -> Enter selects second note.
         #expect(controller.handleNoteKey(code: 125, characters: "", modifiers: []))
         #expect(controller.drawerState.highlightedNoteID == second.id)
         #expect(controller.handleNoteKey(code: 36, characters: "", modifiers: []))
-        #expect(!controller.drawerState.isShowingGoalPage)
         #expect(store.activeTabID == second.id)
+        #expect(controller.drawerState.highlightedNoteID == nil)
 
-        // From tab[0], Up arrow in note list reaches Today page, Enter opens Today page.
+        // From tab[0], Up arrow wraps to last note.
         controller.drawerState.highlightedNoteID = store.tabs[0].id
         #expect(controller.handleNoteKey(code: 126, characters: "", modifiers: []))
-        #expect(controller.drawerState.highlightedNoteID == GoalPageConstants.dotID)
+        #expect(controller.drawerState.highlightedNoteID == second.id)
         #expect(controller.handleNoteKey(code: 36, characters: "", modifiers: []))
-        #expect(controller.drawerState.isShowingGoalPage)
-        #expect(controller.drawerState.highlightedNoteID == nil)
+        #expect(store.activeTabID == second.id)
     }
 
     @Test func hapticsFireOncePerPhysicalMilestoneWithoutSpam() throws {
@@ -168,9 +101,6 @@ struct BatchBMotionAndUXTests {
         let display = makeBuiltInDisplay()
         let store = NoteStore(defaults: defaults, archiveURL: dir.appendingPathComponent("notes.json"))
         store.updateText("# 第一篇")
-        let goalStore = GoalStore(baseDirectoryURL: dir)
-        let todo = try #require(goalStore.appendTodo(text: "头一件待办"))
-        goalStore.flush()
 
         let settings = AppSettingsStore(
             defaults: defaults,
@@ -179,7 +109,6 @@ struct BatchBMotionAndUXTests {
         )
         let controller = NotchPanelController(
             store: store,
-            goalStore: goalStore,
             settingsStore: settings,
             fileShelfStore: FileShelfStore(defaults: defaults),
             startsIPCServer: false,
@@ -189,7 +118,6 @@ struct BatchBMotionAndUXTests {
             displaysProvider: { [display] },
             fullScreenChecker: { _ in false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         controller.expand(animated: false, activate: true)
@@ -217,27 +145,6 @@ struct BatchBMotionAndUXTests {
         controller.updateRightEdgeDockHint(pointer: edgePoint, floatingFrame: nearRightFrame)
         controller.updateRightEdgeDockHint(pointer: NSPoint(x: edgePoint.x - 1, y: edgePoint.y + 2), floatingFrame: nearRightFrame)
         #expect(events == [.edgeDockTargetHit], "Right-edge dock zone entry must emit .edgeDockTargetHit exactly once (got \(events))")
-
-        // 4. Completing Hero todo triggers .heroTodoTear.
-        events.removeAll()
-        let snap = TodayHeroTearSnapshot(
-            originInRoot: .zero,
-            contentWidth: 360,
-            contentHeight: 50,
-            underlineWidth: 160,
-            ringSize: 26,
-            ringTopOffset: 8,
-            gap: 14,
-            font: NSFont.systemFont(ofSize: 30),
-            lineHeight: 40
-        )
-        controller.drawerState.todayAnimationCoordinator.completeHero(
-            item: todo,
-            in: goalStore,
-            reduceMotion: false,
-            snapshot: snap
-        )
-        #expect(events == [.heroTodoTear], "Hero todo tear must emit .heroTodoTear haptic (got \(events))")
     }
 
     // MARK: - Module 2: Notch <-> Floating Physical Transitions & No-Notch Unfurl
@@ -286,7 +193,6 @@ struct BatchBMotionAndUXTests {
             displaysProvider: { [display] },
             fullScreenChecker: { _ in false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         controller.expand(animated: false, activate: true)
@@ -339,7 +245,6 @@ struct BatchBMotionAndUXTests {
             fullScreenChecker: { _ in false },
             reduceMotionProvider: { false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer {
             controller.drawerPanel.orderOut(nil)
             controller.hotPanelForTesting.orderOut(nil)
@@ -402,7 +307,6 @@ struct BatchBMotionAndUXTests {
             fullScreenChecker: { _ in false },
             reduceMotionProvider: { false }
         )
-        controller.goalStore.markOpenedTodayForTesting()
         defer {
             controller.drawerPanel.orderOut(nil)
             controller.hotPanelForTesting.orderOut(nil)
@@ -453,7 +357,6 @@ struct BatchBMotionAndUXTests {
             fullScreenChecker: { _ in false }
         )
         controller.simulatesLiveEdgeAnimationForTesting = true
-        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         controller.expand(animated: false, activate: true)
@@ -512,7 +415,6 @@ struct BatchBMotionAndUXTests {
         )
         controller.simulatesLiveEdgeAnimationForTesting = true
         controller.simulatesLiveHeightAnimationForTesting = true
-        controller.goalStore.markOpenedTodayForTesting()
         defer { controller.flush() }
 
         controller.expand(animated: false, activate: true)
