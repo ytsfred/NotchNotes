@@ -146,10 +146,7 @@ struct NotebookContentLayoutMetrics: Equatable {
             - Self.editorSpacing
             - shelfContribution
         let panelHeight = max(availablePanelHeight, Self.minimumEditorPanelHeight)
-        let editorHeight = max(
-            panelHeight - Self.markdownToolbarHeight - Self.markdownSeparatorHeight,
-            Self.minimumTextEditorHeight
-        )
+        let editorHeight = max(panelHeight, Self.minimumTextEditorHeight)
         let panelWidth = effectiveSize.width
 
         self.toolbarTopPadding = topPadding
@@ -158,7 +155,7 @@ struct NotebookContentLayoutMetrics: Equatable {
         self.totalRequiredHeight = topPadding
             + Self.toolbarHeight
             + Self.editorSpacing
-            + max(panelHeight, editorHeight + Self.markdownSeparatorHeight + Self.markdownToolbarHeight)
+            + max(panelHeight, editorHeight)
             + shelfContribution
             + Self.contentBottomPadding
     }
@@ -637,7 +634,6 @@ struct NotebookView: View {
 
 enum ToolbarPreviewHoverTarget: Hashable, Sendable {
     case heightReset
-    case focusStart
     case settings
 }
 
@@ -645,11 +641,25 @@ private struct ToolbarPreviewHoverTargetKey: EnvironmentKey {
     static let defaultValue: ToolbarPreviewHoverTarget? = nil
 }
 
+private struct BottomBarPreviewVisibleKey: EnvironmentKey {
+    static let defaultValue: Bool? = nil
+}
+
 extension EnvironmentValues {
     var toolbarPreviewHoverTarget: ToolbarPreviewHoverTarget? {
         get { self[ToolbarPreviewHoverTargetKey.self] }
         set { self[ToolbarPreviewHoverTargetKey.self] = newValue }
     }
+
+    var bottomBarPreviewVisible: Bool? {
+        get { self[BottomBarPreviewVisibleKey.self] }
+        set { self[BottomBarPreviewVisibleKey.self] = newValue }
+    }
+}
+
+enum BottomBarRevealMetrics {
+    static let hoverZoneHeight: CGFloat = 40
+    static let hideDelaySeconds: TimeInterval = 0.14
 }
 
 /// Unified optical sizing, stroke weight, and hover styling for right-side bottom-bar icons.
@@ -666,7 +676,6 @@ enum RightToolbarIconMetrics {
 
     // Optically matched per-symbol sizes (all `.medium` weight so stroke width matches).
     static let heightResetFontSize: CGFloat = 11.5
-    static let focusIdleFontSize: CGFloat = 12.5
     static let settingsFontSize: CGFloat = 12.5
 
     static func buttonWidth(compact: Bool) -> CGFloat {
@@ -913,6 +922,123 @@ private struct SettingsMenu: View, Equatable {
     }
 }
 
+/// Pass-through hover sensor pinned along the bottom reveal zone.
+/// Uses `NSTrackingArea` so clicks and text selection pass directly through to the editor or toolbar.
+private struct BottomBarHoverSensor: NSViewRepresentable {
+    let isEnabled: Bool
+    let onHoverChanged: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TrackingNSView {
+        let view = TrackingNSView()
+        view.isEnabled = isEnabled
+        view.onHoverChanged = onHoverChanged
+        return view
+    }
+
+    func updateNSView(_ nsView: TrackingNSView, context: Context) {
+        nsView.isEnabled = isEnabled
+        nsView.onHoverChanged = onHoverChanged
+        if !isEnabled {
+            nsView.resetHoverState()
+        }
+    }
+
+    final class TrackingNSView: NSView {
+        var isEnabled: Bool = true
+        var onHoverChanged: ((Bool) -> Void)?
+        private var trackingArea: NSTrackingArea?
+        private var isPointerInside = false
+        private var pendingHideWorkItem: DispatchWorkItem?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let existing = trackingArea {
+                removeTrackingArea(existing)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard isEnabled else { return }
+            cancelPendingHide()
+            setPointerInside(true)
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            guard isEnabled else { return }
+            let local = convert(event.locationInWindow, from: nil)
+            if bounds.contains(local) {
+                cancelPendingHide()
+                setPointerInside(true)
+            }
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            scheduleHide()
+        }
+
+        func refreshPointerContainment() {
+            guard isEnabled, let window else {
+                resetHoverState()
+                return
+            }
+            let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if bounds.contains(local) {
+                cancelPendingHide()
+                setPointerInside(true)
+            } else {
+                cancelPendingHide()
+                setPointerInside(false)
+            }
+        }
+
+        func resetHoverState() {
+            cancelPendingHide()
+            setPointerInside(false)
+        }
+
+        private func scheduleHide() {
+            cancelPendingHide()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingHideWorkItem = nil
+                self.setPointerInside(false)
+            }
+            pendingHideWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + BottomBarRevealMetrics.hideDelaySeconds, execute: item)
+        }
+
+        private func cancelPendingHide() {
+            pendingHideWorkItem?.cancel()
+            pendingHideWorkItem = nil
+        }
+
+        private func setPointerInside(_ inside: Bool) {
+            guard isPointerInside != inside else { return }
+            isPointerInside = inside
+            onHoverChanged?(inside)
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil {
+                resetHoverState()
+            }
+        }
+    }
+}
+
 struct MarkdownEditorPanel: View {
     @ObservedObject var store: NoteStore
     @ObservedObject var settingsStore: AppSettingsStore
@@ -929,9 +1055,23 @@ struct MarkdownEditorPanel: View {
     private let separatorHeight: CGFloat = NotebookContentLayoutMetrics.markdownSeparatorHeight
 
     @Environment(\.notchPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.bottomBarPreviewVisible) private var previewVisible
+    @State private var isBottomZoneHovered = false
+    @State private var isMenuTracking = false
+
+    private var isBottomBarVisible: Bool {
+        if let previewVisible {
+            return previewVisible
+        }
+        if NSWorkspace.shared.isVoiceOverEnabled {
+            return true
+        }
+        return drawerState.isExpanded && (isBottomZoneHovered || isMenuTracking)
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             NoteSwipePageStage(
                 store: store,
                 settingsStore: settingsStore,
@@ -945,31 +1085,61 @@ struct MarkdownEditorPanel: View {
             .frame(width: size.width, height: editorHeight)
             .zIndex(1)
 
-            Rectangle()
-                .fill(palette.dividerColor)
-                .frame(width: size.width, height: separatorHeight)
-                .zIndex(5)
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(palette.dividerColor)
+                    .frame(width: size.width, height: separatorHeight)
 
-            MarkdownShortcutToolbar(
-                store: store,
-                settingsStore: settingsStore,
-                workspaceState: workspaceState,
-                drawerState: drawerState,
-                editorInteractionState: editorInteractionState,
-                drawerSize: drawerSize,
-                onResetFloatingHeight: onResetFloatingHeight
-            )
+                MarkdownShortcutToolbar(
+                    store: store,
+                    settingsStore: settingsStore,
+                    workspaceState: workspaceState,
+                    drawerState: drawerState,
+                    editorInteractionState: editorInteractionState,
+                    drawerSize: drawerSize,
+                    onResetFloatingHeight: onResetFloatingHeight
+                )
                 .frame(width: size.width, height: toolbarHeight)
-                .background(palette.footerSurface)
-                .zIndex(6)
+                .background(palette.footerSurface.opacity(0.96))
+            }
+            .opacity(isBottomBarVisible ? 1 : 0)
+            .offset(y: isBottomBarVisible ? 0 : 4)
+            .allowsHitTesting(isBottomBarVisible)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isBottomBarVisible)
+            .zIndex(6)
+
+            BottomBarHoverSensor(
+                isEnabled: drawerState.isExpanded && previewVisible == nil,
+                onHoverChanged: { inside in
+                    if isBottomZoneHovered != inside {
+                        isBottomZoneHovered = inside
+                    }
+                }
+            )
+            .frame(width: size.width, height: BottomBarRevealMetrics.hoverZoneHeight)
+            .zIndex(7)
+        }
+        .frame(width: size.width, height: size.height, alignment: .bottom)
+        .onChange(of: drawerState.isExpanded) { _, isExpanded in
+            if !isExpanded {
+                isBottomZoneHovered = false
+                isMenuTracking = false
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            if isBottomZoneHovered {
+                isMenuTracking = true
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            if isMenuTracking {
+                isMenuTracking = false
+            }
         }
     }
 
     private var editorHeight: CGFloat {
-        return max(
-            size.height - toolbarHeight - separatorHeight,
-            NotebookContentLayoutMetrics.minimumTextEditorHeight
-        )
+        max(size.height, NotebookContentLayoutMetrics.minimumTextEditorHeight)
     }
 }
 
@@ -1111,9 +1281,9 @@ struct MarkdownShortcutToolbar: View {
     @Environment(\.notchPalette) private var palette
 
     /// Minimum toolbar width that fits all 9 formatting buttons, right-side controls
-    /// (including an active Pomodoro countdown / stop confirmation and share icon), and the right-aligned character count.
+    /// (height reset in floating mode + settings gear), and the right-aligned character count.
     static func characterCountMinWidth(isPinned: Bool) -> CGFloat {
-        isPinned ? 536 : 506
+        isPinned ? 400 : 380
     }
 
     private var showsCharacterCount: Bool {
@@ -1169,13 +1339,6 @@ struct MarkdownShortcutToolbar: View {
                 .help(settingsStore.strings.fitHeightToContent)
                 .accessibilityLabel(settingsStore.strings.fitHeightToContent)
             }
-
-            FocusMenu(
-                timer: drawerState.focusTimer,
-                settings: settingsStore,
-                drawerWidth: drawerSize.width,
-                isPinned: showsHeightResetButton
-            )
 
             SettingsMenu(
                 store: store,

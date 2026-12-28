@@ -211,84 +211,22 @@ struct MarkdownToolbarLayoutTests {
     }
 
     @Test func formattingButtonsAlwaysVisibleAndFitAtFloating420AndNotch400() throws {
-        // Floating 420: empty note, with content, and with Pomodoro countdown running.
+        // Floating 420: empty note, with content, and with Pomodoro running (Pomodoro is outside the note bar).
         let floatEmpty = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 420, isPinned: true, text: "", timerActive: false)
         let floatContent = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 420, isPinned: true, text: "悬浮窗测试内容", timerActive: false)
         let floatTimer = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 420, isPinned: true, text: "悬浮窗测试内容", timerActive: true)
-        #expect(floatEmpty.naturalFittingSize.width == floatContent.naturalFittingSize.width)
-        #expect(floatTimer.naturalFittingSize.width > floatContent.naturalFittingSize.width)
+        #expect(floatContent.naturalFittingSize.width >= floatEmpty.naturalFittingSize.width)
+        #expect(abs(floatTimer.naturalFittingSize.width - floatContent.naturalFittingSize.width) < 1.0)
         #expect(floatTimer.naturalFittingSize.width <= 420)
 
-        // Notch 420 and minimum custom width 400: idle and with Pomodoro countdown running.
+        // Notch 420 and minimum custom width 400: idle and with Pomodoro running (toolbar stays compact and unchanged).
         let notch420Idle = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 420, isPinned: false, text: "刘海态测试内容", timerActive: false)
         let notch420Timer = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 420, isPinned: false, text: "刘海态测试内容", timerActive: true)
         let notch400Idle = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 400, isPinned: false, text: "刘海态最窄测试内容", timerActive: false)
         let notch400Timer = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(width: 400, isPinned: false, text: "刘海态最窄测试内容", timerActive: true)
-        #expect(notch420Idle.naturalFittingSize.width == notch400Idle.naturalFittingSize.width)
-        #expect(notch420Timer.naturalFittingSize.width == notch400Timer.naturalFittingSize.width)
-        #expect(notch400Timer.naturalFittingSize.width > notch400Idle.naturalFittingSize.width)
+        #expect(abs(notch420Idle.naturalFittingSize.width - notch420Timer.naturalFittingSize.width) < 1.0)
+        #expect(abs(notch400Idle.naturalFittingSize.width - notch400Timer.naturalFittingSize.width) < 1.0)
         #expect(notch400Timer.naturalFittingSize.width <= 400)
-    }
-
-    @Test func narrowToolbarNeverClipsSettingsDuringPauseOrStopConfirmation() throws {
-        for (width, isPinned) in [(CGFloat(400), false), (CGFloat(420), true), (CGFloat(480), false)] {
-            for mode in [AppearanceMode.dark, .light] {
-                let fixture = try makeFixture(text: "# 窄底栏测试", mode: mode, language: .chinese)
-                defer {
-                    fixture.drawer.focusTimer.stop()
-                    fixture.cleanup()
-                }
-                fixture.drawer.isExpanded = true
-                fixture.drawer.revealProgress = 1
-                fixture.drawer.isPinned = isPinned
-                fixture.drawer.floatingSize = isPinned ? CGSize(width: width, height: 260) : nil
-                fixture.drawer.focusTimer.start()
-                fixture.drawer.focusTimer.togglePause()
-                fixture.drawer.focusTimer.requestStop()
-                #expect(fixture.drawer.focusTimer.isConfirmingStop)
-
-                let size = NSSize(width: width, height: NotebookContentLayoutMetrics.markdownToolbarHeight)
-                let toolbar = MarkdownShortcutToolbar(
-                    store: fixture.store,
-                    settingsStore: fixture.settings,
-                    workspaceState: fixture.workspace,
-                    drawerState: fixture.drawer,
-                    editorInteractionState: fixture.editor,
-                    drawerSize: size
-                )
-                .background(fixture.settings.theme.palette.footerSurface)
-                .notchTheme(fixture.settings.theme)
-                .environment(\.locale, fixture.settings.language.locale)
-
-                let controller = NSHostingController(rootView: AnyView(toolbar))
-                let host = controller.view
-                host.frame = NSRect(origin: .zero, size: size)
-                let window = NSWindow(
-                    contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
-                    styleMask: [.borderless],
-                    backing: .buffered,
-                    defer: false
-                )
-                window.isReleasedWhenClosed = false
-                window.appearance = NSAppearance(named: fixture.settings.theme.appearanceName)
-                window.contentView = host
-                defer { window.contentView = nil }
-
-                host.layoutSubtreeIfNeeded()
-                RunLoop.current.run(until: Date().addingTimeInterval(0.06))
-                host.layoutSubtreeIfNeeded()
-
-                #expect(
-                    host.fittingSize.width <= width,
-                    "Confirming stop overflowed width \(width) (pinned=\(isPinned), mode=\(mode)): \(host.fittingSize.width)"
-                )
-                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: rep)
-                let settingsSlot = CGRect(x: width - 40, y: 2, width: 28, height: size.height - 4)
-                let settingsInk = visibleInkPixelCount(in: rep, boundsSize: size, rect: settingsSlot)
-                #expect(settingsInk > 0, "Settings button clipped during stop confirmation at width \(width)")
-            }
-        }
     }
 
     @Test func characterCountAppearsOnlyWhenWideEnoughWithoutSqueezingButtons() throws {
@@ -296,38 +234,37 @@ struct MarkdownToolbarLayoutTests {
 
         let floatThreshold = MarkdownShortcutToolbar.characterCountMinWidth(isPinned: true)
         let notchThreshold = MarkdownShortcutToolbar.characterCountMinWidth(isPinned: false)
-        #expect(floatThreshold > 420)
-        #expect(notchThreshold > 420)
+        #expect(floatThreshold >= 380)
+        #expect(notchThreshold >= 360)
 
-        // Floating: hidden just below threshold (no squeezing), shown cleanly at threshold even with active timer + 5-digit count.
+        // Floating: hidden just below threshold (no squeezing), shown cleanly at threshold even with 5-digit count.
         let floatBelow = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(
             width: floatThreshold - 1,
             isPinned: true,
             text: longText,
-            timerActive: true
+            timerActive: false
         )
         let floatAt = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(
             width: floatThreshold,
             isPinned: true,
             text: longText,
-            timerActive: true
+            timerActive: false
         )
-        // Showing "10000 字" + trailing padding adds ~55pt to natural width, while still fitting cleanly within threshold.
         #expect(floatAt.naturalFittingSize.width - floatBelow.naturalFittingSize.width >= 40)
         #expect(floatAt.naturalFittingSize.width <= floatThreshold - 12)
 
-        // Notch: hidden just below threshold, shown cleanly at threshold even with active timer + 5-digit count.
+        // Notch: hidden just below threshold, shown cleanly at threshold even with 5-digit count.
         let notchBelow = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(
             width: notchThreshold - 1,
             isPinned: false,
             text: longText,
-            timerActive: true
+            timerActive: false
         )
         let notchAt = try verifyAllNineFormattingButtonsRenderedWithoutOverflow(
             width: notchThreshold,
             isPinned: false,
             text: longText,
-            timerActive: true
+            timerActive: false
         )
         #expect(notchAt.naturalFittingSize.width - notchBelow.naturalFittingSize.width >= 40)
         #expect(notchAt.naturalFittingSize.width <= notchThreshold - 12)

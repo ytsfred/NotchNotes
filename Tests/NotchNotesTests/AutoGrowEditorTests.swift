@@ -302,8 +302,6 @@ struct AutoGrowEditorTests {
         let chrome = NoteDotsStyle.floatingTopInset
             + NotebookContentLayoutMetrics.toolbarHeight
             + NotebookContentLayoutMetrics.editorSpacing
-            + NotebookContentLayoutMetrics.markdownSeparatorHeight
-            + NotebookContentLayoutMetrics.markdownToolbarHeight
         let expected = ceil(chrome + measured + 36)
         #expect(tv.textContainerInset.height == 14)
         #expect(abs(c.currentDrawerFrame.height - expected) <= 2, "\(c.currentDrawerFrame.height) vs \(expected)")

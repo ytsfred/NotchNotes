@@ -305,7 +305,7 @@ struct BottomBarPolishTests {
         let fixture = try makeFixture(text: "悬停测试", mode: .dark, language: .chinese)
         defer { fixture.cleanup() }
         let resting = try renderToolbar(fixture: fixture, width: 580, isPinned: true, isRightEdgeDocked: false)
-        let targets: [ToolbarPreviewHoverTarget] = [.heightReset, .focusStart, .settings]
+        let targets: [ToolbarPreviewHoverTarget] = [.heightReset, .settings]
         for target in targets {
             let hovered = try renderToolbar(
                 fixture: fixture,
@@ -333,30 +333,86 @@ struct BottomBarPolishTests {
     @Test func rightSideIconsHaveUnifiedVisualHeightAndVerticalAlignment() throws {
         let fixture = try makeFixture(text: "测试内容", mode: .dark, language: .chinese)
         defer { fixture.cleanup() }
-        // Floating 580pt shows 3 right-side icons evenly spaced at 24pt width + 2pt gap:
-        // heightReset [492, 516], timer [518, 542], gear [544, 568].
+        // Floating 580pt shows 2 right-side icons evenly spaced at 24pt width + 2pt gap:
+        // heightReset [518, 542], gear [544, 568] (Pomodoro moved out of the bottom bar).
         let rendered = try renderToolbar(fixture: fixture, width: 580, isPinned: true, isRightEdgeDocked: false)
 
         let gearSlot = CGRect(x: 580 - 12 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
-        let timerSlot = CGRect(x: 580 - 12 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
-        let heightResetSlot = CGRect(x: 580 - 12 - 24 - 2 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
+        let heightResetSlot = CGRect(x: 580 - 12 - 24 - 2 - 24, y: 2, width: 24, height: rendered.boundsSize.height - 4)
 
         let gearBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: gearSlot).bounds)
-        let timerBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: timerSlot).bounds)
         let heightResetBox = try #require(inkBoundingBox(in: rendered.bitmap, boundsSize: rendered.boundsSize, rect: heightResetSlot).bounds)
 
-        // Check even horizontal spacing between consecutive icon centers (each slot is 24 + 2 = 26pt apart).
-        #expect(abs((gearBox.midX - timerBox.midX) - 26) <= 2.5, "Gear/timer spacing uneven: \(gearBox.midX - timerBox.midX)")
-        #expect(abs((timerBox.midX - heightResetBox.midX) - 26) <= 2.5, "Timer/heightReset spacing uneven: \(timerBox.midX - heightResetBox.midX)")
+        // Check even horizontal spacing and vertical alignment between heightReset and gear (24 + 2 = 26pt apart).
+        #expect(abs((gearBox.midX - heightResetBox.midX) - 26) <= 2.5, "Gear/heightReset spacing uneven: \(gearBox.midX - heightResetBox.midX)")
+        #expect(abs(gearBox.midY - heightResetBox.midY) <= 1.5, "Gear midY \(gearBox.midY) vs heightReset midY \(heightResetBox.midY) misaligned")
 
-        // Also render unpinned 580pt (no heightReset) and verify timer and gear align cleanly.
-        let unpinned = try renderToolbar(fixture: fixture, width: 580, isPinned: false, isRightEdgeDocked: false)
+        // Unpinned 580pt shows only the gear icon on the right; the slot immediately left of gear has no Pomodoro icon.
+        let unpinned = try renderToolbar(fixture: fixture, width: 580, isPinned: false, isRightEdgeDocked: false, timerActive: true)
         let unpinnedGearBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: gearSlot).bounds)
-        let unpinnedTimerBox = try #require(inkBoundingBox(in: unpinned.bitmap, boundsSize: unpinned.boundsSize, rect: timerSlot).bounds)
+        #expect(unpinnedGearBox.height >= 8.0)
+        // Even with Pomodoro active, toolbar width does not expand because Pomodoro is completely out of the note bar.
+        let unpinnedIdle = try renderToolbar(fixture: fixture, width: 580, isPinned: false, isRightEdgeDocked: false, timerActive: false)
+        #expect(abs(unpinned.naturalFittingSize.width - unpinnedIdle.naturalFittingSize.width) < 0.5)
+    }
 
-        #expect(abs(gearBox.height - unpinnedTimerBox.height) <= 3.0, "Gear height \(gearBox.height) vs timer height \(unpinnedTimerBox.height) visually mismatched")
-        #expect(abs(unpinnedGearBox.midY - unpinnedTimerBox.midY) <= 1.5, "Gear midY \(unpinnedGearBox.midY) vs timer midY \(unpinnedTimerBox.midY) misaligned")
-        #expect(abs((unpinnedGearBox.midX - unpinnedTimerBox.midX) - 26) <= 2.5)
+    @Test func bottomBarIsHiddenByDefaultAndAppearsOnlyWhenRevealed() throws {
+        for mode in [AppearanceMode.dark, .light] {
+            let fixture = try makeFixture(text: "", mode: mode, language: .chinese)
+            defer { fixture.cleanup() }
+            fixture.drawer.isExpanded = true
+            fixture.drawer.revealProgress = 1
+
+            let size = CGSize(width: 480, height: 220)
+            func renderPanel(previewVisible: Bool?) throws -> NSBitmapImageRep {
+                let panel = MarkdownEditorPanel(
+                    store: fixture.store,
+                    settingsStore: fixture.settings,
+                    imageStore: fixture.imageStore,
+                    workspaceState: fixture.workspace,
+                    drawerState: fixture.drawer,
+                    editorInteractionState: fixture.editor,
+                    slashSession: fixture.slash,
+                    size: size,
+                    drawerSize: size
+                )
+                .frame(width: size.width, height: size.height)
+                .background(fixture.settings.theme.palette.surfaceBottom)
+                .notchTheme(fixture.settings.theme)
+                .environment(\.bottomBarPreviewVisible, previewVisible)
+                .environment(\.locale, fixture.settings.language.locale)
+
+                let host = NSHostingView(rootView: panel)
+                host.frame = NSRect(origin: .zero, size: size)
+                let window = NSWindow(
+                    contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
+                    styleMask: [.borderless],
+                    backing: .buffered,
+                    defer: false
+                )
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: fixture.settings.theme.appearanceName)
+                window.contentView = host
+                defer { window.contentView = nil }
+
+                host.layoutSubtreeIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+                host.layoutSubtreeIfNeeded()
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                return rep
+            }
+
+            let resting = try renderPanel(previewVisible: nil)
+            let revealed = try renderPanel(previewVisible: true)
+
+            // Bottom strip (last 34pt) at rest must show zero toolbar icons / divider ink.
+            let bottomStrip = CGRect(x: 10, y: size.height - 34, width: size.width - 20, height: 32)
+            let restingInk = inkBoundingBox(in: resting, boundsSize: size, rect: bottomStrip, threshold: 0.08)
+            let revealedInk = inkBoundingBox(in: revealed, boundsSize: size, rect: bottomStrip, threshold: 0.08)
+            #expect(restingInk.count == 0, "Bottom bar should be completely hidden at rest in \(mode), found \(restingInk.count) ink px")
+            #expect(revealedInk.count > 200, "Revealed bottom bar should render visible icons in \(mode), found \(revealedInk.count) ink px")
+        }
     }
 
     // MARK: - Requirement 3: Right-edge docked hides height-reset button
@@ -400,8 +456,8 @@ struct BottomBarPolishTests {
         defer { fixture.cleanup() }
         let rendered = try renderToolbar(fixture: fixture, width: 580, isPinned: false)
 
-        // Character count sits between the formatting group (ends ~244) and share icon (starts at 492 in unpinned 580).
-        let countSearchRect = CGRect(x: 340, y: 6, width: 150, height: 22)
+        // Character count sits immediately left of the settings gear (gear starts at 580 - 12 - 24 = 544).
+        let countSearchRect = CGRect(x: 450, y: 6, width: 90, height: 22)
         let scaleX = CGFloat(rendered.bitmap.pixelsWide) / rendered.boundsSize.width
         let scaleY = CGFloat(rendered.bitmap.pixelsHigh) / rendered.boundsSize.height
         let bg = try #require(rendered.bitmap.colorAt(x: 2, y: 2))

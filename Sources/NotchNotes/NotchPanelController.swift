@@ -3431,8 +3431,6 @@ final class NotchPanelController: NSObject {
         return topPadding
             + NotebookContentLayoutMetrics.toolbarHeight
             + NotebookContentLayoutMetrics.editorSpacing
-            + NotebookContentLayoutMetrics.markdownSeparatorHeight
-            + NotebookContentLayoutMetrics.markdownToolbarHeight
             + shelfContribution
     }
 
@@ -4144,9 +4142,7 @@ final class NotchPanelController: NSObject {
             containerSize: current.size
         )
         let editorHeight = max(
-            metrics.noteEditorPanelSize.height
-                - NotebookContentLayoutMetrics.markdownToolbarHeight
-                - NotebookContentLayoutMetrics.markdownSeparatorHeight,
+            metrics.noteEditorPanelSize.height,
             NotebookContentLayoutMetrics.minimumTextEditorHeight
         )
         return CGSize(width: metrics.noteEditorPanelSize.width, height: editorHeight)

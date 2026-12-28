@@ -343,11 +343,10 @@ struct BottomBarSnapshotTests {
                 timerRunning: true,
                 confirmingStop: true
             )
-            // 7. 每个右侧图标悬停态（高度复位、分享、番茄钟未开始、齿轮）
+            // 7. 每个右侧图标悬停态（高度复位、齿轮）
             let hoverTargets: [(String, ToolbarPreviewHoverTarget?)] = [
                 ("10-hover-none", nil),
                 ("11-hover-height-reset", .heightReset),
-                ("13-hover-focus-idle", .focusStart),
                 ("14-hover-settings", .settings)
             ]
             for (prefix, target) in hoverTargets {
